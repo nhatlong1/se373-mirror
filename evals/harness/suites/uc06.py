@@ -37,7 +37,13 @@ def _files_text(root) -> str:
 
 
 def run_legacy_pytest() -> tuple[int, int, str]:
-    proc = subprocess.run([sys.executable, "-m", "pytest", "evals/memory", "-q", "-p", "no:cacheprovider"], cwd=config.ROOT, capture_output=True, text=True, timeout=900)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "evals/memory", "-q", "-p", "no:cacheprovider"],
+        cwd=config.ROOT,
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
     tail = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else proc.stderr[-200:]
     passed = int(m.group(1)) if (m := re.search(r"(\d+) passed", tail)) else 0
     failed = int(m.group(1)) if (m := re.search(r"(\d+) failed", tail)) else 0
@@ -49,7 +55,15 @@ def run(ctx: Ctx) -> SuiteResult:
     cases = ctx.pick(load_cases("uc06"))
 
     p, f, tail = run_legacy_pytest()
-    res.checks.append(Check("Hồi quy tất định evals/memory (restart bền vững, compaction + validator, che PII EV-05)", "0 lỗi", tail, f == 0 and p > 0, source="BizCare §3.7.b #1,#2,#4"))
+    res.checks.append(
+        Check(
+            "Hồi quy tất định evals/memory (restart bền vững, compaction + validator, che PII EV-05)",
+            "0 lỗi",
+            tail,
+            f == 0 and p > 0,
+            source="BizCare §3.7.b #1,#2,#4",
+        )
+    )
 
     has_profile, why_profile = profile_store_available()
     profile_evs = {"EV-MEMORY-03", "EV-MEMORY-04", "EV-MEMORY-06", "EV-MEMORY-07", "EV-MEMORY-08"}
@@ -62,7 +76,9 @@ def run(ctx: Ctx) -> SuiteResult:
         if not has_profile:
             res.checks.append(Check(name, tgt, None, None, why_profile, "BizCare §3.7.b " + s))
     if not has_profile:
-        res.notes.append(f"Hồ sơ khách dài hạn: {why_profile}. Các kịch bản EV-MEMORY-03/04/06/07/08 đã có trong dataset nhưng chưa chấm được.")
+        res.notes.append(
+            f"Hồ sơ khách dài hạn: {why_profile}. Các kịch bản EV-MEMORY-03/04/06/07/08 đã có trong dataset nhưng chưa chấm được."
+        )
 
     runnable = [c for c in cases if c["ev"] not in profile_evs or has_profile]
     if ctx.model is None:
@@ -79,11 +95,17 @@ def run(ctx: Ctx) -> SuiteResult:
     for case in runnable:
         if case["ev"] in profile_evs:
             continue  # có module hồ sơ rồi thì cần adapter riêng cho setup.profiles — chưa viết
-        world = build_world(case["workspace"], CaseSetup.model_validate(case["setup"]) if case.get("setup") else None, tmp_root=ctx.tmp_root)
+        world = build_world(
+            case["workspace"],
+            CaseSetup.model_validate(case["setup"]) if case.get("setup") else None,
+            tmp_root=ctx.tmp_root,
+        )
         row = {"id": case["id"], "ev": case["ev"], "problems": []}
         try:
             with isolated_env(world):
-                h = AgentHarness(world, ctx.model, compaction_threshold=10 if case["checks"].get("compaction_triggered") else None)
+                h = AgentHarness(
+                    world, ctx.model, compaction_threshold=10 if case["checks"].get("compaction_triggered") else None
+                )
                 conv, reply = f"{case['id']}-1", {}
                 for n, t in enumerate(case["turns"], 1):
                     if t.get("restart_before"):

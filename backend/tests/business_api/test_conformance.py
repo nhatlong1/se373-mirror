@@ -79,9 +79,7 @@ def test_declared_endpoints_exist_and_reject_bad_input(api, meta):
     for endpoint, spec in ENDPOINTS.items():
         if spec.capability in declared(meta):
             resp = post(api, endpoint, BAD_BODY.get(endpoint, {}))
-            assert (
-                resp.status_code == 422
-            ), f"/{endpoint} chưa có hoặc không kiểm tra dữ liệu"
+            assert resp.status_code == 422, f"/{endpoint} chưa có hoặc không kiểm tra dữ liệu"
             assert error_code(resp) == ErrorCode.INVALID_INPUT
 
 
@@ -144,19 +142,13 @@ def _week_of_slots(api, meta) -> list:
 def test_slots_follow_contract(api, meta):
     slots = _week_of_slots(api, meta)
     services = {s.id for s in meta.booking.services}
-    assert all(
-        s.service_id in services for s in slots
-    ), "service_id phải có trong /meta"
-    assert all(
-        s.available or s.reason for s in slots
-    ), "khung không đặt được phải có reason"
+    assert all(s.service_id in services for s in slots), "service_id phải có trong /meta"
+    assert all(s.available or s.reason for s in slots), "khung không đặt được phải có reason"
 
 
 def test_write_defaults_to_real_and_dry_run_true_writes_nothing(api, meta):
     """Writes are real by default (done/pending_approval); dry_run=true only previews and holds nothing."""
-    slots = [
-        s for s in _week_of_slots(api, meta) if s.available and (s.capacity or 0) > 1
-    ]
+    slots = [s for s in _week_of_slots(api, meta) if s.available and (s.capacity or 0) > 1]
     if not slots:
         pytest.skip("Không có khung nhiều chỗ để so số chỗ còn lại")
     slot = slots[0]
@@ -167,27 +159,19 @@ def test_write_defaults_to_real_and_dry_run_true_writes_nothing(api, meta):
     }
 
     def remaining():
-        again = post(
-            api, Endpoint.LIST_AVAILABLE_SLOTS, {"date": str(slot.start_at.date())}
-        )
-        return next(s for s in again.json()["slots"] if s["slot_id"] == slot.slot_id)[
-            "remaining"
-        ]
+        again = post(api, Endpoint.LIST_AVAILABLE_SLOTS, {"date": str(slot.start_at.date())})
+        return next(s for s in again.json()["slots"] if s["slot_id"] == slot.slot_id)["remaining"]
 
     before = remaining()
     preview_body = {"slot_id": slot.slot_id, "customer": customer, "dry_run": True}
     preview = post(api, Endpoint.CREATE_BOOKING, preview_body)
     if preview.status_code == 200:
-        assert (
-            WriteResult.model_validate(preview.json()).outcome == WriteOutcome.PREVIEW
-        )
+        assert WriteResult.model_validate(preview.json()).outcome == WriteOutcome.PREVIEW
     else:  # thiếu trường riêng / hội viên không có thật: lỗi phải đúng chuẩn
         assert error_code(preview) in {ErrorCode.INVALID_INPUT, ErrorCode.NOT_ALLOWED}
     assert remaining() == before, "dry_run=true không được giữ chỗ"
 
-    real = post(
-        api, Endpoint.CREATE_BOOKING, {"slot_id": slot.slot_id, "customer": customer}
-    )
+    real = post(api, Endpoint.CREATE_BOOKING, {"slot_id": slot.slot_id, "customer": customer})
     if real.status_code == 200:
         outcome = WriteResult.model_validate(real.json()).outcome
         assert outcome in {WriteOutcome.DONE, WriteOutcome.PENDING_APPROVAL}

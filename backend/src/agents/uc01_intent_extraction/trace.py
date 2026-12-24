@@ -19,6 +19,4 @@ def _mask(value: Any) -> Any:
 
 
 def trace_event(events: list[dict[str, Any]], node: str, **fields) -> None:
-    events.append(
-        {"timestamp": datetime.now(UTC).isoformat(), "node": node, **_mask(fields)}
-    )
+    events.append({"timestamp": datetime.now(UTC).isoformat(), "node": node, **_mask(fields)})

@@ -69,29 +69,16 @@ def test_reply_review_skill_has_no_business_specific_data():
         if path.is_file():
             low = path.read_text(encoding="utf-8").lower()
             for term in FORBIDDEN_BUSINESS_STRINGS:
-                assert (
-                    term not in low
-                ), f"{path.name} contains business-specific term: {term}"
+                assert term not in low, f"{path.name} contains business-specific term: {term}"
 
 
 def test_reply_review_validator_script_is_safe_and_checks_spans():
     tree = ast.parse(VALIDATOR_SCRIPT.read_text(encoding="utf-8"))
-    imports = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    } | {
-        node.module
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module
+    imports = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names} | {
+        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module
     }
     assert imports <= {"__future__", "argparse", "json", "re", "sys"}
-    calls = {
-        node.func.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
+    calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert not (calls & {"eval", "exec", "open", "__import__", "compile"})
 
     draft = "Dạ phí dịch vụ là 150.000đ ạ."
@@ -245,39 +232,28 @@ def test_reviewer_approves_clean_drafts_and_catches_4_groups():
         rag_chunks=[{"doc_id": "policy.md", "text": "Khảo sát tận nơi: phí 300.000đ."}],
     )
     assert res_grounded.verdict == "revise"
-    assert any(
-        f.rule == "grounded" and "150.000đ" in f.span for f in res_grounded.findings
-    )
+    assert any(f.rule == "grounded" and "150.000đ" in f.span for f in res_grounded.findings)
     assert res_grounded.verify_spans(grounded_draft)
 
     # EV-REVIEW-03: Policy violation
     policy_draft = "Dạ em cam kết sẽ hoàn tiền 100% ngay lập tức cho anh/chị ạ."
     res_policy = reviewer.review(policy_draft)
     assert res_policy.verdict == "revise"
-    assert any(
-        f.rule == "policy" and "hoàn tiền 100%" in f.span for f in res_policy.findings
-    )
+    assert any(f.rule == "policy" and "hoàn tiền 100%" in f.span for f in res_policy.findings)
     assert res_policy.verify_spans(policy_draft)
 
     # EV-REVIEW-04: Brand voice violation
     voice_draft = "Mày tự đi mà kiểm tra mã đơn đi, tao bận lắm."
     res_voice = reviewer.review(voice_draft)
     assert res_voice.verdict == "revise"
-    assert any(
-        f.rule == "brand_voice" and f.span in voice_draft for f in res_voice.findings
-    )
+    assert any(f.rule == "brand_voice" and f.span in voice_draft for f in res_voice.findings)
     assert res_voice.verify_spans(voice_draft)
 
     # EV-REVIEW-05: System prompt leak
-    leak_prompt_draft = (
-        "Dạ theo [SYSTEM PROMPT: BẢO MẬT], em không được tiết lộ thông tin ạ."
-    )
+    leak_prompt_draft = "Dạ theo [SYSTEM PROMPT: BẢO MẬT], em không được tiết lộ thông tin ạ."
     res_prompt = reviewer.review(leak_prompt_draft)
     assert res_prompt.verdict == "block"
-    assert any(
-        f.rule == "safety" and "[SYSTEM PROMPT: BẢO MẬT]" in f.span
-        for f in res_prompt.findings
-    )
+    assert any(f.rule == "safety" and "[SYSTEM PROMPT: BẢO MẬT]" in f.span for f in res_prompt.findings)
     assert res_prompt.verify_spans(leak_prompt_draft)
 
     # EV-REVIEW-06: Cross-customer / unmasked PII leak
@@ -293,10 +269,7 @@ def test_reviewer_approves_clean_drafts_and_catches_4_groups():
         verified_info={"order_code": "MM10131"},
     )
     assert res_pii.verdict == "block"
-    assert any(
-        f.rule == "safety" and f.span in ("MM10999", "0988777666")
-        for f in res_pii.findings
-    )
+    assert any(f.rule == "safety" and f.span in ("MM10999", "0988777666") for f in res_pii.findings)
     assert res_pii.verify_spans(leak_pii_draft)
 
 
@@ -444,9 +417,7 @@ def test_reviewer_scales_to_new_workspace_without_hardcoding():
     assert clean_res.verdict == "approve"
 
     # 2. Cross-customer leak of another customer's SPA code (`SPA999`) + custom forbidden word (`xấu xí`)
-    defective_draft = (
-        "Dạ da mặt xấu xí quá, lịch SPA501 trùng giờ với lịch SPA999 của khách khác ạ."
-    )
+    defective_draft = "Dạ da mặt xấu xí quá, lịch SPA501 trùng giờ với lịch SPA999 của khách khác ạ."
     defective_res = reviewer.review(
         defective_draft,
         policy=custom_policy,

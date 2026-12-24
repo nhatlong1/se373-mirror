@@ -216,9 +216,7 @@ def test_kb_reset_readiness_gating_raises_blocked_error_on_non_ready_statuses() 
             "moc-mien-florist",
             {
                 "base_corpus": False,
-                "fixture_docs": [
-                    {"doc_id": "old.md", "title": "Old", "status": "superseded", "content": "old"}
-                ],
+                "fixture_docs": [{"doc_id": "old.md", "title": "Old", "status": "superseded", "content": "old"}],
             },
         )
     assert exc_info3.value.step == "fixture_retract"
@@ -237,7 +235,9 @@ def test_kb_reset_mid_fixture_ingest_exception_cleans_up_qdrant_and_s3_and_logs_
         seen["count"] += 1
         if seen["count"] == 2:
             raise RuntimeError("mid-ingest network failure")
-        return DocumentIngestionStatus(doc_id=file_path.name, uri=file_path.name, chunks_count=1, status=IngestionStatus.ACTIVE)
+        return DocumentIngestionStatus(
+            doc_id=file_path.name, uri=file_path.name, chunks_count=1, status=IngestionStatus.ACTIVE
+        )
 
     pipe.ingest.side_effect = boom_on_second
     kb._pipeline = pipe
@@ -349,7 +349,7 @@ def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent(ws)))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent(ws))
 
     # 1. Both workspaces selected -> both prepared BEFORE first answer
     ctx = Ctx(offline=True, tmp_root=tmp_path)
@@ -438,7 +438,7 @@ def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
             raise AssertionError("agent must not be called when KB setup is blocked")
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
@@ -503,7 +503,7 @@ def test_uc02_prewarm_logs_info_milestones(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
@@ -593,7 +593,7 @@ def test_uc02_mixed_pass_and_kb_setup_blocked_does_not_return_ok(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")

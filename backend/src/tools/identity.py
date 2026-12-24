@@ -50,8 +50,7 @@ class IdentityGuard:
             " verified INTEGER NOT NULL, body TEXT NOT NULL)"
         )
         self._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_identity_conv"
-            " ON identity_attempts (workspace_id, conversation_id)"
+            "CREATE INDEX IF NOT EXISTS idx_identity_conv ON identity_attempts (workspace_id, conversation_id)"
         )
 
     def close(self) -> None:
@@ -68,9 +67,7 @@ class IdentityGuard:
             ).fetchone()
         return max(limit - failed, 0)
 
-    def record(
-        self, ctx: TurnContext, tool_name: str, code: str, *, verified: bool, limit: int
-    ) -> int:
+    def record(self, ctx: TurnContext, tool_name: str, code: str, *, verified: bool, limit: int) -> int:
         """Record one verification; returns the number of failed attempts still allowed."""
         attempt = VerificationAttempt(
             workspace_id=ctx.workspace_id,
@@ -94,13 +91,10 @@ class IdentityGuard:
             )
         return self.attempts_left(ctx, limit)
 
-    def history(
-        self, workspace_id: str, conversation_id: str
-    ) -> list[VerificationAttempt]:
+    def history(self, workspace_id: str, conversation_id: str) -> list[VerificationAttempt]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT body FROM identity_attempts WHERE workspace_id = ? AND conversation_id = ?"
-                " ORDER BY rowid",
+                "SELECT body FROM identity_attempts WHERE workspace_id = ? AND conversation_id = ? ORDER BY rowid",
                 (workspace_id, conversation_id),
             ).fetchall()
         return [VerificationAttempt.model_validate_json(body) for (body,) in rows]

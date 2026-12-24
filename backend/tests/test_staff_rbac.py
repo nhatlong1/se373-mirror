@@ -103,8 +103,8 @@ def test_staff_reply_is_sent_and_closed_ticket_is_rejected(client_with_ticket):
     assert body["ticket"]["ticket_id"] == ticket.ticket_id
     assert any(h["action"] == "replied" for h in body["ticket"]["history"])
 
-    in_memory_ticket = client_with_ticket[0].app.dependency_overrides[get_service]().store.get(
-        ticket.workspace_id, ticket.ticket_id
+    in_memory_ticket = (
+        client_with_ticket[0].app.dependency_overrides[get_service]().store.get(ticket.workspace_id, ticket.ticket_id)
     )
     assert in_memory_ticket is not None
     in_memory_ticket.status = TicketStatus.CLOSED

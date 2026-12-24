@@ -84,9 +84,7 @@ def _assert_gold_docs_exist(rows: list[dict[str, Any]]) -> None:
         raw_kb = (row.get("setup") or {}).get("kb")
         if raw_kb is not None:
             kb_setup = KBSetup.model_validate(raw_kb)
-            active_fixtures = {
-                doc.doc_id for doc in kb_setup.fixture_docs if doc.status == "active"
-            }
+            active_fixtures = {doc.doc_id for doc in kb_setup.fixture_docs if doc.status == "active"}
             if kb_setup.reindex_edit is not None:
                 active_fixtures.add(kb_setup.reindex_edit.doc_id)
             for doc in row["gold_docs"]:

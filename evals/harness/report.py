@@ -70,9 +70,17 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     ]
     if meta["dataset_drift"]:
         out += ["- ⚠ Dataset sai khác bản đóng băng: " + "; ".join(meta["dataset_drift"])]
-    out += ["", "## Tóm tắt theo suite", "", "| Suite | Trạng thái | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|---|"]
+    out += [
+        "",
+        "## Tóm tắt theo suite",
+        "",
+        "| Suite | Trạng thái | Đạt | Không đạt | Chưa đo |",
+        "|---|---|---|---|---|",
+    ]
     for r in results:
-        out.append(f"| {r.uc} — {r.title} | **{r.status}** | {sum(c.passed is True for c in r.checks)} | {sum(c.passed is False for c in r.checks)} | {sum(c.passed is None for c in r.checks)} |")
+        out.append(
+            f"| {r.uc} — {r.title} | **{r.status}** | {sum(c.passed is True for c in r.checks)} | {sum(c.passed is False for c in r.checks)} | {sum(c.passed is None for c in r.checks)} |"
+        )
     out += ["", "## Chỉ số theo từng use case", ""]
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
@@ -128,7 +136,9 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     return "\n".join(out) + "\n"
 
 
-def write_report(meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check], out_dir: Path | None = None) -> Path:
+def write_report(
+    meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check], out_dir: Path | None = None
+) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = out_dir or config.RESULTS_DIR / meta["tag"] / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -137,7 +147,9 @@ def write_report(meta: dict[str, Any], results: list[SuiteResult], dataset_check
         "suites": [r.to_dict() for r in results],
         "dataset_checks": [c.__dict__ | {"result": c.mark()} for c in dataset_checks],
     }
-    (out_dir / "results.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    (out_dir / "results.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
     (out_dir / "summary.md").write_text(render_markdown(meta, results, dataset_checks), encoding="utf-8")
     for r in results:  # từng case ra JSONL riêng để diff giữa baseline và after
         with (out_dir / f"{r.uc}_cases.jsonl").open("w", encoding="utf-8") as fh:

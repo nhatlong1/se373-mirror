@@ -44,10 +44,7 @@ def test_uc03_agent_direct_response():
     agent = UC03Agent(workspace_id="moc-mien-florist", llm=mock_llm)
     result = agent.run("Xin chào", session_id="test-session")
 
-    assert (
-        result["reply"]
-        == "Dạ em có thể hỗ trợ anh/chị tra cứu đơn hàng hoặc đặt lịch hẹn ạ."
-    )
+    assert result["reply"] == "Dạ em có thể hỗ trợ anh/chị tra cứu đơn hàng hoặc đặt lịch hẹn ạ."
     assert result["tool_calls_count"] == 0
     assert "run_id" in result
     mock_bound.invoke.assert_called_once()

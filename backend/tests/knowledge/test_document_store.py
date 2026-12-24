@@ -57,9 +57,7 @@ def test_validate_workspace_id_rules():
             validate_workspace_id(bad)
 
 
-def test_store_document_write_order_and_artifacts(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_store_document_write_order_and_artifacts(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """Verify store_document writes content, meta, manifest, index entry, and audit event in order."""
     ws = "test-ws"
     doc_id = "policies/leave.md"
@@ -109,9 +107,7 @@ def test_store_document_write_order_and_artifacts(
     assert entry.active_version == 1
 
     # 5. Audit event exists
-    audit_keys = [
-        k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")
-    ]
+    audit_keys = [k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")]
     assert len(audit_keys) == 1
     audit_raw = fake_s3.buckets[bucket][audit_keys[0]].decode("utf-8")
     assert '"event": "ingest"' in audit_raw
@@ -152,9 +148,7 @@ def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
 
     def do_write(idx: int):
         doc_id = f"doc_{idx}.txt"
-        return store.store_document(
-            ws, doc_id, 1, doc_id, f"content {idx}".encode(), "user"
-        )
+        return store.store_document(ws, doc_id, 1, doc_id, f"content {idx}".encode(), "user")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         futures = [pool.submit(do_write, i) for i in range(10)]
@@ -184,18 +178,14 @@ def test_version_allocation_and_unchanged_fast_track(doc_store: DocumentStore):
     )
 
     # 2. Ingesting identical content reports UNCHANGED fast-track
-    ver_same, is_unchanged_same, state_same = doc_store.check_ingest_candidate(
-        ws, doc_id, content_v1
-    )
+    ver_same, is_unchanged_same, state_same = doc_store.check_ingest_candidate(ws, doc_id, content_v1)
     assert ver_same == 1
     assert is_unchanged_same
     assert state_same == DocumentState.STORED
 
     # 3. Ingesting modified content allocates contiguous v2
     content_v2 = b"# Leave Policy v2 Updated"
-    ver_v2, is_unchanged_v2, state_v2 = doc_store.check_ingest_candidate(
-        ws, doc_id, content_v2
-    )
+    ver_v2, is_unchanged_v2, state_v2 = doc_store.check_ingest_candidate(ws, doc_id, content_v2)
     assert ver_v2 == 2
     assert not is_unchanged_v2
     assert state_v2 == DocumentState.STORED
@@ -218,9 +208,7 @@ def test_record_indexed_and_index_failed(doc_store: DocumentStore):
     )
 
     # Index failed records error and keeps STORED
-    doc_store.record_index_failed(
-        ws, doc_id, version=1, error_message="Qdrant timeout", actor="indexer"
-    )
+    doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant timeout", actor="indexer")
     doc_key = doc_store.get_doc_key(doc_id)
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest is not None
@@ -266,9 +254,7 @@ def test_rollback_lifecycle(doc_store: DocumentStore):
     assert manifest.latest_version == 2
 
     # Rollback to v1
-    manifest = doc_store.rollback(
-        ws, doc_id, target_version=1, actor="manager", reason="Mistake in v2"
-    )
+    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="manager", reason="Mistake in v2")
     assert manifest.active_version == 1
     assert manifest.latest_version == 2  # Contiguous version counter never decreases
     assert manifest.state == DocumentState.STORED
@@ -282,9 +268,7 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
     """Verify retract, delete (content wiped, trackers kept), and resurrection."""
     ws = "test-ws"
     doc_id = "obsolete.md"
-    doc_store.store_document(
-        ws, doc_id, 1, "obsolete.md", b"obsolete content", "author-1"
-    )
+    doc_store.store_document(ws, doc_id, 1, "obsolete.md", b"obsolete content", "author-1")
     doc_store.record_indexed(ws, doc_id, 1, 1, "system")
 
     # Cannot delete while ACTIVE
@@ -321,16 +305,12 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
     assert meta.content_deleted_at is not None
 
     # Resurrection: ingesting DELETED document allocates latest_version + 1 (v2) and restores index entry
-    ver, is_unchanged, state = doc_store.check_ingest_candidate(
-        ws, doc_id, b"resurrected content"
-    )
+    ver, is_unchanged, state = doc_store.check_ingest_candidate(ws, doc_id, b"resurrected content")
     assert ver == 2
     assert not is_unchanged
     assert state == DocumentState.DELETED
 
-    doc_store.store_document(
-        ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2"
-    )
+    doc_store.store_document(ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2")
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest is not None
     assert manifest.state == DocumentState.STORED
@@ -353,9 +333,7 @@ def test_rollback_unretract_and_retry_guards(doc_store: DocumentStore):
     doc_store.store_document(ws, doc_id, 1, "faq.md", b"faq v1", "author-1")
 
     # From STORED, rollback to active_version (1) is allowed (retry path)
-    manifest = doc_store.rollback(
-        ws, doc_id, target_version=1, actor="ops", reason="retry index"
-    )
+    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="ops", reason="retry index")
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
 
@@ -368,18 +346,14 @@ def test_rollback_unretract_and_retry_guards(doc_store: DocumentStore):
 
     # Retract, then rollback to 1 (un-retract path)
     doc_store.retract(ws, doc_id, actor="ops", reason="hide")
-    manifest = doc_store.rollback(
-        ws, doc_id, target_version=1, actor="ops", reason="un-retract"
-    )
+    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="ops", reason="un-retract")
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
     assert manifest.retracted_at is None
     assert manifest.retracted_by is None
 
 
-def test_crash_before_manifest_reuses_version_on_retry(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_crash_before_manifest_reuses_version_on_retry(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """Verify a crash after writing content (before meta/manifest) allows retry to reuse version n."""
     ws = "test-ws"
     doc_id = "policy.md"
@@ -394,16 +368,12 @@ def test_crash_before_manifest_reuses_version_on_retry(
     )
 
     # Retry should allocate v1 and succeed
-    ver, is_unchanged, state = doc_store.check_ingest_candidate(
-        ws, doc_id, b"clean v1 content"
-    )
+    ver, is_unchanged, state = doc_store.check_ingest_candidate(ws, doc_id, b"clean v1 content")
     assert ver == 1
     assert not is_unchanged
     assert state == DocumentState.NONE
 
-    doc_store.store_document(
-        ws, doc_id, ver, "policy.md", b"clean v1 content", "author-1"
-    )
+    doc_store.store_document(ws, doc_id, ver, "policy.md", b"clean v1 content", "author-1")
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest is not None
     assert manifest.latest_version == 1
@@ -487,9 +457,7 @@ def test_record_indexed_guards_active_version_and_disallows_retracted(
 
     # In-flight indexing job for old version 1 completes while active is 2 -> must be rejected
     with pytest.raises(ValueError, match="active_version"):
-        doc_store.record_indexed(
-            ws, doc_id, version=1, chunk_count=1, actor="old-worker"
-        )
+        doc_store.record_indexed(ws, doc_id, version=1, chunk_count=1, actor="old-worker")
 
     # Retract document
     doc_store.record_indexed(ws, doc_id, version=2, chunk_count=1, actor="worker")
@@ -510,18 +478,14 @@ def test_record_index_failed_guards_deleted_and_retracted(doc_store: DocumentSto
 
     # RETRACTED -> record_index_failed must be rejected
     with pytest.raises(ValueError, match="RETRACTED"):
-        doc_store.record_index_failed(
-            ws, doc_id, version=1, error_message="Qdrant down"
-        )
+        doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant down")
 
     # Delete document
     doc_store.delete_document(ws, doc_id, actor="admin")
 
     # DELETED -> record_index_failed must be rejected
     with pytest.raises(ValueError, match="DELETED"):
-        doc_store.record_index_failed(
-            ws, doc_id, version=1, error_message="Qdrant down"
-        )
+        doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant down")
 
 
 def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
@@ -570,9 +534,7 @@ def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
     assert len(del_events_1) == 1
 
     # Second delete (re-run)
-    m_del2 = doc_store.delete_document(
-        ws, doc_id, actor="admin", reason="second delete"
-    )
+    m_del2 = doc_store.delete_document(ws, doc_id, actor="admin", reason="second delete")
     assert m_del2.deleted_at == deleted_at_1
     audits_del_2 = [
         json.loads(fake_s3.buckets[bucket][k].decode("utf-8"))
@@ -598,21 +560,14 @@ def test_rollback_preserves_stored_invariant_when_target_equals_indexed_version(
     doc_store.store_document(ws, doc_id, 2, "doc.md", b"v2", "user")
 
     # Rollback to v1: active becomes 1. If indexed_version stayed 1, active_version == indexed_version while STORED!
-    manifest = doc_store.rollback(
-        ws, doc_id, target_version=1, actor="user", reason="revert"
-    )
+    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="user", reason="revert")
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
     # Invariant: indexed_version must be None or differ from active_version
-    assert (
-        manifest.indexed_version is None
-        or manifest.indexed_version != manifest.active_version
-    )
+    assert manifest.indexed_version is None or manifest.indexed_version != manifest.active_version
 
 
-def test_store_document_uses_conditional_write_on_meta(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_store_document_uses_conditional_write_on_meta(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """Issue 12: store_document must use If-None-Match: * on meta.json as cross-process guard."""
     ws = "test-ws"
     doc_id = "doc.md"
@@ -629,9 +584,7 @@ def test_store_document_uses_conditional_write_on_meta(
     assert exc_info.value.response["Error"]["Code"] == "PreconditionFailed"
 
 
-def test_retry_after_manifest_crash_heals_missing_index_entry(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_retry_after_manifest_crash_heals_missing_index_entry(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """Issue 1: Retry after crash between manifest and index write must restore missing index.json entry."""
     ws = "test-ws"
     doc_id = "policies/leave.md"
@@ -692,9 +645,7 @@ def test_ensure_bucket_exists_handles_bucket_already_owned_and_external_deletion
 
     # 2. Test create_bucket raising BucketAlreadyOwnedByYou is tolerated
     fake_s3_error = MagicMock()
-    fake_s3_error.head_bucket.side_effect = ClientError(
-        {"Error": {"Code": "404"}}, "HeadBucket"
-    )
+    fake_s3_error.head_bucket.side_effect = ClientError({"Error": {"Code": "404"}}, "HeadBucket")
     fake_s3_error.create_bucket.side_effect = ClientError(
         {"Error": {"Code": "BucketAlreadyOwnedByYou"}}, "CreateBucket"
     )
@@ -705,9 +656,7 @@ def test_ensure_bucket_exists_handles_bucket_already_owned_and_external_deletion
     assert res_bucket == bucket
 
 
-def test_retract_clears_last_error_and_reads_do_not_create_bucket(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_retract_clears_last_error_and_reads_do_not_create_bucket(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """Issue 7: retract must clear last_error, and read queries must not create buckets."""
     ws = "brand-new-ws"
     bucket = doc_store.get_workspace_bucket(ws)
@@ -793,9 +742,7 @@ def test_upsert_index_entry_prevents_active_to_stored_downgrade(
         latest_version=1,
         updated_at="2026-11-03T16:53:15.000000+00:00",
     )
-    doc_store._upsert_index_entry(
-        bucket, ws, stale_stored_entry, stale_stored_entry.updated_at
-    )
+    doc_store._upsert_index_entry(bucket, ws, stale_stored_entry, stale_stored_entry.updated_at)
 
     # 3. Assert index.json retains ACTIVE state
     idx = doc_store.get_index(ws)
@@ -842,24 +789,16 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
 
     doc_store.get_index = orig_get_index  # ty: ignore[invalid-assignment]
     idx = doc_store.get_index(ws)
-    assert len(idx.documents) == count, (
-        f"Expected {count} entries, got {len(idx.documents)}"
-    )
-    assert sorted([d.doc_id for d in idx.documents]) == sorted(
-        [f"doc_{i:02d}.md" for i in range(count)]
-    )
+    assert len(idx.documents) == count, f"Expected {count} entries, got {len(idx.documents)}"
+    assert sorted([d.doc_id for d in idx.documents]) == sorted([f"doc_{i:02d}.md" for i in range(count)])
 
 
-def test_list_workspaces_discovers_workspace_buckets(
-    doc_store: DocumentStore, fake_s3: FakeS3Client
-):
+def test_list_workspaces_discovers_workspace_buckets(doc_store: DocumentStore, fake_s3: FakeS3Client):
     """list_workspaces returns sorted valid workspace IDs from ws- prefixed buckets."""
     fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha")
     fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-beta")
     fake_s3.create_bucket(Bucket="unrelated-bucket")
-    fake_s3.create_bucket(
-        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}invalid__bucket"
-    )
+    fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}invalid__bucket")
 
     workspaces = doc_store.list_workspaces()
     assert workspaces == ["tenant-alpha", "tenant-beta"]
@@ -868,9 +807,7 @@ def test_list_workspaces_discovers_workspace_buckets(
 def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
     """rebuild_index must acquire get_workspace_index_lock(workspace_id) around index mutation."""
     ws = "test-lock-ws"
-    with patch(
-        "services.knowledge.document_store.get_workspace_index_lock"
-    ) as mock_lock_fn:
+    with patch("services.knowledge.document_store.get_workspace_index_lock") as mock_lock_fn:
         mock_lock = MagicMock()
         mock_lock_fn.return_value = mock_lock
 
@@ -989,27 +926,19 @@ def test_document_store_lifecycle_audit_logs_and_client_error(
     ws = "ws-audit-log"
     with caplog.at_level(logging.INFO, logger="services.knowledge.document_store"):
         caplog.clear()
-        doc_store.store_document(
-            ws, "policy.md", 1, "policy.md", b"v1", "actor", doc_type=DocType.MARKDOWN
-        )
+        doc_store.store_document(ws, "policy.md", 1, "policy.md", b"v1", "actor", doc_type=DocType.MARKDOWN)
         doc_store.record_indexed(ws, "policy.md", 1, 2, "actor")
         doc_store.record_index_failed(ws, "policy.md", 1, "boom", "actor")
         doc_store.retract(ws, "policy.md", "actor", reason="obsolete")
         doc_store.delete_document(ws, "policy.md", "actor", reason="cleanup")
 
-        doc_store.store_document(
-            ws, "rb.md", 1, "rb.md", b"v1", "actor", doc_type=DocType.MARKDOWN
-        )
-        doc_store.store_document(
-            ws, "rb.md", 2, "rb.md", b"v2", "actor", doc_type=DocType.MARKDOWN
-        )
+        doc_store.store_document(ws, "rb.md", 1, "rb.md", b"v1", "actor", doc_type=DocType.MARKDOWN)
+        doc_store.store_document(ws, "rb.md", 2, "rb.md", b"v2", "actor", doc_type=DocType.MARKDOWN)
         doc_store.record_indexed(ws, "rb.md", 2, 1, "actor")
         doc_store.rollback(ws, "rb.md", 1, "actor")
 
         info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
-        warn_msgs = [
-            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
-        ]
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any("ACTIVE" in m and "policy.md" in m for m in info_msgs)
         assert any("INDEX_FAILED" in m and "policy.md" in m for m in warn_msgs)
         assert any("RETRACTED" in m and "policy.md" in m for m in info_msgs)

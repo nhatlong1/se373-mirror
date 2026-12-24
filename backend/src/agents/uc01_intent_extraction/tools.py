@@ -35,11 +35,7 @@ class BusinessLookup:
         }
 
     def get_order(self, workspace_id: str, order_id: str, phone: str) -> dict:
-        return self._read(
-            workspace_id, "/get_order", {"order_code": order_id, "phone": phone}
-        )
+        return self._read(workspace_id, "/get_order", {"order_code": order_id, "phone": phone})
 
     def get_booking(self, workspace_id: str, booking_id: str, phone: str) -> dict:
-        return self._read(
-            workspace_id, "/get_booking", {"booking_code": booking_id, "phone": phone}
-        )
+        return self._read(workspace_id, "/get_booking", {"booking_code": booking_id, "phone": phone})

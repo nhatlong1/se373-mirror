@@ -106,9 +106,7 @@ def main() -> int:
         client = TestClient(app)
 
         # Real PII-Tracer model (not the regex fallback): the placeholder proves the model was called.
-        pii_masked = mask_text(
-            "Số điện thoại của tôi là 0912345678, email khach@example.com"
-        )
+        pii_masked = mask_text("Số điện thoại của tôi là 0912345678, email khach@example.com")
         check("PII-Tracer masks phone with [SĐT]", "[SĐT]" in pii_masked, pii_masked)
         check("PII-Tracer masks email with [EMAIL]", "[EMAIL]" in pii_masked, pii_masked)
 
@@ -239,8 +237,7 @@ def main() -> int:
             (
                 t
                 for t in ticket_items
-                if "MM10131" in (t.get("summary") or "")
-                or "dập" in (t.get("summary") or "").lower()
+                if "MM10131" in (t.get("summary") or "") or "dập" in (t.get("summary") or "").lower()
             ),
             None,
         )

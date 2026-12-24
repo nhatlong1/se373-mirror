@@ -40,9 +40,7 @@ class ScriptedClassifier:
 
 
 def tool_call(name, **args):
-    return AIMessage(
-        content="", tool_calls=[{"name": name, "args": args, "id": f"call_{name}"}]
-    )
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"call_{name}"}])
 
 
 @pytest.fixture
@@ -77,11 +75,7 @@ def say(session, text):
 
 
 def booking(api, code):
-    return next(
-        b
-        for b in httpx.get(f"{api.url}/_admin/state").json()["bookings"]
-        if b["code"] == code
-    )
+    return next(b for b in httpx.get(f"{api.url}/_admin/state").json()["bookings"] if b["code"] == code)
 
 
 def test_lookup_reschedule_and_review_end_to_end(stack):
@@ -101,9 +95,7 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
         AIMessage(content="Dạ đơn MM10131 đang giao trong khung 08:00–10:00 ạ."),
     ]
     out = say("e2e", "Đơn MM10131 sđt 0393826437 tới đâu rồi em")
-    assert (
-        out["handler"] == "uc03" and out["intent"]["primary_intent"] == "order_status"
-    )
+    assert out["handler"] == "uc03" and out["intent"]["primary_intent"] == "order_status"
     assert out["tool_calls_count"] == 1 and out["review_status"] is None
     assert "08:00–10:00" in out["reply"]
 
@@ -130,19 +122,13 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
         )
     ]
     asked = say("e2e", f"Đổi lịch TV2003 sđt 0939111222 sang {slot['slot_id']}")
-    assert (
-        asked["review_status"] is None
-    )  # câu hỏi xác nhận không phải chờ nhân viên duyệt
+    assert asked["review_status"] is None  # câu hỏi xác nhận không phải chờ nhân viên duyệt
     assert booking(api, "TV2003")["start_at"].startswith("2026-10-18T09:00")  # chưa ghi
 
-    bound.invoke.side_effect = [
-        AIMessage(content="Dạ em đã đổi lịch tư vấn cho anh/chị rồi ạ.")
-    ]
+    bound.invoke.side_effect = [AIMessage(content="Dạ em đã đổi lịch tư vấn cho anh/chị rồi ạ.")]
     calls_before = clf.calls
     done = say("e2e", "đồng ý em")
-    assert (
-        clf.calls == calls_before
-    )  # lượt xác nhận đi thẳng UC-03, không phân loại lại
+    assert clf.calls == calls_before  # lượt xác nhận đi thẳng UC-03, không phân loại lại
     assert done["tool_calls_count"] == 1
     assert booking(api, "TV2003")["start_at"] == slot["start_at"]
 
@@ -156,20 +142,13 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
             "confidence": 0.9,
         }
     )
-    bound.invoke.side_effect = [
-        AIMessage(
-            content="Dạ em rất xin lỗi anh/chị, em đã chuyển phản ánh cho tiệm ạ."
-        )
-    ]
+    bound.invoke.side_effect = [AIMessage(content="Dạ em rất xin lỗi anh/chị, em đã chuyển phản ánh cho tiệm ạ.")]
     held = say("e2e", "Hoa MM10131 giao tới héo hết, sđt 0393826437, quá tệ!")
     assert held["review_status"] == "pending" and held["reply"] == HOLDING_REPLY
 
     headers = {"X-Workspace-ID": WS}
     rid = held["review_id"]
-    assert [
-        i["review_id"]
-        for i in client.get("/api/staff/reviews", headers=headers).json()["items"]
-    ] == [rid]
+    assert [i["review_id"] for i in client.get("/api/staff/reviews", headers=headers).json()["items"]] == [rid]
     client.post(
         f"/api/staff/reviews/{rid}/decision",
         headers=headers,
@@ -180,6 +159,4 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
         params={"workspace_id": WS, "session_id": "e2e"},
         headers=widget_session_headers(WS, "e2e"),
     ).json()["updates"]
-    assert [u["reply"] for u in updates] == [
-        "Dạ em rất xin lỗi anh/chị, em đã chuyển phản ánh cho tiệm ạ."
-    ]
+    assert [u["reply"] for u in updates] == ["Dạ em rất xin lỗi anh/chị, em đã chuyển phản ánh cho tiệm ạ."]

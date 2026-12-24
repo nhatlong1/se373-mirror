@@ -60,10 +60,7 @@ def test_retrieval_schemas_inherit_base_schema_and_roundtrip_json():
     assert restored_chunk.similarity == pytest.approx(0.82)
     assert restored_chunk.fused_rank == 0
     assert restored_chunk.chunk_metadata.doc_id == "policies/leave.md"
-    assert (
-        restored_chunk.chunk_metadata.page_content
-        == "Employees receive 14 days annual leave."
-    )
+    assert restored_chunk.chunk_metadata.page_content == "Employees receive 14 days annual leave."
 
     result = KnowledgeQueryResult(
         workspace_id="test-workspace",
@@ -100,31 +97,21 @@ def test_query_validation_empty_query_raises_value_error(empty_query, mock_retri
 
 
 @pytest.mark.parametrize("non_string_query", [None, 123, 45.6, [], {}])
-def test_query_validation_non_string_query_raises_value_error(
-    non_string_query, mock_retriever
-):
+def test_query_validation_non_string_query_raises_value_error(non_string_query, mock_retriever):
     """Non-string query text raises ValueError."""
     with pytest.raises(ValueError, match="query_text.*string"):
         mock_retriever.query(workspace_id="ws-1", query_text=non_string_query)
 
 
 @pytest.mark.parametrize("invalid_top_k", [0, -1, -5, 2.5, True, False, "5"])
-def test_query_validation_invalid_top_k_raises_value_error(
-    invalid_top_k, mock_retriever
-):
+def test_query_validation_invalid_top_k_raises_value_error(invalid_top_k, mock_retriever):
     """top_k < 1 or non-integer raises ValueError."""
     with pytest.raises(ValueError, match="top_k.*integer >= 1"):
-        mock_retriever.query(
-            workspace_id="ws-1", query_text="valid query", top_k=invalid_top_k
-        )
+        mock_retriever.query(workspace_id="ws-1", query_text="valid query", top_k=invalid_top_k)
 
 
-@pytest.mark.parametrize(
-    "invalid_threshold", [-0.01, -1.0, 1.01, 2.5, True, False, "0.5"]
-)
-def test_query_validation_threshold_outside_bounds_raises_value_error(
-    invalid_threshold, mock_retriever
-):
+@pytest.mark.parametrize("invalid_threshold", [-0.01, -1.0, 1.01, 2.5, True, False, "0.5"])
+def test_query_validation_threshold_outside_bounds_raises_value_error(invalid_threshold, mock_retriever):
     """relevance_threshold outside [0, 1] or boolean raises ValueError."""
     with pytest.raises(ValueError, match="relevance_threshold.*between 0 and 1"):
         mock_retriever.query(
@@ -135,9 +122,7 @@ def test_query_validation_threshold_outside_bounds_raises_value_error(
 
 
 @pytest.mark.parametrize("invalid_prefetch", [5, 2.5, True, False, "50"])
-def test_query_validation_invalid_prefetch_limit_raises_value_error(
-    invalid_prefetch, mock_retriever
-):
+def test_query_validation_invalid_prefetch_limit_raises_value_error(invalid_prefetch, mock_retriever):
     """prefetch_limit < top_k or non-integer raises ValueError."""
     with pytest.raises(ValueError, match="prefetch_limit.*integer >= top_k"):
         mock_retriever.query(
@@ -148,12 +133,8 @@ def test_query_validation_invalid_prefetch_limit_raises_value_error(
         )
 
 
-@pytest.mark.parametrize(
-    "invalid_ws", ["", "   ", "ws/invalid", "../escaped", "ws@bad!"]
-)
-def test_query_validation_invalid_workspace_id_raises_value_error(
-    invalid_ws, mock_retriever
-):
+@pytest.mark.parametrize("invalid_ws", ["", "   ", "ws/invalid", "../escaped", "ws@bad!"])
+def test_query_validation_invalid_workspace_id_raises_value_error(invalid_ws, mock_retriever):
     """Invalid workspace_id delegates to validate_workspace_id and raises ValueError."""
     with pytest.raises(ValueError):
         mock_retriever.query(workspace_id=invalid_ws, query_text="valid query")
@@ -472,10 +453,7 @@ def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog)
 
     warning_messages = [r.message for r in caplog.records if r.levelname == "WARNING"]
     assert any("p-none" in msg and "has no payload" in msg for msg in warning_messages)
-    assert any(
-        "p-corrupt" in msg and "validation error" in msg.lower()
-        for msg in warning_messages
-    )
+    assert any("p-corrupt" in msg and "validation error" in msg.lower() for msg in warning_messages)
 
 
 def test_candidate_vector_missing_dense_or_none_or_dimension_mismatch_skipped(caplog):
@@ -634,10 +612,7 @@ def test_coalesce_retrieved_chunks_merges_and_caps_at_max_chunks():
     assert coalesced[1].chunk_metadata.doc_id == "policy-b.md"
     assert coalesced[1].similarity == 0.70
     assert coalesced[1].fused_rank == 3
-    assert (
-        "=== CHUNK 0 RELEVANCY SCORE 0.70 ==="
-        in coalesced[1].chunk_metadata.page_content
-    )
+    assert "=== CHUNK 0 RELEVANCY SCORE 0.70 ===" in coalesced[1].chunk_metadata.page_content
 
 
 def test_query_coalescing_promotes_distinct_documents_and_respects_parameters():
@@ -681,15 +656,11 @@ def test_query_coalescing_promotes_distinct_documents_and_respects_parameters():
     assert res_coalesced.chunks[1].chunk_metadata.doc_id == "doc-2"
 
     with pytest.raises(ValueError, match="max_chunks_per_doc must be an integer >= 1"):
-        retriever.query(
-            workspace_id="ws-test", query_text="query", max_chunks_per_doc=0
-        )
+        retriever.query(workspace_id="ws-test", query_text="query", max_chunks_per_doc=0)
 
 
 @pytest.mark.parametrize("invalid_max_chunks", [True, False, 0, -1, 1.5, "2"])
-def test_query_validation_invalid_max_chunks_per_doc_raises_value_error(
-    invalid_max_chunks, mock_retriever
-):
+def test_query_validation_invalid_max_chunks_per_doc_raises_value_error(invalid_max_chunks, mock_retriever):
     """max_chunks_per_doc rejects booleans, non-integers, and integers < 1."""
     with pytest.raises(ValueError, match="max_chunks_per_doc must be an integer >= 1"):
         mock_retriever.query(
@@ -845,19 +816,11 @@ def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_e
         }
     )
 
-    chunk_9 = RetrievedChunk(
-        similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary
-    )
-    chunk_2 = RetrievedChunk(
-        similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary
-    )
+    chunk_9 = RetrievedChunk(similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary)
+    chunk_2 = RetrievedChunk(similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary)
     assert chunk_9.coalesced_chunk_indices == []
 
-    legacy_json = (
-        '{"similarity": 0.88, "fused_rank": 0, "chunk_metadata": '
-        + meta_a_primary.model_dump_json()
-        + "}"
-    )
+    legacy_json = '{"similarity": 0.88, "fused_rank": 0, "chunk_metadata": ' + meta_a_primary.model_dump_json() + "}"
     restored = RetrievedChunk.model_validate_json(legacy_json)
     assert restored.coalesced_chunk_indices == []
 
@@ -927,9 +890,7 @@ def test_coalesce_retrieved_chunks_never_merges_mismatched_versions_or_generatio
         ),
     )
 
-    coalesced = coalesce_retrieved_chunks(
-        [v2_chunk0, v1_chunk1, v2_chunk1, v2_old_gen], max_chunks_per_doc=3
-    )
+    coalesced = coalesce_retrieved_chunks([v2_chunk0, v1_chunk1, v2_chunk1, v2_old_gen], max_chunks_per_doc=3)
     assert len(coalesced) == 1
     merged = coalesced[0]
     assert merged.chunk_metadata.content_sha256 == "sha-v2"
@@ -943,9 +904,7 @@ def test_coalesce_retrieved_chunks_never_merges_mismatched_versions_or_generatio
 
 @pytest.mark.parametrize("method", ["hybrid", "dense", "sparse"])
 @pytest.mark.parametrize("coalesce", [True, False])
-def test_retriever_query_pins_single_version_during_shrinking_replacement_cutover(
-    method, coalesce
-):
+def test_retriever_query_pins_single_version_during_shrinking_replacement_cutover(method, coalesce):
     """During cutover when both v2 and trailing v1 points are active, query returns only one version per doc_id."""
     from qdrant_client import models as qdrant_models
 
@@ -1032,9 +991,7 @@ def test_retriever_query_logging_severity_info_vs_debug(
     mock_vs.hybrid_query.return_value = []
     mock_embedder = MagicMock()
     mock_embedder.embed_query.return_value = [0.1] * 4
-    mock_embedder.embed_sparse_query.return_value = SparseVector(
-        indices=[1], values=[1.0]
-    )
+    mock_embedder.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
 
@@ -1048,17 +1005,10 @@ def test_retriever_query_logging_severity_info_vs_debug(
         caplog.clear()
         res = retriever.query("ws-test", "giờ mở cửa")
         assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
-        debug_msgs = [
-            r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
-        ]
+        debug_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
         assert len(debug_msgs) >= 2
         assert any("Executing knowledge query" in m for m in debug_msgs)
-        assert any(
-            "Completed knowledge query" in m
-            and "INSUFFICIENT_KNOWLEDGE" in m
-            and "ms" in m
-            for m in debug_msgs
-        )
+        assert any("Completed knowledge query" in m and "INSUFFICIENT_KNOWLEDGE" in m and "ms" in m for m in debug_msgs)
 
 
 def test_retriever_query_logs_error_with_exc_info_on_failure(
@@ -1094,9 +1044,7 @@ def test_retriever_query_pins_single_version_once_per_query(
     mock_emb.embed_query.return_value = query_vec
     mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
 
-    def _make_versioned_point(
-        content: str, *, score: float, chunk_index: int, version: int
-    ):
+    def _make_versioned_point(content: str, *, score: float, chunk_index: int, version: int):
         point = _make_point(
             "policy.md",
             query_vec,
@@ -1110,15 +1058,9 @@ def test_retriever_query_pins_single_version_once_per_query(
         point.payload["chunk_count"] = 2
         return point
 
-    p_v2_0 = _make_versioned_point(
-        "Chính sách phiên bản 2 đoạn 0", score=0.95, chunk_index=0, version=2
-    )
-    p_v1_1 = _make_versioned_point(
-        "Chính sách phiên bản 1 cũ đoạn 1", score=0.90, chunk_index=1, version=1
-    )
-    p_v2_1 = _make_versioned_point(
-        "Chính sách phiên bản 2 đoạn 1", score=0.85, chunk_index=1, version=2
-    )
+    p_v2_0 = _make_versioned_point("Chính sách phiên bản 2 đoạn 0", score=0.95, chunk_index=0, version=2)
+    p_v1_1 = _make_versioned_point("Chính sách phiên bản 1 cũ đoạn 1", score=0.90, chunk_index=1, version=1)
+    p_v2_1 = _make_versioned_point("Chính sách phiên bản 2 đoạn 1", score=0.85, chunk_index=1, version=2)
 
     mock_vs.hybrid_query.return_value = [p_v2_0, p_v1_1, p_v2_1]
 
@@ -1147,4 +1089,3 @@ def test_retriever_query_pins_single_version_once_per_query(
     else:
         assert len(result.chunks) == 2
         assert [c.chunk_metadata.chunk_index for c in result.chunks] == [0, 1]
-

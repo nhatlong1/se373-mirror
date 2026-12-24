@@ -128,9 +128,7 @@ class CustomerProfileStore:
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.db_path = str(db_path or get_default_profile_db_path())
-        cfg = (
-            load_agent_config()
-        )  # BizCare §4.3: same timeout / retry limits as every other tool
+        cfg = load_agent_config()  # BizCare §4.3: same timeout / retry limits as every other tool
         self.timeout = cfg.tool_timeout_seconds if timeout is None else timeout
         self.max_retries = cfg.tool_max_retries if max_retries is None else max_retries
         self.backoff_seconds = backoff_seconds
@@ -162,9 +160,7 @@ class CustomerProfileStore:
 
         self._execute_with_retry(_init)
 
-    def _execute_with_retry(
-        self, operation: Callable[[sqlite3.Connection], Any]
-    ) -> Any:
+    def _execute_with_retry(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
         attempts = 0
         last_error: Exception | None = None
 
@@ -236,9 +232,7 @@ class CustomerProfileStore:
             profile_data = json.loads(data_json)
             profile = CustomerProfile(**profile_data)
         except Exception as err:
-            logger.warning(
-                "Failed to deserialize customer profile for %s: %s", clean_cust, err
-            )
+            logger.warning("Failed to deserialize customer profile for %s: %s", clean_cust, err)
             return None
 
         # Enforce automated 30-day retention expiration (BizCare §3.7.a, EV-MEMORY-08)
@@ -275,9 +269,7 @@ class CustomerProfileStore:
         sanitized_data["updated_at"] = now_dt.isoformat()
 
         # Resolve retention days
-        retention_days = profile.retention_days or get_workspace_profile_retention_days(
-            workspace_id
-        )
+        retention_days = profile.retention_days or get_workspace_profile_retention_days(workspace_id)
         sanitized_data["retention_days"] = retention_days
 
         # Expiration is strictly calculated from last interaction + retention
@@ -328,9 +320,7 @@ class CustomerProfileStore:
         now: datetime.datetime | None = None,
     ) -> CustomerProfile | None:
         """Update last_interaction_at for a returning customer, refreshing the 30-day retention window."""
-        profile = self.get_profile(
-            workspace_id, customer_id, check_retention=True, now=now
-        )
+        profile = self.get_profile(workspace_id, customer_id, check_retention=True, now=now)
         if not profile:
             return None
 
@@ -365,11 +355,7 @@ class CustomerProfileStore:
         deleted = rowcount > 0
 
         # Always log audit event for requested or automated deletions (BizCare §3.7.a, §3.7.b gạch 5)
-        event_type = (
-            "PROFILE_EXPIRED"
-            if reason.startswith("retention")
-            else "PROFILE_DELETED_BY_REQUEST"
-        )
+        event_type = "PROFILE_EXPIRED" if reason.startswith("retention") else "PROFILE_DELETED_BY_REQUEST"
         log_profile_audit_event(
             workspace_id=clean_ws,
             customer_id=clean_cust,

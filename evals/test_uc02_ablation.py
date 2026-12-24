@@ -64,9 +64,7 @@ def test_resolve_ablation_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize("bad_val", ["0", "-1", "abc"])
-def test_resolve_ablation_rejects_invalid_env_max_chunks(
-    monkeypatch: pytest.MonkeyPatch, bad_val: str
-) -> None:
+def test_resolve_ablation_rejects_invalid_env_max_chunks(monkeypatch: pytest.MonkeyPatch, bad_val: str) -> None:
     monkeypatch.setenv("EVAL_UC02_MAX_CHUNKS_PER_DOC", bad_val)
     with pytest.raises(ValueError, match="max_chunks_per_doc|EVAL_UC02_MAX_CHUNKS_PER_DOC"):
         uc02_suite.resolve_ablation_config()
@@ -169,9 +167,7 @@ def test_uc02_retrieval_only_mode_forwards_env_ablation_flags(
     assert res.metrics["max_chunks_per_doc"] == 1
 
 
-def test_cli_forwards_no_coalesce_and_max_chunks_per_doc(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_cli_forwards_no_coalesce_and_max_chunks_per_doc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     captured: dict = {}
 
     def _fake_run(ctx: Ctx) -> SuiteResult:

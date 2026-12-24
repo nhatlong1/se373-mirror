@@ -78,9 +78,7 @@ class StructureAwareChunker:
             # no class declares it, so the attribute is invisible to the type checker.
             line_no = child.line_number  # ty: ignore[unresolved-attribute]
             if line_no is None or not isinstance(line_no, int) or line_no <= prev_line:
-                raise ValueError(
-                    f"Corrupted mistletoe AST line_number: expected line > {prev_line}, got {line_no}"
-                )
+                raise ValueError(f"Corrupted mistletoe AST line_number: expected line > {prev_line}, got {line_no}")
             prev_line = line_no
 
         raw_chunks: list[tuple[str, str, list[str]]] = []
@@ -116,9 +114,7 @@ class StructureAwareChunker:
                 return
 
             heading_hierarchy = (
-                [title for _, title in breadcrumb_stack]
-                if breadcrumb_stack
-                else ([sec_path] if sec_path else [])
+                [title for _, title in breadcrumb_stack] if breadcrumb_stack else ([sec_path] if sec_path else [])
             )
             raw_chunks.append((text_content, sec_path, heading_hierarchy))
 
@@ -151,26 +147,16 @@ class StructureAwareChunker:
 
             for token, b in blocks:
                 b_len = len(b)
-                is_only_heading = curr_chunk and all(
-                    isinstance(t, (Heading, SetextHeading)) for t, _ in curr_chunk
-                )
-                if (
-                    curr_chunk
-                    and not is_only_heading
-                    and (curr_len + b_len > self.max_chunk_chars)
-                ):
-                    emit_chunk(
-                        "\n\n".join(b_text for _, b_text in curr_chunk), sec_path
-                    )
+                is_only_heading = curr_chunk and all(isinstance(t, (Heading, SetextHeading)) for t, _ in curr_chunk)
+                if curr_chunk and not is_only_heading and (curr_len + b_len > self.max_chunk_chars):
+                    emit_chunk("\n\n".join(b_text for _, b_text in curr_chunk), sec_path)
                     curr_chunk = []
                     curr_len = 0
 
                 curr_chunk.append((token, b))
                 curr_len += b_len
 
-            if curr_chunk and not all(
-                isinstance(t, (Heading, SetextHeading)) for t, _ in curr_chunk
-            ):
+            if curr_chunk and not all(isinstance(t, (Heading, SetextHeading)) for t, _ in curr_chunk):
                 emit_chunk("\n\n".join(b_text for _, b_text in curr_chunk), sec_path)
 
         current_blocks: list[tuple[Token, str]] = []
@@ -339,9 +325,7 @@ class StructureAwareChunker:
         """
         all_chunks: list[RawChunk] = []
         for sheet_name, sheet_csv in sheets:
-            sheet_chunks = self.chunk_tabular_csv(
-                sheet_csv, section_name=sheet_name
-            )
+            sheet_chunks = self.chunk_tabular_csv(sheet_csv, section_name=sheet_name)
             all_chunks.extend(sheet_chunks)
 
         return all_chunks

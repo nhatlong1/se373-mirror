@@ -72,9 +72,7 @@ class FakeUC03:
         return self
 
     def run(self, message, session_id, run_id=None, intent_hint=None, **_):
-        self.calls.append(
-            {"message": message, "session_id": session_id, "intent_hint": intent_hint}
-        )
+        self.calls.append({"message": message, "session_id": session_id, "intent_hint": intent_hint})
         memory = ConversationMemoryManager(WS)
         state = memory.load_state(session_id)
         state.turn_count += 1
@@ -116,9 +114,7 @@ def build(*outs, uc03=None, faq=None, enable_reviewer=False, profile=PROFILE):
         ticket_creator=lambda *a: {"ok": True, "ticket_id": "TK1"},
     )
     uc03 = uc03 or FakeUC03()
-    traces: list[
-        dict
-    ] = []  # trace của workflow tổng ghi vào đây thay vì thư mục traces/ thật
+    traces: list[dict] = []  # trace của workflow tổng ghi vào đây thay vì thư mục traces/ thật
     orch = BizCareOrchestrator(
         WS,
         enable_reviewer=enable_reviewer,
@@ -132,11 +128,7 @@ def build(*outs, uc03=None, faq=None, enable_reviewer=False, profile=PROFILE):
 
 
 def last_ai(orch, session):
-    return [
-        m.content
-        for m in orch.memory.load_messages(session)
-        if isinstance(m, AIMessage)
-    ][-1]
+    return [m.content for m in orch.memory.load_messages(session) if isinstance(m, AIMessage)][-1]
 
 
 def complaint():

@@ -50,24 +50,15 @@ def test_quote_matching_repair_and_unsupported_numbers():
     q = match_quote("Huỷ trước 30 ngày:   hoàn 100% cọc.", src)
     assert q and q in src and "100%" in q
     assert match_quote("hoàn toàn miễn phí", src) is None
-    repaired = repair_quote(
-        "huỷ trước 15 ngày hoàn 50%", "Dạ hoàn 50% cọc ạ", src
-    )
+    repaired = repair_quote("huỷ trước 15 ngày hoàn 50%", "Dạ hoàn 50% cọc ạ", src)
     assert repaired is not None and repaired.startswith("Huỷ trước 15–29")
     assert unsupported_numbers("Dạ hoàn 50% ạ", [src]) == []
     assert unsupported_numbers("Dạ hoàn 70% ạ", [src]) == ["70"]
-    assert (
-        unsupported_numbers("Còn 20 ngày thì hoàn 50%", [src], "Còn 20 ngày nữa") == []
-    )
+    assert unsupported_numbers("Còn 20 ngày thì hoàn 50%", [src], "Còn 20 ngày nữa") == []
 
 
 def test_display_section_and_format_citations():
-    assert (
-        display_section(
-            "Giới thiệu Mộc Miên Florist", "Giới thiệu Mộc Miên Florist > Chi nhánh"
-        )
-        == "Chi nhánh"
-    )
+    assert display_section("Giới thiệu Mộc Miên Florist", "Giới thiệu Mộc Miên Florist > Chi nhánh") == "Chi nhánh"
     assert display_section("Bảng giá", "Bảng giá") == ""
     assert display_section("Bảng giá", "Phụ phí") == "Phụ phí"
     line = format_citations(

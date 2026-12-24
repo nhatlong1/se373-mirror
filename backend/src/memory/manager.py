@@ -38,9 +38,7 @@ class ConversationMemoryManager:
         db_path: Path | str | None = None,
     ) -> None:
         self.workspace_id = workspace_id
-        self._checkpointer = checkpointer or get_checkpointer(
-            workspace_id, db_path=db_path
-        )
+        self._checkpointer = checkpointer or get_checkpointer(workspace_id, db_path=db_path)
 
     @property
     def checkpointer(self) -> SqliteSaver:

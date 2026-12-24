@@ -64,11 +64,7 @@ def test_embedder_logs_warning_on_template_fallback_and_retryable_http(
             assert len(vec) == 768
             warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
             assert any(
-                "embed_query" in m
-                and "mock-host:8980" in m
-                and "attempt=1" in m
-                and "503" in m
-                for m in warn_msgs
+                "embed_query" in m and "mock-host:8980" in m and "attempt=1" in m and "503" in m for m in warn_msgs
             )
     finally:
         embedder.close()

@@ -163,7 +163,9 @@ def check_cases(cases: list[dict]) -> list[str]:
 
 
 def make_model():
-    provider = os.getenv("EVAL_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "google" if os.getenv("GOOGLE_API_KEY") else "")
+    provider = os.getenv("EVAL_PROVIDER") or (
+        "openai" if os.getenv("OPENAI_API_KEY") else "google" if os.getenv("GOOGLE_API_KEY") else ""
+    )
     try:
         if provider == "openai":
             from langchain_openai import ChatOpenAI
@@ -193,7 +195,9 @@ def main() -> None:
     args = parser.parse_args()
 
     target_cases_path = CALIB if args.calib else args.cases
-    cases = [c for c in load_cases(target_cases_path) if not c.get("script") and (not args.only or args.only in c["id"])]  # case có "script" do evals.run chấm
+    cases = [
+        c for c in load_cases(target_cases_path) if not c.get("script") and (not args.only or args.only in c["id"])
+    ]  # case có "script" do evals.run chấm
     problems = check_cases(cases)
     if problems or args.check:
         print("\n".join(problems) or f"{len(cases)} kịch bản hợp lệ.")

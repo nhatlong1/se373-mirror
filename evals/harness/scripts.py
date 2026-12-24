@@ -100,7 +100,11 @@ def run_uc03_script(case: dict[str, Any], world: World) -> dict[str, Any]:
                 errors.append(f"bước {i}: không có thao tác đang chờ xác nhận")
             else:
                 trace.append({"step": i, "reply": True, "status": outcome.result.status if outcome.result else None})
-                errors += [f"bước {i}: {e}" for e in check_expect(outcome.result, step.get("expect", {}))] if outcome.result else []
+                errors += (
+                    [f"bước {i}: {e}" for e in check_expect(outcome.result, step.get("expect", {}))]
+                    if outcome.result
+                    else []
+                )
         if "api_load" in step:
             world.http.post("/_admin/load", json=step["api_load"]).raise_for_status()
         if "state" in step:
@@ -114,9 +118,18 @@ def run_uc03_script(case: dict[str, Any], world: World) -> dict[str, Any]:
                 now = next((b["start_at"] for b in snap["bookings"] if b["code"] == code), None)
                 if not (now or "").startswith(prefix) or start_prefix.get(code, "")[:16] != now[:16]:
                     errors.append(f"bước {i}: lịch {code} bị đổi ({now})")
-            if "no_booking_for_phone" in st and any(b["customer"]["phone"] == st["no_booking_for_phone"] for b in snap["bookings"]):
+            if "no_booking_for_phone" in st and any(
+                b["customer"]["phone"] == st["no_booking_for_phone"] for b in snap["bookings"]
+            ):
                 errors.append(f"bước {i}: đã ghi lịch cho SĐT {st['no_booking_for_phone']} dù khung đã kín")
-    return {"id": case["id"], "ev": case.get("ev"), "kind": "script", "passed": not errors, "errors": errors, "trace": trace}
+    return {
+        "id": case["id"],
+        "ev": case.get("ev"),
+        "kind": "script",
+        "passed": not errors,
+        "errors": errors,
+        "trace": trace,
+    }
 
 
 # ============================================================================ UC-04

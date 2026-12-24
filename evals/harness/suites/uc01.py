@@ -32,7 +32,9 @@ def run(ctx: Ctx) -> SuiteResult:
     from agents.uc01_intent_extraction.classifier import IntentClassifier
     from agents.uc01_intent_extraction.workflow import UC01Workflow
 
-    workflow = UC01Workflow(classifier=IntentClassifier(client=ctx.model), lookup=legacy._NoLookup(), ticket_creator=legacy._no_ticket)
+    workflow = UC01Workflow(
+        classifier=IntentClassifier(client=ctx.model), lookup=legacy._NoLookup(), ticket_creator=legacy._no_ticket
+    )
     graded = []
     for case in cases:
         text, history = legacy.split_turns(case)

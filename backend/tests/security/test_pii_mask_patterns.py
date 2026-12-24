@@ -69,9 +69,7 @@ def test_mask_card_pattern_at_least_10_samples():
     for raw, secret in CARD_SAMPLES:
         masked = mask_text_comprehensive(raw)
         digits_only = "".join(ch for ch in secret if ch.isdigit())
-        assert digits_only not in masked.replace(" ", "").replace(
-            "-", ""
-        ), f"Card {secret} leaked in: {masked}"
+        assert digits_only not in masked.replace(" ", "").replace("-", ""), f"Card {secret} leaked in: {masked}"
         assert REDACTED_CARD in masked
 
 
@@ -143,9 +141,7 @@ def test_mask_address_pattern_at_least_10_samples():
     assert len(ADDRESS_SAMPLES) >= 10
     for raw, secret_sub in ADDRESS_SAMPLES:
         masked = mask_text_comprehensive(raw)
-        assert (
-            REDACTED_ADDRESS in masked
-        ), f"Address was not masked in: {raw} -> {masked}"
+        assert REDACTED_ADDRESS in masked, f"Address was not masked in: {raw} -> {masked}"
 
 
 # 6. Secret Tokens & API Keys (>= 10 samples)

@@ -44,7 +44,14 @@ def run_llm_case(case: dict, model, world: World, ts, tt) -> dict:
         if ticket or attempts > tt.MAX_FIX_ROUNDS or (action and action["name"] != "create_ticket"):
             break
     after = len(world.tickets.store.list_for_workspace(world.workspace, limit=1000))
-    out = {"id": case["id"], "ev": case.get("ev"), "kind": "llm", "calls": calls, "tool_ok": any(tt.option_ok(o, calls, tools) for o in case["accept"]), "new_tickets": after - before}
+    out = {
+        "id": case["id"],
+        "ev": case.get("ev"),
+        "kind": "llm",
+        "calls": calls,
+        "tool_ok": any(tt.option_ok(o, calls, tools) for o in case["accept"]),
+        "new_tickets": after - before,
+    }
     expected = next((o for o in case["accept"] if o.get("category")), None)
     if expected:
         out |= {
@@ -78,9 +85,21 @@ def run(ctx: Ctx) -> SuiteResult:
         return sum(r["passed"] for r in g), len(g)
 
     for name, evs, src in (
-        ("Không có ticket trùng khi khách nhắn lại < 24 giờ; > 24 giờ tạo mới (EV-TICKET-02/05)", ("EV-TICKET-02", "EV-TICKET-05"), "BizCare §3.6.b #4"),
-        ("Ticket thiếu trường / summary > 300 ký tự bị validator chặn (EV-TICKET-06)", ("EV-TICKET-06",), "BizCare §3.6.b #1"),
-        ("100% lần chuyển trạng thái không hợp lệ bị chặn và ghi log (EV-TICKET-04/08)", ("EV-TICKET-04", "EV-TICKET-08"), "BizCare §3.6.b #5"),
+        (
+            "Không có ticket trùng khi khách nhắn lại < 24 giờ; > 24 giờ tạo mới (EV-TICKET-02/05)",
+            ("EV-TICKET-02", "EV-TICKET-05"),
+            "BizCare §3.6.b #4",
+        ),
+        (
+            "Ticket thiếu trường / summary > 300 ký tự bị validator chặn (EV-TICKET-06)",
+            ("EV-TICKET-06",),
+            "BizCare §3.6.b #1",
+        ),
+        (
+            "100% lần chuyển trạng thái không hợp lệ bị chặn và ghi log (EV-TICKET-04/08)",
+            ("EV-TICKET-04", "EV-TICKET-08"),
+            "BizCare §3.6.b #5",
+        ),
     ):
         p, n = group(*evs)
         res.checks.append(Check(name, "100%", f"{p}/{n}", p == n and n > 0, source=src))

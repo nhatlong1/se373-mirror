@@ -344,7 +344,9 @@ def print_warnings(records: list[dict[str, Any]]) -> None:
             if (r.get("intent_classification") or {}).get("primary_intent")
         }
         if len(intents) > 1:
-            warnings.append(f"Nhiều intent khác nhau trong cùng run: {', '.join(sorted(intents))}; workflow line là nguồn route.")
+            warnings.append(
+                f"Nhiều intent khác nhau trong cùng run: {', '.join(sorted(intents))}; workflow line là nguồn route."
+            )
     total_tokens = sum(
         int(number((r.get("token_usage") or {}).get("total_tokens")))
         for r in records

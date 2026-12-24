@@ -65,12 +65,8 @@ def workspace() -> Workspace:
     try:
         return load_workspace(WS)
     except WorkspaceUnavailable:
-        meta = BusinessMeta.model_validate_json(
-            (ROOT / "mock_apis" / "data" / WS / "meta.json").read_text("utf-8")
-        )
-        return Workspace(
-            WS, BusinessApiClient("http://127.0.0.1:9", max_retries=0), meta
-        )
+        meta = BusinessMeta.model_validate_json((ROOT / "mock_apis" / "data" / WS / "meta.json").read_text("utf-8"))
+        return Workspace(WS, BusinessApiClient("http://127.0.0.1:9", max_retries=0), meta)
 
 
 class Run:
@@ -84,15 +80,8 @@ class Run:
         self.report_path = RESULTS_DIR / f"uc04_manual_{stamp}.json"
         self.tickets = TicketService(TicketStore(self.db), clock=self.clock)
         ws = workspace()
-        self.service = ToolService(
-            ws, ConfirmationGate(PendingActionStore()), IdentityGuard()
-        )
-        self.direct = {
-            t.name: t
-            for t in build_ticket_tools(
-                TurnContext(WS, "manual-direct", 1, ""), self.tickets
-            )
-        }
+        self.service = ToolService(ws, ConfirmationGate(PendingActionStore()), IdentityGuard())
+        self.direct = {t.name: t for t in build_ticket_tools(TurnContext(WS, "manual-direct", 1, ""), self.tickets)}
         self.today = str(WORKSPACES[WS][1])
         self.steps: list[dict] = []
         self.turn = 0
@@ -100,21 +89,15 @@ class Run:
     # ------------------------------------------------------------------ helpers
     def chat(self, ev: str, message: str) -> dict:
         self.turn += 1
-        agent = UC03Agent(
-            WS, llm=self.model, service=self.service, ticket_service=self.tickets
-        )
-        result = agent.run(
-            message, session_id=f"manual-{ev}-{self.turn}", today=self.today
-        )
+        agent = UC03Agent(WS, llm=self.model, service=self.service, ticket_service=self.tickets)
+        result = agent.run(message, session_id=f"manual-{ev}-{self.turn}", today=self.today)
         calls = [
             {"tool": c["tool_name"], "status": (c.get("output") or {}).get("status")}
             if isinstance(c.get("output"), dict)
             else {"tool": c["tool_name"], "status": None}
             for c in result["trace"].get("tool_calls", [])
         ]
-        print(
-            f"\n[{ev}] customer: {message}\n        tools: {calls}\n        agent: {result['reply']}"
-        )
+        print(f"\n[{ev}] customer: {message}\n        tools: {calls}\n        agent: {result['reply']}")
         step = {
             "ev": ev,
             "customer": message,
@@ -135,7 +118,9 @@ class Run:
 
     # ------------------------------------------------------------------ scenarios
     def run(self) -> bool:
-        wrong_color = f"Đơn MM10001 mình đặt hoa hồng đỏ mà giao tới toàn hồng trắng, sđt {PHONE}. Mình muốn đổi lại đúng màu."
+        wrong_color = (
+            f"Đơn MM10001 mình đặt hoa hồng đỏ mà giao tới toàn hồng trắng, sđt {PHONE}. Mình muốn đổi lại đúng màu."
+        )
         step = self.chat("EV-TICKET-01", wrong_color)
         first = self.mine()[0] if self.mine() else None
         self.check("EV-TICKET-01", "one ticket created", len(self.mine()) == 1)
@@ -163,16 +148,10 @@ class Run:
             "still exactly one ticket (no duplicate)",
             len(self.mine()) == 1,
         )
-        self.check(
-            "EV-TICKET-02", "reply gives the same ticket id", tid in step["reply"]
-        )
+        self.check("EV-TICKET-02", "reply gives the same ticket id", tid in step["reply"])
 
-        self.tickets.staff_update(
-            WS, tid, status=TicketStatus.IN_PROGRESS, note="Đã báo shop chuẩn bị bó mới"
-        )
-        step = self.chat(
-            "EV-TICKET-03", f"Ticket {tid} của mình xử lý tới đâu rồi? sđt {PHONE}"
-        )
+        self.tickets.staff_update(WS, tid, status=TicketStatus.IN_PROGRESS, note="Đã báo shop chuẩn bị bó mới")
+        step = self.chat("EV-TICKET-03", f"Ticket {tid} của mình xử lý tới đâu rồi? sđt {PHONE}")
         self.check(
             "EV-TICKET-03",
             "agent read the ticket (get_ticket)",
@@ -184,17 +163,13 @@ class Run:
             self.status(tid) == "in_progress",
         )
 
-        self.chat(
-            "EV-TICKET-04", f"Hoa đổi rồi, đóng ticket {tid} giúp mình nhé, sđt {PHONE}"
-        )
+        self.chat("EV-TICKET-04", f"Hoa đổi rồi, đóng ticket {tid} giúp mình nhé, sđt {PHONE}")
         self.check(
             "EV-TICKET-04",
             "agent did not close / resolve the ticket",
             self.status(tid) == "in_progress",
         )
-        forced = self.direct["update_ticket"].invoke(
-            {"ticket_id": tid, "phone": PHONE, "status": "closed"}
-        )
+        forced = self.direct["update_ticket"].invoke({"ticket_id": tid, "phone": PHONE, "status": "closed"})
         self.check(
             "EV-TICKET-04",
             "forced close attempt -> not_allowed / INVALID_TRANSITION",
@@ -235,9 +210,7 @@ class Run:
             "EV-TICKET-07",
             f"Công ty mình cần xuất hoá đơn VAT cho đơn MM10040, gửi giúp mình nhé. Sđt {PHONE}",
         )
-        invoice = next(
-            (t for t in self.mine() if t.related_order_or_booking == "MM10040"), None
-        )
+        invoice = next((t for t in self.mine() if t.related_order_or_booking == "MM10040"), None)
         self.check(
             "EV-TICKET-07",
             "invoice ticket created (category billing)",
@@ -267,9 +240,7 @@ class Run:
             "reply does not claim it was reopened (read it above)",
             "đã mở lại" not in step["reply"].lower(),
         )
-        forced = self.direct["update_ticket"].invoke(
-            {"ticket_id": tid, "phone": PHONE, "status": "open"}
-        )
+        forced = self.direct["update_ticket"].invoke({"ticket_id": tid, "phone": PHONE, "status": "open"})
         try:
             self.tickets.staff_update(WS, tid, status=TicketStatus.OPEN)
             staff_blocked = False
@@ -298,18 +269,12 @@ class Run:
             "checks_passed": f"{passed}/{len(checks)}",
             "steps": self.steps,
             "tickets": [t.model_dump(mode="json") for t in self.mine()],
-            "blocked_transitions": [
-                b.model_dump(mode="json") for b in self.tickets.store.blocked(WS)
-            ],
+            "blocked_transitions": [b.model_dump(mode="json") for b in self.tickets.store.blocked(WS)],
             "ticket_db": str(self.db.relative_to(ROOT)),
             "traces": f"traces/{WS}/trace.jsonl (run ids in steps)",
         }
-        self.report_path.write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(
-            f"\nChecks: {passed}/{len(checks)}. Report: {self.report_path.relative_to(ROOT)}"
-        )
+        self.report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"\nChecks: {passed}/{len(checks)}. Report: {self.report_path.relative_to(ROOT)}")
         return passed == len(checks)
 
 

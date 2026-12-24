@@ -76,7 +76,11 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     # Handler for compaction LLM invocation
     def mock_compaction_llm_invoke(prompt_messages, **kwargs):
         first_msg = prompt_messages[0].content if prompt_messages else ""
-        if "Bạn là trợ lý tóm tắt" in first_msg or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg:
+        if (
+            "Bạn là trợ lý tóm tắt" in first_msg
+            or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg
+            or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg
+        ):
             return AIMessage(
                 content=ContextSummary(
                     customer_need="Tra cứu đơn hàng MM10131 và khiếu nại hoa dập cánh tạo ticket TCK-MM-10131",
@@ -155,7 +159,9 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     post_reply = post_res["reply"]
 
     for expected in case["expected_mentions"]:
-        assert expected in post_reply, f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
+        assert expected in post_reply, (
+            f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
+        )
 
     close_all_checkpointers()
 

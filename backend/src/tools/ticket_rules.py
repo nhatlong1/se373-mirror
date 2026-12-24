@@ -50,9 +50,7 @@ AGENT_TRANSITIONS = frozenset({(S.WAITING_CUSTOMER, S.IN_PROGRESS)})
 STAFF_ONLY = frozenset({S.RESOLVED, S.CLOSED})
 
 
-def blocked_reason(
-    current: TicketStatus, target: TicketStatus, actor: Actor
-) -> str | None:
+def blocked_reason(current: TicketStatus, target: TicketStatus, actor: Actor) -> str | None:
     """None if the change is allowed; otherwise why it is blocked (logged, traced, told to the LLM)."""
     if actor == Actor.AGENT and target in STAFF_ONLY:
         return f"The assistant may not set a ticket to '{target}'; only staff can resolve or close tickets."
@@ -71,17 +69,13 @@ SUMMARY_MAX_CHARS = 300
 SUMMARY_MIN_CHARS = 30
 REASON_MIN_CHARS = 10
 REQUIRED_TEXT = ("summary", "details", "priority_reason")
-SUMMARY_SHOULD_SAY = (
-    "what the problem is, the order / booking code if any, and what the customer wants"
-)
+SUMMARY_SHOULD_SAY = "what the problem is, the order / booking code if any, and what the customer wants"
 
 
 def check_ticket(draft: TicketDraft) -> list[str]:
     """Problem list (empty = valid). Works for new drafts and for stored tickets."""
     problems = [
-        f"{field}: required, must not be empty."
-        for field in REQUIRED_TEXT
-        if not getattr(draft, field).strip()
+        f"{field}: required, must not be empty." for field in REQUIRED_TEXT if not getattr(draft, field).strip()
     ]
     summary = draft.summary.strip()
     if len(summary) > SUMMARY_MAX_CHARS:
@@ -96,21 +90,12 @@ def check_ticket(draft: TicketDraft) -> list[str]:
         )
     code = draft.related_order_or_booking
     if summary and code and code not in normalize_code(summary):
-        problems.append(
-            f"summary: must mention the code {code} so staff can look it up directly."
-        )
+        problems.append(f"summary: must mention the code {code} so staff can look it up directly.")
     if mask_phones(summary) != summary:
-        problems.append(
-            "summary: do not put a phone number in the summary (the ticket already has the phone)."
-        )
+        problems.append("summary: do not put a phone number in the summary (the ticket already has the phone).")
     reason = draft.priority_reason.strip()
     if reason and len(reason) < REASON_MIN_CHARS:
-        problems.append(
-            "priority_reason: too short, explain why this priority was chosen."
-        )
-    if (
-        draft.category == Category.HEALTH_SAFETY
-        and PRIORITY_RANK[draft.priority] < PRIORITY_RANK[Priority.HIGH]
-    ):
+        problems.append("priority_reason: too short, explain why this priority was chosen.")
+    if draft.category == Category.HEALTH_SAFETY and PRIORITY_RANK[draft.priority] < PRIORITY_RANK[Priority.HIGH]:
         problems.append("priority: health / safety problems must be high or urgent.")
     return problems

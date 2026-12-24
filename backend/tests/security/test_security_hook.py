@@ -38,9 +38,7 @@ def test_security_hook_intercepts_and_sanitizes_across_targets():
     assert REDACTED_PASSWORD in clean_mem
 
     # 2. Checkpoint target
-    clean_chk = mask_for_checkpoint(
-        {"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"}
-    )
+    clean_chk = mask_for_checkpoint({"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"})
     assert clean_chk["key"] == REDACTED_SECRET
     assert clean_chk["card"] == REDACTED_CARD
 

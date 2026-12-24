@@ -33,9 +33,7 @@ CONFIG_RELATIVE = "core/config.py"
 BUSINESS_DATA = REPO_ROOT / "mock_apis" / "data"
 
 URL = re.compile(r"https?://|\b(localhost|127\.0\.0\.1)(:\d+)?\b")
-RESERVED_URL = re.compile(
-    r"^https?://[\w.-]+\.invalid(/|$)"
-)  # RFC 2606: never resolves, used as "no address"
+RESERVED_URL = re.compile(r"^https?://[\w.-]+\.invalid(/|$)")  # RFC 2606: never resolves, used as "no address"
 MODEL = re.compile(
     r"\b(gpt-[\w.]+|gemini-[\w.]+|claude-[\w.]+|llama[\w.-]*\d|qwen[\w.-]*\d|o[134]-mini)\b",
     re.IGNORECASE,
@@ -91,11 +89,7 @@ def _string_constants(tree: ast.AST):
 
 def check_file(path: Path, terms: set[str], root: Path = SRC) -> list[Finding]:
     rel = path.relative_to(root).as_posix()
-    shown = (
-        path.relative_to(REPO_ROOT).as_posix()
-        if path.is_relative_to(REPO_ROOT)
-        else str(path)
-    )
+    shown = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
     source = path.read_text(encoding="utf-8")
     findings: list[Finding] = []
 
@@ -137,13 +131,9 @@ def main() -> int:
     for finding in findings:
         print(finding)
     if findings:
-        print(
-            f"\n{len(findings)} hardcoded value(s): move them to backend/src/core/config.py / .env / agent.yaml"
-        )
+        print(f"\n{len(findings)} hardcoded value(s): move them to backend/src/core/config.py / .env / agent.yaml")
         return 1
-    print(
-        "OK: no hardcoded workspace id, URL or model name in backend/src (outside core/config.py)"
-    )
+    print("OK: no hardcoded workspace id, URL or model name in backend/src (outside core/config.py)")
     return 0
 
 

@@ -70,8 +70,12 @@ def freeze(reason: str, *, force: bool = False) -> dict[str, Any]:
     data |= {
         "frozen_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "reason": reason,
-        "history": (previous or {}).get("history", []) + ([{k: previous[k] for k in ("frozen_at", "reason", "combined_sha256")}] if previous else []),
-        "counts": {uc: sum(1 for _ in config.DATASETS[uc].read_text(encoding="utf-8").splitlines() if _.strip()) for uc in config.DATASETS},
+        "history": (previous or {}).get("history", [])
+        + ([{k: previous[k] for k in ("frozen_at", "reason", "combined_sha256")}] if previous else []),
+        "counts": {
+            uc: sum(1 for _ in config.DATASETS[uc].read_text(encoding="utf-8").splitlines() if _.strip())
+            for uc in config.DATASETS
+        },
     }
     config.FREEZE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return data

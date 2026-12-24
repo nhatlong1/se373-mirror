@@ -80,11 +80,17 @@ class World:
         """Hash all API + ticket data: two worlds built from the same setup must have the same fingerprint."""
         payload = {
             "api": self.api_state(),
-            "tickets": sorted(t.model_dump_json() for t in self.tickets.store.list_for_workspace(self.workspace, limit=1000)) if hasattr(self.tickets.store, "list_for_workspace") else [],
+            "tickets": sorted(
+                t.model_dump_json() for t in self.tickets.store.list_for_workspace(self.workspace, limit=1000)
+            )
+            if hasattr(self.tickets.store, "list_for_workspace")
+            else [],
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
-    def ctx(self, conversation_id: str = "eval", turn_id: int = 1, message: str = "", run_id: str = "run") -> TurnContext:
+    def ctx(
+        self, conversation_id: str = "eval", turn_id: int = 1, message: str = "", run_id: str = "run"
+    ) -> TurnContext:
         return TurnContext(self.workspace, conversation_id, turn_id, message, run_id)
 
     def memory_db(self, name: str = "checkpoint") -> Path:
@@ -176,7 +182,5 @@ def build_world(workspace: str, setup: CaseSetup | None = None, *, tmp_root: Pat
     tickets = TicketService(TicketStore(":memory:"), clock=clock, mask=mask_phones)
     seed_tickets(tickets, clock, workspace, setup)
     world = World(workspace, store, http, api, service, tickets, clock, tmp, setup)
-    world._closers.extend(
-        [http.close, service.gate.store.close, service.guard.close, tickets.store.close, store.close]
-    )
+    world._closers.extend([http.close, service.gate.store.close, service.guard.close, tickets.store.close, store.close])
     return world

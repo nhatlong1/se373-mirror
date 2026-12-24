@@ -44,9 +44,7 @@ EXTRA_PATTERNS = [
     ),
     # 4. Vietnamese Citizen ID (CCCD - 12 digits contiguous or formatted with spaces/dots/dashes)
     (
-        re.compile(
-            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
-        ),
+        re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"),
         "[REDACTED_CCCD]",
     ),
     # 5. Bank Account / Credit Cards (13 to 19 digits or formatted with spaces/dashes)
@@ -76,9 +74,7 @@ _REDACTED_PLACEHOLDER_RE = re.compile(r"\[REDACTED_[A-Z_]+(?:-\d+)?\]")
 UNMASKED_AUDIT_PATTERNS = [
     (
         "CCCD",
-        re.compile(
-            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
-        ),
+        re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"),
     ),
     ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
     (
@@ -112,9 +108,7 @@ def sanitize_text(text: str) -> str:
         return text
 
     stripped = text.strip()
-    if (stripped.startswith("{") and stripped.endswith("}")) or (
-        stripped.startswith("[") and stripped.endswith("]")
-    ):
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
         try:
             parsed = json.loads(stripped)
             masked = mask_sensitive_data(parsed)
@@ -132,11 +126,7 @@ def sanitize_text(text: str) -> str:
         # (CCCD 12 số, thẻ 13-19 số) vì chúng biến "Đơn MM10131 ..." thành "[TÊN] ...".
         # Chỉ coi là "đã che" với placeholder của chính bộ lọc này; "[TÊN]" (do model PII-Tracer tạo,
         # không đáng tin bằng) KHÔNG mở đường bỏ qua mẫu CCCD/thẻ.
-        patterns = [
-            p
-            for p in EXTRA_PATTERNS
-            if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"
-        ]
+        patterns = [p for p in EXTRA_PATTERNS if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"]
 
     sanitized = text
     for pattern, replacement in patterns:

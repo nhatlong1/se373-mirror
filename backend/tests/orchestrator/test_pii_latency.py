@@ -52,6 +52,7 @@ INTERNAL_TOKENS = [
     "ticket-triage",
 ]
 
+
 @pytest.fixture
 def remote_calls(monkeypatch):
     """Replace the remote PII-Tracer with a client that records each call and fails (forces the regex fallback)."""
@@ -120,9 +121,7 @@ def test_mixed_masked_and_unmasked_pii_still_masked(remote_calls):
 
 def test_masked_message_with_leftover_digits_is_rescanned(remote_calls):
     # A message already carrying a placeholder but with a raw CCCD left over must NOT be trusted as clean.
-    msg = sec.mask_sensitive_payload(
-        HumanMessage(content=f"{REDACTED_PHONE} và 079201012345")
-    )
+    msg = sec.mask_sensitive_payload(HumanMessage(content=f"{REDACTED_PHONE} và 079201012345"))
     assert len(remote_calls) == 1
     assert "079201012345" not in str(msg.content)
 
@@ -136,9 +135,7 @@ def test_fully_masked_message_is_not_rescanned(remote_calls):
 
 
 def test_message_that_is_only_placeholders_is_not_rescanned(remote_calls):
-    msg = sec.mask_sensitive_payload(
-        HumanMessage(content=f"{REDACTED_PHONE}, {REDACTED_CCCD}.")
-    )
+    msg = sec.mask_sensitive_payload(HumanMessage(content=f"{REDACTED_PHONE}, {REDACTED_CCCD}."))
     assert remote_calls == []
     assert REDACTED_PHONE in msg.content and REDACTED_CCCD in msg.content
 
@@ -147,9 +144,7 @@ def test_message_that_is_only_placeholders_is_not_rescanned(remote_calls):
 
 
 def test_injected_trace_writer_stays_synchronous():
-    orch, _, _ = build(
-        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
-    )
+    orch, _, _ = build(intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}))
     assert orch._async_trace is False
 
     orch.handle("Đơn MM10131 tới đâu rồi", "pii-sync")
@@ -167,9 +162,7 @@ def test_default_trace_writer_runs_in_background(monkeypatch):
         started.set()
         release.wait(5)  # block the worker until the test proves handle() returned first
 
-    monkeypatch.setattr(
-        "agents.orchestrator.graph.default_trace_writer", slow_writer
-    )
+    monkeypatch.setattr("agents.orchestrator.graph.default_trace_writer", slow_writer)
     orch = BizCareOrchestrator(WS, faq=FaqAnswerer(factory=None))
     assert orch._async_trace is True
 
@@ -228,11 +221,7 @@ def test_fast_path_masks_message_once_and_remembers_masked(remote_calls, monkeyp
     assert "IronBot" in res.reply and "[TÊN]" not in res.reply
 
     # Conversation memory keeps the phone masked (and nothing else damaged: no MM10131 -> [TÊN]).
-    remembered = [
-        m.content
-        for m in orch.memory.load_messages("pii-once")
-        if isinstance(m, HumanMessage)
-    ]
+    remembered = [m.content for m in orch.memory.load_messages("pii-once") if isinstance(m, HumanMessage)]
     assert remembered == ["Chào em, sđt mình là [REDACTED_PHONE]"]
 
 
@@ -248,4 +237,3 @@ def test_static_fast_reply_template_survives_masking(remote_calls, monkeypatch):
     orch.handle("Chào shop ạ", "pii-template")
     stored = orch.memory.load_messages("pii-template")[-1].content
     assert "IronBot" in stored and "[TÊN]" not in stored
-

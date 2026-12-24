@@ -56,10 +56,7 @@ def test_happy_path_open_to_closed_for_staff():
         "closed",
     ]
     for current, target in zip(path, path[1:], strict=False):
-        assert (
-            blocked_reason(TicketStatus(current), TicketStatus(target), Actor.STAFF)
-            is None
-        )
+        assert blocked_reason(TicketStatus(current), TicketStatus(target), Actor.STAFF) is None
 
 
 # ------------------------------------------------------------------ timeout + retry
@@ -92,10 +89,7 @@ def test_store_retries_then_succeeds():
 
 def test_store_gives_up_after_2_retries_and_tool_reports_unavailable():
     store = FlakyStore(failures=99)
-    tools = {
-        t.name: t
-        for t in build_ticket_tools(make_ctx(), TicketService(store, mask=mask_phones))
-    }
+    tools = {t.name: t for t in build_ticket_tools(make_ctx(), TicketService(store, mask=mask_phones))}
     result = tools["create_ticket"].invoke(wrong_color())
 
     assert store.attempts == 3  # 1 try + 2 retries
@@ -109,29 +103,19 @@ def test_store_file_survives_restart(tmp_path):
     path = tmp_path / "tickets.db"
     first = TicketService(TicketStore(path), mask=mask_phones)
     tools = {t.name: t for t in build_ticket_tools(make_ctx(), first)}
-    ticket_id = tools["create_ticket"].invoke(wrong_color())["data"]["ticket"][
-        "ticket_id"
-    ]
+    ticket_id = tools["create_ticket"].invoke(wrong_color())["data"]["ticket"]["ticket_id"]
 
     reopened = TicketStore(path)  # as if the server restarted
     assert reopened.get(WS, ticket_id).summary.startswith("Đơn MM10001")
-    assert (
-        reopened.get("iron-viet-fitness", ticket_id) is None
-    )  # isolated per workspace
+    assert reopened.get("iron-viet-fitness", ticket_id) is None  # isolated per workspace
 
 
 # ------------------------------------------------------------------ agent-facing texts
 def test_ticket_tool_texts_are_english():
-    tools = build_ticket_tools(
-        make_ctx(), TicketService(TicketStore(":memory:"), mask=mask_phones)
-    )
-    vietnamese = set(
-        "ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
-    )
+    tools = build_ticket_tools(make_ctx(), TicketService(TicketStore(":memory:"), mask=mask_phones))
+    vietnamese = set("ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ")
     for tool in tools:
-        texts = [tool.description] + [
-            f.description or "" for f in tool.args_schema.model_fields.values()
-        ]
+        texts = [tool.description] + [f.description or "" for f in tool.args_schema.model_fields.values()]
         assert not vietnamese & set(" ".join(texts).lower()), tool.name
 
 
@@ -145,9 +129,7 @@ def test_agent_binds_ticket_tools_and_creates_ticket():
     bound.invoke.side_effect = [
         AIMessage(
             content="",
-            tool_calls=[
-                {"name": "create_ticket", "args": wrong_color(), "id": "call_1"}
-            ],
+            tool_calls=[{"name": "create_ticket", "args": wrong_color(), "id": "call_1"}],
         ),
         AIMessage(content="Dạ em đã ghi nhận ticket ạ.", tool_calls=[]),
     ]
@@ -161,9 +143,7 @@ def test_agent_binds_ticket_tools_and_creates_ticket():
     assert result["tool_calls_count"] == 1
     [ticket] = tickets.store.list_for_customer(WS, PHONE)
     assert ticket.category == Category.ORDER_PROBLEM
-    [call] = [
-        c for c in result["trace"]["tool_calls"] if c["tool_name"] == "create_ticket"
-    ]
+    [call] = [c for c in result["trace"]["tool_calls"] if c["tool_name"] == "create_ticket"]
     assert ticket.ticket_id in str(call["output"])  # the tool result is in the trace
 
 
@@ -171,9 +151,5 @@ def test_agents_share_one_ticket_db_and_open_it_lazily():
     from agents.uc03_agent.agent import UC03Agent
 
     first, second = UC03Agent(WS, llm=MagicMock()), UC03Agent(WS, llm=MagicMock())
-    assert (
-        first.tickets is second.tickets
-    )  # the chat endpoint builds a new agent per message
-    assert (
-        first.tickets.store._db is None
-    )  # no ticket tool ran yet, so no file was opened
+    assert first.tickets is second.tickets  # the chat endpoint builds a new agent per message
+    assert first.tickets.store._db is None  # no ticket tool ran yet, so no file was opened

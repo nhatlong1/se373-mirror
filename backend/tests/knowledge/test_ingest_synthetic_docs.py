@@ -44,9 +44,11 @@ def test_cli_parsing_and_concurrency_defaults(tmp_path: Path) -> None:
         with patch("scripts.ingest_synthetic_docs.async_main") as mock_async_main:
             mock_async_main.return_value = 0
             with patch("asyncio.run") as mock_run:
+
                 def fake_run(coro):
                     coro.close()
                     return 0
+
                 mock_run.side_effect = fake_run
                 main()
                 mock_run.assert_called_once()

@@ -60,10 +60,7 @@ def test_classify_consent_responses():
     assert classify_consent_response("khỏi lưu em ơi") == ConsentDecision.DENIED
     assert classify_consent_response("no, từ chối") == ConsentDecision.DENIED
 
-    assert (
-        classify_consent_response("Cho mình hỏi giá bao nhiêu?")
-        == ConsentDecision.PENDING
-    )
+    assert classify_consent_response("Cho mình hỏi giá bao nhiêu?") == ConsentDecision.PENDING
 
 
 def test_filter_health_data_by_consent_purges_unapproved_data():

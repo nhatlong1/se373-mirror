@@ -201,8 +201,7 @@ def test_ev_memory_04_ungrounded_prevention(tmp_path, monkeypatch):
 
             # Response politely clarifies and asks questions
             assert any(
-                w in result["reply"].lower()
-                for w in ("vui lòng", "cho em xin", "thông tin", "địa chỉ", "kích cỡ")
+                w in result["reply"].lower() for w in ("vui lòng", "cho em xin", "thông tin", "địa chỉ", "kích cỡ")
             )
         finally:
             close_all_checkpointers()
@@ -271,8 +270,7 @@ def test_ev_memory_06_customer_erasure_request(tmp_path, monkeypatch):
             with open(audit_file, "r", encoding="utf-8") as f:
                 records = [json.loads(line) for line in f if line.strip()]
             assert any(
-                r.get("event_type") == "PROFILE_DELETED_BY_REQUEST" and r.get("customer_id") == c_id
-                for r in records
+                r.get("event_type") == "PROFILE_DELETED_BY_REQUEST" and r.get("customer_id") == c_id for r in records
             )
         finally:
             close_all_checkpointers()
@@ -358,9 +356,7 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
 
     # At base_time, 35 days have passed (> 30 days retention)
     # Testing get_profile(..., check_retention=True) automatically purging and logging
-    fetched = profile_store.get_profile(
-        "moc-mien-florist", "0908888001", check_retention=True, now=base_time
-    )
+    fetched = profile_store.get_profile("moc-mien-florist", "0908888001", check_retention=True, now=base_time)
     assert fetched is None
 
     # Now run background cleanup worker on remaining expired records (prof_expired_2)
@@ -373,14 +369,8 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
     assert os.path.exists(audit_file)
     with open(audit_file, "r", encoding="utf-8") as f:
         records = [json.loads(line) for line in f if line.strip()]
-    assert any(
-        r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888001"
-        for r in records
-    )
-    assert any(
-        r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888002"
-        for r in records
-    )
+    assert any(r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888001" for r in records)
+    assert any(r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888002" for r in records)
 
     # 2. Custom 90-day retention override (phong-kham-da-lieu)
     monkeypatch.setenv(
@@ -398,9 +388,7 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
     profile_store.save_profile(prof_custom)
 
     # At 45 days, 90-day profile is STILL ACTIVE
-    active_prof = profile_store.get_profile(
-        "phong-kham-da-lieu", "0908888003", check_retention=True, now=base_time
-    )
+    active_prof = profile_store.get_profile("phong-kham-da-lieu", "0908888003", check_retention=True, now=base_time)
     assert active_prof is not None
     assert active_prof.customer_id == "0908888003"
 

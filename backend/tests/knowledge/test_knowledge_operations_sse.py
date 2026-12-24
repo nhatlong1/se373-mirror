@@ -169,9 +169,7 @@ async def test_stream_workspace_operations_persists_across_multiple_operations()
     received_messages: list[str] = []
 
     async def consume_workspace():
-        async for chunk in stream_workspace_operations(
-            registry, ws_id, keepalive_interval=0.1
-        ):
+        async for chunk in stream_workspace_operations(registry, ws_id, keepalive_interval=0.1):
             received_messages.append(chunk)
 
     task = asyncio.create_task(consume_workspace())
@@ -254,9 +252,7 @@ async def test_stream_workspace_operations_emits_keepalive_comments():
     received_messages: list[str] = []
 
     async def consume_workspace():
-        async for chunk in stream_workspace_operations(
-            registry, ws_id, keepalive_interval=0.03
-        ):
+        async for chunk in stream_workspace_operations(registry, ws_id, keepalive_interval=0.03):
             received_messages.append(chunk)
             if len([m for m in received_messages if m.startswith(":")]) >= 2:
                 break
@@ -429,9 +425,7 @@ async def test_stream_workspace_operations_strict_whatwg_parsing_and_keepalive()
     parser = _StrictWHATWGParser()
 
     async def consume():
-        async for chunk in stream_workspace_operations(
-            registry, ws_id, keepalive_interval=0.03
-        ):
+        async for chunk in stream_workspace_operations(registry, ws_id, keepalive_interval=0.03):
             parser.feed(chunk)
             if len(parser.comments) >= 2:
                 break
@@ -498,6 +492,3 @@ async def test_stream_client_disconnect_deregisters_subscriber():
     await gen.aclose()
 
     assert len(registry._subscribers) == 0
-
-
-

@@ -234,9 +234,7 @@ def get_manifest(self, workspace_id: str, doc_key: str) -> DocumentManifest | No
 #### Method: get_version_metadata
 
 ```python
-def get_version_metadata(
-    self, workspace_id: str, doc_key: str, version: int
-) -> DocumentMetadata | None:
+def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata | None:
     """Retrieve DocumentMetadata for a specific version number."""
 ```
 
@@ -252,9 +250,7 @@ def get_index(self, workspace_id: str) -> DirectoryIndex:
 #### Method: check_ingest_candidate
 
 ```python
-def check_ingest_candidate(
-    self, workspace_id: str, doc_id: str, raw_bytes: bytes
-) -> tuple[int, bool, DocumentState]:
+def check_ingest_candidate(self, workspace_id: str, doc_id: str, raw_bytes: bytes) -> tuple[int, bool, DocumentState]:
     """Inspect current document state and determine allocated version and idempotency."""
 ```
 

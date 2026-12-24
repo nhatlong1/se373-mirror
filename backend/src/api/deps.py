@@ -85,9 +85,7 @@ def require_widget_session(
     """Verify signed widget session token, workspace active key state, expiration, and channel scope."""
     if not token:
         raise UnauthorizedError(
-            detail=(
-                f"Yêu cầu xác thực phiên widget. Vui lòng cung cấp header '{HEADER_WIDGET_SESSION_TOKEN}' hợp lệ."
-            )
+            detail=(f"Yêu cầu xác thực phiên widget. Vui lòng cung cấp header '{HEADER_WIDGET_SESSION_TOKEN}' hợp lệ.")
         )
     claims = verify_widget_session_token(token)
     validate_widget_session_id(claims.session_id)
@@ -105,17 +103,13 @@ def resolve_widget_session_scope(
         if not clean_ws:
             raise BadRequestError(detail="workspace_id không được để trống")
         if clean_ws != widget_session.workspace_id:
-            raise ForbiddenError(
-                detail="Widget session token không thuộc workspace được yêu cầu."
-            )
+            raise ForbiddenError(detail="Widget session token không thuộc workspace được yêu cầu.")
 
     if session_id is not None:
         clean_sid = session_id.strip()
         validate_widget_session_id(clean_sid)
         if clean_sid != widget_session.session_id:
-            raise ForbiddenError(
-                detail="Widget session token không khớp với session_id được yêu cầu."
-            )
+            raise ForbiddenError(detail="Widget session token không khớp với session_id được yêu cầu.")
 
     return widget_session.workspace_id, widget_session.session_id
 

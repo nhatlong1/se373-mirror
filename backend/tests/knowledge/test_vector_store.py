@@ -70,9 +70,7 @@ def _make_chunk(
     )
 
 
-def test_ensure_collection_exists_configures_named_dense_and_sparse_vectors(
-    in_memory_qdrant, vector_store
-):
+def test_ensure_collection_exists_configures_named_dense_and_sparse_vectors(in_memory_qdrant, vector_store):
     """Test collection creation configures named dense and sparse vectors and correct payload indexes."""
     workspace_id = "tenant-test"
     col_name = vector_store.ensure_collection_exists(workspace_id)
@@ -106,11 +104,7 @@ def test_ensure_collection_exists_repairs_missing_indexes_on_preexisting_collect
     # Pre-create collection directly on client without payload indexes
     in_memory_qdrant.create_collection(
         collection_name=col_name,
-        vectors_config={
-            "dense": models.VectorParams(
-                size=TARGET_VECTOR_DIMENSION, distance=models.Distance.COSINE
-            )
-        },
+        vectors_config={"dense": models.VectorParams(size=TARGET_VECTOR_DIMENSION, distance=models.Distance.COSINE)},
     )
     assert in_memory_qdrant.collection_exists(col_name)
 
@@ -126,19 +120,14 @@ def test_ensure_collection_exists_repairs_missing_indexes_on_preexisting_collect
     # create_collection should NOT have been called again
     mock_client.create_collection.assert_not_called()
     # create_payload_index MUST have been called for doc_id and content_sha256
-    index_calls = [
-        c[1]["field_name"] for c in mock_client.create_payload_index.call_args_list
-    ]
+    index_calls = [c[1]["field_name"] for c in mock_client.create_payload_index.call_args_list]
     assert "doc_id" in index_calls
     assert "content_sha256" in index_calls
 
 
 def test_get_workspace_collection_name_uses_ws_prefix_and_preserves_dashes():
     """Verify collection name matches ws-{workspace_id} prefix and preserves dashes."""
-    assert (
-        VectorStore.get_workspace_collection_name("moc-mien-florist")
-        == "ws-moc-mien-florist"
-    )
+    assert VectorStore.get_workspace_collection_name("moc-mien-florist") == "ws-moc-mien-florist"
     assert VectorStore.get_workspace_collection_name("tenant123") == "ws-tenant123"
 
 
@@ -152,9 +141,7 @@ def test_upsert_chunks_validates_target_vector_dimension(vector_store):
         vector_store.upsert_chunks(workspace_id, [chunk])
 
 
-def test_upsert_chunks_stores_dual_vectors_and_unpolluted_page_content(
-    in_memory_qdrant, vector_store
-):
+def test_upsert_chunks_stores_dual_vectors_and_unpolluted_page_content(in_memory_qdrant, vector_store):
     """Test upsert_chunks stores both named dense and sparse vectors and keeps page_content unpolluted."""
     workspace_id = "tenant-test"
     chunk = _make_chunk(
@@ -203,18 +190,14 @@ def test_knowledge_embedder_embed_sparse_texts_fastembed():
         model_name="fake-model",
         api_key="fake-key",
     )
-    sparse_vecs = embedder.embed_sparse_texts(
-        ["Standard delivery takes 3 to 5 business days."]
-    )
+    sparse_vecs = embedder.embed_sparse_texts(["Standard delivery takes 3 to 5 business days."])
     assert len(sparse_vecs) == 1
     assert isinstance(sparse_vecs[0], SparseVector)
     assert len(sparse_vecs[0].indices) > 0
     assert len(sparse_vecs[0].values) > 0
 
 
-def test_delete_stale_chunks_purges_only_outdated_hash_for_same_doc_id(
-    in_memory_qdrant, vector_store
-):
+def test_delete_stale_chunks_purges_only_outdated_hash_for_same_doc_id(in_memory_qdrant, vector_store):
     """Test delete_stale_chunks purges points where doc_id matches and content_sha256 differs."""
     workspace_id = "tenant-stale"
 
@@ -253,17 +236,13 @@ def test_delete_stale_chunks_purges_only_outdated_hash_for_same_doc_id(
         collection_name=col_name,
         with_payload=True,
     )
-    remaining_keys = [
-        (r.payload["doc_id"], r.payload["content_sha256"]) for r in records
-    ]
+    remaining_keys = [(r.payload["doc_id"], r.payload["content_sha256"]) for r in records]
     assert ("policies/return.md", "sha256_new") in remaining_keys
     assert ("policies/shipping.md", "sha256_old") in remaining_keys
     assert ("policies/return.md", "sha256_old") not in remaining_keys
 
 
-def test_delete_document_chunks_purges_all_versions_of_doc_id(
-    in_memory_qdrant, vector_store
-):
+def test_delete_document_chunks_purges_all_versions_of_doc_id(in_memory_qdrant, vector_store):
     """Test delete_document_chunks purges all points matching doc_id regardless of sha."""
     workspace_id = "tenant-retract"
 
@@ -294,9 +273,7 @@ def test_delete_document_chunks_purges_all_versions_of_doc_id(
     assert records[0].payload["doc_id"] == "policies/terms.md"
 
 
-def test_get_collection_point_count_logs_info_and_propagates_error(
-    vector_store, caplog
-):
+def test_get_collection_point_count_logs_info_and_propagates_error(vector_store, caplog):
     """Test get_collection_point_count logs INFO on success and raises exception on failure."""
     workspace_id = "tenant-info"
     chunk = _make_chunk("c1", "doc1", "sha1")
@@ -324,20 +301,9 @@ def test_count_points_filtered(in_memory_qdrant, vector_store):
 
     assert vector_store.count_points(workspace_id) == 4
     assert vector_store.count_points(workspace_id, doc_id="doc1.md") == 3
-    assert (
-        vector_store.count_points(
-            workspace_id, doc_id="doc1.md", content_sha256="sha_a"
-        )
-        == 2
-    )
-    assert (
-        vector_store.count_points(
-            workspace_id, doc_id="doc1.md", content_sha256="sha_b"
-        )
-        == 1
-    )
+    assert vector_store.count_points(workspace_id, doc_id="doc1.md", content_sha256="sha_a") == 2
+    assert vector_store.count_points(workspace_id, doc_id="doc1.md", content_sha256="sha_b") == 1
     assert vector_store.count_points("nonexistent-workspace") == 0
-
 
 
 def test_hybrid_query_calls_query_points_with_correct_parameters():
@@ -387,9 +353,7 @@ def test_hybrid_query_calls_query_points_with_correct_parameters():
 def test_hybrid_query_missing_collection_404_returns_empty_candidate_list():
     """Missing Qdrant collection (HTTP 404 UnexpectedResponse) returns an empty candidate list without error."""
     mock_client = MagicMock()
-    err = UnexpectedResponse(
-        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
-    )
+    err = UnexpectedResponse(status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers())
     mock_client.query_points.side_effect = err
 
     store = VectorStore(client=mock_client)
@@ -411,9 +375,7 @@ def test_hybrid_query_missing_collection_404_returns_empty_candidate_list():
 def test_hybrid_query_missing_collection_value_error_returns_empty_candidate_list():
     """Missing Qdrant collection in local/in-memory mode (ValueError) returns an empty candidate list."""
     mock_client = MagicMock()
-    mock_client.query_points.side_effect = ValueError(
-        "Collection ws-non-existent-ws not found"
-    )
+    mock_client.query_points.side_effect = ValueError("Collection ws-non-existent-ws not found")
 
     store = VectorStore(client=mock_client)
     dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
@@ -700,18 +662,11 @@ def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
 
     store.ensure_collection_exists("tenant-timeout")
 
-    assert (
-        mock_client.create_collection.call_args.kwargs["timeout"]
-        == VectorStore.INGEST_TIMEOUT
-    )
+    assert mock_client.create_collection.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
     index_calls = mock_client.create_payload_index.call_args_list
     assert len(index_calls) == 4
-    assert all(
-        call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls
-    )
-    index_schemas = {
-        call.kwargs["field_name"]: call.kwargs["field_schema"] for call in index_calls
-    }
+    assert all(call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls)
+    index_schemas = {call.kwargs["field_name"]: call.kwargs["field_schema"] for call in index_calls}
     assert index_schemas == {
         "doc_id": models.PayloadSchemaType.KEYWORD,
         "content_sha256": models.PayloadSchemaType.KEYWORD,
@@ -728,9 +683,7 @@ def test_upsert_chunks_uses_ingest_timeout_for_write():
     chunk = _make_chunk("c1", "doc1", "sha1")
 
     assert store.upsert_chunks("tenant-timeout", [chunk]) == 1
-    assert (
-        mock_client.upsert.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
-    )
+    assert mock_client.upsert.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
 
 
 def test_delete_document_chunks_uses_ingest_timeout_for_write():
@@ -740,14 +693,10 @@ def test_delete_document_chunks_uses_ingest_timeout_for_write():
     store = VectorStore(client=mock_client)
 
     store.delete_document_chunks("tenant-timeout", "doc1")
-    assert (
-        mock_client.delete.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
-    )
+    assert mock_client.delete.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
 
 
-def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_batches(
-    monkeypatch, caplog
-):
+def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_batches(monkeypatch, caplog):
     """A mid-upsert disconnect retries only the failed batch without re-running earlier batches or collection checks."""
     monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
     mock_client = MagicMock()
@@ -761,9 +710,7 @@ def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_ba
         call_idx += 1
         upserted_batches.append([p.id for p in points])
         if call_idx == 2:
-            raise ResponseHandlingException(
-                "Server disconnected without sending a response."
-            )
+            raise ResponseHandlingException("Server disconnected without sending a response.")
 
     mock_client.upsert.side_effect = flaky_upsert
     store = VectorStore(client=mock_client)
@@ -783,9 +730,7 @@ def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_ba
     # ensure_collection_exists was NOT re-run
     assert mock_client.collection_exists.call_count == 1
     assert any(
-        rec.levelno == logging.WARNING
-        and "upsert_chunks" in rec.message
-        and "target=ws-tenant-batch" in rec.message
+        rec.levelno == logging.WARNING and "upsert_chunks" in rec.message and "target=ws-tenant-batch" in rec.message
         for rec in caplog.records
     )
 
@@ -820,9 +765,7 @@ def test_upsert_chunks_retry_exhaustion_logs_collection_target(
     assert "target=ws-tenant-upsert-err" in err_records[0].getMessage()
 
 
-def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(
-    monkeypatch, caplog
-):
+def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(monkeypatch, caplog):
     """Transport retries handle httpx.TimeoutException alongside ResponseHandlingException with operation name logged."""
     monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
     mock_client = MagicMock()
@@ -837,11 +780,7 @@ def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(
 
     assert count == 42
     assert mock_client.get_collection.call_count == 2
-    assert any(
-        rec.levelno == logging.WARNING
-        and "get_collection_point_count" in rec.message
-        for rec in caplog.records
-    )
+    assert any(rec.levelno == logging.WARNING and "get_collection_point_count" in rec.message for rec in caplog.records)
 
     # Second consecutive timeout must propagate
     mock_client.get_collection.reset_mock()
@@ -877,9 +816,7 @@ def test_ensure_collection_exists_caches_payload_index_readiness_per_collection(
     assert mock_client.create_payload_index.call_count == 12
 
 
-def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_methods(
-    in_memory_qdrant, vector_store
-):
+def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_methods(in_memory_qdrant, vector_store):
     """Partial v2 staging upsert leaves v1 100% intact and hides v2 from dense, sparse, and hybrid queries."""
     ws = "tenant-staging-partial"
     v1_chunks = [
@@ -944,9 +881,7 @@ def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_method
     assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 5
 
 
-def test_activate_document_chunks_and_delete_stale_generation(
-    in_memory_qdrant, vector_store
-):
+def test_activate_document_chunks_and_delete_stale_generation(in_memory_qdrant, vector_store):
     """Activating staged points makes them visible; delete_stale_chunks purges old versions, old generations, and orphans."""
     ws = "tenant-activate"
     v1_chunk = _make_chunk("doc_v1_g1_0", "policy.md", "sha-v1", clean_text="Old v1")
@@ -954,9 +889,7 @@ def test_activate_document_chunks_and_delete_stale_generation(
     vector_store.upsert_chunks(ws, [v1_chunk], staging=False)
 
     # Orphaned staging point from an earlier failed run
-    orphan_chunk = _make_chunk(
-        "doc_v2_orphan_0", "policy.md", "sha-v2", clean_text="Orphan staged"
-    )
+    orphan_chunk = _make_chunk("doc_v2_orphan_0", "policy.md", "sha-v2", clean_text="Orphan staged")
     orphan_chunk.metadata.index_generation = "gen-orphan"
     vector_store.upsert_chunks(ws, [orphan_chunk], staging=True)
 
@@ -971,16 +904,12 @@ def test_activate_document_chunks_and_delete_stale_generation(
     assert [p.payload["index_generation"] for p in before] == ["gen-1"]
 
     # Activate gen-2: both gen-1 and gen-2 are visible, orphan remains hidden
-    vector_store.activate_document_chunks(
-        ws, "policy.md", "sha-v2", index_generation="gen-2"
-    )
+    vector_store.activate_document_chunks(ws, "policy.md", "sha-v2", index_generation="gen-2")
     during_cutover = vector_store.dense_query(ws, dense_vec, limit=10)
     assert {p.payload["index_generation"] for p in during_cutover} == {"gen-1", "gen-2"}
 
     # Purge stale points for gen-2: removes gen-1 AND orphan staging point
-    vector_store.delete_stale_chunks(
-        ws, "policy.md", "sha-v2", current_generation="gen-2"
-    )
+    vector_store.delete_stale_chunks(ws, "policy.md", "sha-v2", current_generation="gen-2")
     assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 1
     after = vector_store.dense_query(ws, dense_vec, limit=10)
     assert [p.payload["index_generation"] for p in after] == ["gen-2"]
@@ -1006,9 +935,7 @@ def test_delete_stale_chunks_without_generation_purges_outdated_and_stranded_sta
     assert vector_store.count_points(ws, doc_id="other.md") == 1
 
 
-def test_legacy_points_without_is_staging_remain_queryable(
-    in_memory_qdrant, vector_store
-):
+def test_legacy_points_without_is_staging_remain_queryable(in_memory_qdrant, vector_store):
     """Legacy Qdrant points lacking is_staging remain queryable across dense, sparse, and hybrid queries."""
     ws = "tenant-legacy"
     col_name = vector_store.ensure_collection_exists(ws)
@@ -1036,9 +963,7 @@ def test_legacy_points_without_is_staging_remain_queryable(
                 id=1,
                 vector={
                     "dense": dense_vec,
-                    "sparse": models.SparseVector(
-                        indices=sparse_vec.indices, values=sparse_vec.values
-                    ),
+                    "sparse": models.SparseVector(indices=sparse_vec.indices, values=sparse_vec.values),
                 },
                 payload=legacy_payload,
             )
@@ -1069,11 +994,14 @@ def test_vector_store_mundane_ops_log_at_debug_not_info(caplog: pytest.LogCaptur
         assert store.upsert_chunks("tenant-log", [chunk]) == 1
         store.delete_document_chunks("tenant-log", "doc1")
         store.delete_stale_chunks("tenant-log", "doc1", "sha1")
-        assert store.hybrid_query(
-            "tenant-log",
-            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
-            sparse_vector=SparseVector(indices=[1], values=[1.0]),
-        ) == []
+        assert (
+            store.hybrid_query(
+                "tenant-log",
+                dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+                sparse_vector=SparseVector(indices=[1], values=[1.0]),
+            )
+            == []
+        )
         assert [r for r in caplog.records if r.levelno == logging.INFO] == []
 
     mock_client.collection_exists.return_value = False
@@ -1139,10 +1067,3 @@ def test_deterministic_point_order_breaks_equal_fusion_scores():
 
     assert VectorStore._deterministic_point_order([pricing, branches, higher]) == [higher, branches, pricing]
     assert VectorStore._deterministic_point_order([branches, pricing, higher]) == [higher, branches, pricing]
-
-
-
-
-
-
-

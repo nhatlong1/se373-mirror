@@ -23,9 +23,7 @@ from business_api.contract import (
 )
 
 OUTPUT = Path(__file__).resolve().parents[3] / "docs" / "business-api" / "openapi.yaml"
-API_KEY = APIKeyHeader(
-    name="X-Api-Key", auto_error=False, description="Khoá do doanh nghiệp cấp"
-)
+API_KEY = APIKeyHeader(name="X-Api-Key", auto_error=False, description="Khoá do doanh nghiệp cấp")
 DESCRIPTION = (
     "Mọi doanh nghiệp trên BizCare cài cùng bộ endpoint này tại `{workspace_url}`. "
     "Hướng dẫn đầy đủ: docs/business-api/README.md."
@@ -42,8 +40,7 @@ def _errors(spec: EndpointSpec) -> dict[int, dict]:
     for code in codes:
         by_status.setdefault(ERROR_HTTP_STATUS[code], []).append(code)
     return {
-        status: {"model": ErrorResponse, "description": ", ".join(names)}
-        for status, names in sorted(by_status.items())
+        status: {"model": ErrorResponse, "description": ", ".join(names)} for status, names in sorted(by_status.items())
     }
 
 
@@ -56,9 +53,7 @@ def _stub(model: type[BaseModel]):
 
 
 def build_app() -> FastAPI:
-    app = FastAPI(
-        title="BizCare Business API", version=CONTRACT_VERSION, description=DESCRIPTION
-    )
+    app = FastAPI(title="BizCare Business API", version=CONTRACT_VERSION, description=DESCRIPTION)
     app.add_api_route(
         f"/{Endpoint.META}",
         _stub_meta,
@@ -70,15 +65,9 @@ def build_app() -> FastAPI:
     )
     for endpoint, spec in ENDPOINTS.items():
         write_note = (
-            " Mặc định ghi thật; body có 'dry_run': true (tuỳ chọn) để chỉ xem trước, không ghi."
-            if spec.write
-            else ""
+            " Mặc định ghi thật; body có 'dry_run': true (tuỳ chọn) để chỉ xem trước, không ghi." if spec.write else ""
         )
-        identity_note = (
-            " Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH."
-            if spec.identity
-            else ""
-        )
+        identity_note = " Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH." if spec.identity else ""
         app.add_api_route(
             f"/{endpoint}",
             _stub(spec.request),
@@ -97,9 +86,7 @@ def _stub_meta(api_key: str | None = Security(API_KEY)): ...
 
 
 def render() -> str:
-    return yaml.safe_dump(
-        build_app().openapi(), allow_unicode=True, sort_keys=False, width=100
-    )
+    return yaml.safe_dump(build_app().openapi(), allow_unicode=True, sort_keys=False, width=100)
 
 
 if __name__ == "__main__":

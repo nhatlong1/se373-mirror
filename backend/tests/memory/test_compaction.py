@@ -166,18 +166,9 @@ def test_workspace_compaction_thresholds_configuration(monkeypatch, tmp_path):
 
 def test_should_compact_logic():
     """Verify should_compact returns True when turn or message count exceeds limit."""
-    assert (
-        should_compact("test-ws", turn_count=10, message_count=10, custom_threshold=20)
-        is False
-    )
-    assert (
-        should_compact("test-ws", turn_count=20, message_count=10, custom_threshold=20)
-        is True
-    )
-    assert (
-        should_compact("test-ws", turn_count=5, message_count=45, custom_threshold=30)
-        is True
-    )
+    assert should_compact("test-ws", turn_count=10, message_count=10, custom_threshold=20) is False
+    assert should_compact("test-ws", turn_count=20, message_count=10, custom_threshold=20) is True
+    assert should_compact("test-ws", turn_count=5, message_count=45, custom_threshold=30) is True
 
 
 def test_compact_conversation_zero_fault_replacement():
@@ -208,9 +199,7 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
 
     store = Store("moc-mien-florist", ":memory:")
     http = TestClient(create_app("moc-mien-florist", store))
-    api_client = BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    )
+    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
     ws = load_workspace("moc-mien-florist", api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()

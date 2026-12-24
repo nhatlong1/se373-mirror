@@ -68,9 +68,7 @@ def test_uc03_agent_anti_echo_and_customer_reminder(tmp_path):
         memory_manager=mgr,
     )
 
-    result = agent.run(
-        "Em gửi CCCD 079201012345 và thẻ 9704151234567890", session_id=session_id
-    )
+    result = agent.run("Em gửi CCCD 079201012345 và thẻ 9704151234567890", session_id=session_id)
     reply = result["reply"]
 
     # Must NOT echo sensitive numbers
@@ -109,9 +107,7 @@ def test_uc03_agent_health_consent_workflow(tmp_path):
     )
 
     # Turn 1: Customer mentions health condition for the first time
-    res1 = agent.run(
-        "Mình muốn tập nhưng đang bị đau khớp gối và đau lưng", session_id=session_id
-    )
+    res1 = agent.run("Mình muốn tập nhưng đang bị đau khớp gối và đau lưng", session_id=session_id)
     reply1 = res1["reply"]
 
     # Agent must present policy disclosure & ask for consent

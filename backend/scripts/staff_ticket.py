@@ -67,9 +67,7 @@ def main() -> int:
     notes = service.store.notifications(args.workspace, ticket_id=ticket.ticket_id)
     if notes:
         n = notes[-1]
-        print(
-            f"Thông báo cho khách: {n.status}{f' ({n.reason})' if n.reason else ''} via {n.channel}"
-        )
+        print(f"Thông báo cho khách: {n.status}{f' ({n.reason})' if n.reason else ''} via {n.channel}")
         print(f"  {n.text}")
     return 0
 

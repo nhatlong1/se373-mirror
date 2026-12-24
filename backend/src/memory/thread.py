@@ -39,9 +39,7 @@ def parse_thread_id(thread_id: str) -> tuple[str, str]:
 
     parts = thread_id.split(":", 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise ValueError(
-            f"Invalid thread_id format: '{thread_id}'. Expected format 'workspace_id:conversation_id'"
-        )
+        raise ValueError(f"Invalid thread_id format: '{thread_id}'. Expected format 'workspace_id:conversation_id'")
 
     return parts[0], parts[1]
 

@@ -108,9 +108,7 @@ STRICT_AUDIT_PATTERNS = [
     ),
     (
         "SECRET_KEY",
-        re.compile(
-            r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b"
-        ),
+        re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b"),
     ),
     (
         "BEARER",

@@ -10,11 +10,7 @@ EVALS_DIR = Path(__file__).resolve().parents[3] / "evals"
 
 def _read_cases(path: Path) -> list[dict]:
     assert path.exists(), f"File {path} not found"
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def test_uc01_cases_schema():

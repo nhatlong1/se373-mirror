@@ -224,11 +224,13 @@ class FanpageStore:
     def claim_message(self, mid: str, workspace_id: str, page_id: str) -> bool:
         """True the first time a message id is seen; False for a re-delivery or a replay."""
         inserted = self._run(
-            lambda db: db.execute(
-                "INSERT OR IGNORE INTO messenger_events (mid, workspace_id, page_id, received_at) "
-                "VALUES (?, ?, ?, ?)",
-                (mid, workspace_id, page_id, _now()),
-            ).rowcount
+            lambda db: (
+                db.execute(
+                    "INSERT OR IGNORE INTO messenger_events (mid, workspace_id, page_id, received_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (mid, workspace_id, page_id, _now()),
+                ).rowcount
+            )
         )
         return bool(inserted)
 
@@ -257,7 +259,7 @@ class FanpageStore:
         )
         self._run(
             lambda db: db.execute(
-                f"INSERT INTO messenger_outbound ({', '.join(columns)}) " f"VALUES ({', '.join('?' for _ in columns)})",
+                f"INSERT INTO messenger_outbound ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
                 tuple(row.get(c) for c in columns),
             )
         )

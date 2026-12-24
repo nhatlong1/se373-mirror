@@ -70,9 +70,7 @@ class TicketStore:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.path = str(path or os.getenv("TICKETS_DB_PATH") or DEFAULT_DB)
-        cfg = (
-            load_agent_config()
-        )  # BizCare §4.3: the same timeout / retry limits as every other tool
+        cfg = load_agent_config()  # BizCare §4.3: the same timeout / retry limits as every other tool
         self.timeout = cfg.tool_timeout_seconds if timeout is None else timeout
         self.max_retries = cfg.tool_max_retries if max_retries is None else max_retries
         self.backoff_seconds = backoff_seconds
@@ -84,9 +82,7 @@ class TicketStore:
         if self._db is None:
             if self.path != ":memory:":
                 Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(
-                self.path, timeout=self.timeout, check_same_thread=False
-            )
+            db = sqlite3.connect(self.path, timeout=self.timeout, check_same_thread=False)
             db.executescript(SCHEMA)
             self._db = db
         return self._db
@@ -101,9 +97,7 @@ class TicketStore:
                     db = self._conn()
                     with db:  # one transaction: rolled back on error
                         return work(db)
-            except (
-                sqlite3.OperationalError
-            ) as err:  # lock held past the timeout, disk error...
+            except sqlite3.OperationalError as err:  # lock held past the timeout, disk error...
                 error = err
         raise TicketStoreUnavailable(str(error)) from error
 
@@ -121,9 +115,7 @@ class TicketStore:
         def pick(db: sqlite3.Connection) -> str:
             while True:
                 ticket_id = f"TK{secrets.randbelow(900000) + 100000}"
-                if not db.execute(
-                    "SELECT 1 FROM tickets WHERE ticket_id = ?", (ticket_id,)
-                ).fetchone():
+                if not db.execute("SELECT 1 FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone():
                     return ticket_id
 
         return self._run(pick)
@@ -137,11 +129,7 @@ class TicketStore:
             ticket.created_at.isoformat(),
             ticket.model_dump_json(),
         )
-        self._run(
-            lambda db: db.execute(
-                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?)", row
-            )
-        )
+        self._run(lambda db: db.execute("INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?)", row))
 
     def get(self, workspace_id: str, ticket_id: str) -> Ticket | None:
         row = self._run(
@@ -208,11 +196,7 @@ class TicketStore:
             record.ticket_id,
             record.model_dump_json(),
         )
-        self._run(
-            lambda db: db.execute(
-                "INSERT INTO blocked_transitions VALUES (?, ?, ?, ?)", row
-            )
-        )
+        self._run(lambda db: db.execute("INSERT INTO blocked_transitions VALUES (?, ?, ?, ?)", row))
 
     def blocked(self, workspace_id: str) -> list[BlockedTransition]:
         rows = self._run(
@@ -234,11 +218,7 @@ class TicketStore:
             note.created_at.isoformat(),
             note.model_dump_json(),
         )
-        self._run(
-            lambda db: db.execute(
-                "INSERT OR REPLACE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)", row
-            )
-        )
+        self._run(lambda db: db.execute("INSERT OR REPLACE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)", row))
 
     def notifications(
         self,
@@ -259,23 +239,13 @@ class TicketStore:
             if value is not None:
                 query += f" AND {column} = ?"
                 params.append(str(value))
-        rows = self._run(
-            lambda db: db.execute(
-                query + " ORDER BY created_at, rowid", params
-            ).fetchall()
-        )
+        rows = self._run(lambda db: db.execute(query + " ORDER BY created_at, rowid", params).fetchall())
         return [Notification.model_validate_json(body) for (body,) in rows]
 
     # ------------------------------------------------------------------ last customer message
-    def record_inbound(
-        self, workspace_id: str, conversation_id: str, channel: Channel, at: datetime
-    ) -> None:
+    def record_inbound(self, workspace_id: str, conversation_id: str, channel: Channel, at: datetime) -> None:
         row = (workspace_id, conversation_id, str(channel), at.isoformat())
-        self._run(
-            lambda db: db.execute(
-                "INSERT OR REPLACE INTO last_inbound VALUES (?, ?, ?, ?)", row
-            )
-        )
+        self._run(lambda db: db.execute("INSERT OR REPLACE INTO last_inbound VALUES (?, ?, ?, ?)", row))
 
     def last_inbound(self, workspace_id: str, conversation_id: str) -> datetime | None:
         row = self._run(

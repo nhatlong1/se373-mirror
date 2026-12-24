@@ -164,11 +164,7 @@ def validate_summary(
             reasons=["Bản tóm tắt là None"],
         )
 
-    text = (
-        summary_text.to_formatted_text()
-        if isinstance(summary_text, ContextSummary)
-        else str(summary_text).strip()
-    )
+    text = summary_text.to_formatted_text() if isinstance(summary_text, ContextSummary) else str(summary_text).strip()
 
     if not text:
         return ValidationResult(
@@ -192,15 +188,9 @@ def validate_summary(
         for k, v in expected_verified_info.items():
             if k in ("order_code", "booking_code", "phone") and v:
                 v_str = str(v)
-                if (
-                    v_str not in text
-                    and "[SĐT]" not in text
-                    and "[REDACTED_PHONE]" not in text
-                ):
+                if v_str not in text and "[SĐT]" not in text and "[REDACTED_PHONE]" not in text:
                     verified_preserved = False
-                    reasons.append(
-                        f"Mất thông tin đã xác minh '{k}': '{v_str}' không xuất hiện trong bản tóm tắt"
-                    )
+                    reasons.append(f"Mất thông tin đã xác minh '{k}': '{v_str}' không xuất hiện trong bản tóm tắt")
 
     # 3. Check preservation of pending tickets if provided
     pending_preserved = True
@@ -208,9 +198,7 @@ def validate_summary(
         for ticket_id in expected_pending_tickets:
             if ticket_id and ticket_id not in text:
                 pending_preserved = False
-                reasons.append(
-                    f"Mất thông tin ticket đang chờ: '{ticket_id}' không xuất hiện trong bản tóm tắt"
-                )
+                reasons.append(f"Mất thông tin ticket đang chờ: '{ticket_id}' không xuất hiện trong bản tóm tắt")
 
     is_valid = len(missing) == 0 and verified_preserved and pending_preserved
 
@@ -236,8 +224,7 @@ def assert_summary_valid(
     )
     if not res.is_valid:
         raise AssertionError(
-            "Bản tóm tắt không đạt chuẩn kiểm tra tự động BizCare §3.7.b:\n"
-            + "\n".join(f"- {r}" for r in res.reasons)
+            "Bản tóm tắt không đạt chuẩn kiểm tra tự động BizCare §3.7.b:\n" + "\n".join(f"- {r}" for r in res.reasons)
         )
 
 
@@ -306,11 +293,7 @@ def build_compaction_prompt(
             convo_lines.append(f"[Kết quả tool {m.tool_call_id}]: {m.content}")
 
     convo_text = "\n".join(convo_lines)
-    verified_str = (
-        json.dumps(verified_info, ensure_ascii=False)
-        if verified_info
-        else "Chưa có thông tin đối soát"
-    )
+    verified_str = json.dumps(verified_info, ensure_ascii=False) if verified_info else "Chưa có thông tin đối soát"
     tickets_str = ", ".join(pending_tickets) if pending_tickets else "Không có"
     # Re-compaction: the older turns now live only in the previous summary, so it must be merged in,
     # otherwise everything said before the last compaction would be lost.
@@ -324,8 +307,7 @@ def build_compaction_prompt(
     )
     # Same layout as ContextSummary.to_formatted_text(), the fallback used when no LLM is configured.
     skeleton = "### BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI\n" + "\n".join(
-        f"{i}. **{name}**: ..."
-        for i, name in enumerate(MANDATORY_SUMMARY_SECTIONS, start=1)
+        f"{i}. **{name}**: ..." for i, name in enumerate(MANDATORY_SUMMARY_SECTIONS, start=1)
     )
 
     return f"""Summarise the customer-service conversation below so the assistant can continue without the old \
@@ -388,9 +370,7 @@ def compact_conversation(
     elif llm is not None:
         try:
             # Try structured output first if supported by model
-            prompt = build_compaction_prompt(
-                messages, verified_info, pending_tickets, previous_summary
-            )
+            prompt = build_compaction_prompt(messages, verified_info, pending_tickets, previous_summary)
             ai_msg = llm.invoke([SystemMessage(content=prompt)])
             summary_text = str(ai_msg.content).strip()
         except Exception as e:
@@ -406,8 +386,7 @@ def compact_conversation(
             customer_need=str(last_human),
             verified_info=dict(verified_info),
             completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
-            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets]
-            or ["Không có"],
+            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
             in_progress_actions=["Xử lý phản hồi"],
             next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
         )
@@ -440,9 +419,7 @@ def compact_conversation(
     while start > 0 and not isinstance(messages[start], HumanMessage):
         start -= 1
     recent_msgs = messages[start:]
-    summary_message = SystemMessage(
-        content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}"
-    )
+    summary_message = SystemMessage(content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}")
     new_pruned_messages = [summary_message, *recent_msgs]
 
     return CompactionResult(

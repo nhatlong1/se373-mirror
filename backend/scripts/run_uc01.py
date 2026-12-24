@@ -22,9 +22,7 @@ from agents.uc01_intent_extraction.workflow import UC01Workflow
 
 if __name__ == "__main__":
     load_dotenv()
-    workspace = (
-        sys.argv[1] if len(sys.argv) > 1 else os.getenv("UC01_WORKSPACE", "")
-    ).strip()
+    workspace = (sys.argv[1] if len(sys.argv) > 1 else os.getenv("UC01_WORKSPACE", "")).strip()
     if not workspace:
         raise SystemExit("Thiếu workspace: python scripts/run_uc01.py <workspace_id>")
     message = input("Tin nhắn khách hàng: ").strip()

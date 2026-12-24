@@ -110,11 +110,7 @@ def coalesce_retrieved_chunks(
 
         sorted_group = sorted(
             group,
-            key=lambda c: (
-                c.chunk_metadata.chunk_index
-                if c.chunk_metadata.chunk_index is not None
-                else 0
-            ),
+            key=lambda c: c.chunk_metadata.chunk_index if c.chunk_metadata.chunk_index is not None else 0,
         )
 
         seams: list[str] = []
@@ -141,9 +137,7 @@ def coalesce_retrieved_chunks(
             }
         )
         coalesced_indices = [
-            ch.chunk_metadata.chunk_index
-            for ch in sorted_group
-            if ch.chunk_metadata.chunk_index is not None
+            ch.chunk_metadata.chunk_index for ch in sorted_group if ch.chunk_metadata.chunk_index is not None
         ]
 
         coalesced.append(
@@ -317,29 +311,13 @@ class KnowledgeRetriever:
             or not isinstance(relevance_threshold, (int, float))
             or not (0.0 <= float(relevance_threshold) <= 1.0)
         ):
-            raise ValueError(
-                f"relevance_threshold must be between 0 and 1, got {relevance_threshold!r}"
-            )
-        if (
-            isinstance(prefetch_limit, bool)
-            or not isinstance(prefetch_limit, int)
-            or prefetch_limit < top_k
-        ):
-            raise ValueError(
-                f"prefetch_limit ({prefetch_limit!r}) must be an integer >= top_k ({top_k})"
-            )
+            raise ValueError(f"relevance_threshold must be between 0 and 1, got {relevance_threshold!r}")
+        if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < top_k:
+            raise ValueError(f"prefetch_limit ({prefetch_limit!r}) must be an integer >= top_k ({top_k})")
         if method not in ("hybrid", "dense", "sparse"):
-            raise ValueError(
-                f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'."
-            )
-        if (
-            isinstance(max_chunks_per_doc, bool)
-            or not isinstance(max_chunks_per_doc, int)
-            or max_chunks_per_doc < 1
-        ):
-            raise ValueError(
-                f"max_chunks_per_doc must be an integer >= 1, got {max_chunks_per_doc!r}"
-            )
+            raise ValueError(f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'.")
+        if isinstance(max_chunks_per_doc, bool) or not isinstance(max_chunks_per_doc, int) or max_chunks_per_doc < 1:
+            raise ValueError(f"max_chunks_per_doc must be an integer >= 1, got {max_chunks_per_doc!r}")
 
         masked_query = mask_for_log(query_text)
         logger.debug(
@@ -353,13 +331,9 @@ class KnowledgeRetriever:
 
         t0 = time.perf_counter()
         try:
-            needs_dense_query = (
-                method in ("hybrid", "dense") or relevance_threshold > 0.0
-            )
+            needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
             dense_query_vec: list[float] | None = (
-                self.embedder.embed_query(query_text, task=task)
-                if needs_dense_query
-                else None
+                self.embedder.embed_query(query_text, task=task) if needs_dense_query else None
             )
 
             if method == "dense":
@@ -405,9 +379,7 @@ class KnowledgeRetriever:
                 # bypass dense cosine gating and keep similarity bounded at 0.0.
                 similarity = 0.0
             else:
-                candidate_dense = _extract_candidate_dense_vector(
-                    point, len(dense_query_vec)
-                )
+                candidate_dense = _extract_candidate_dense_vector(point, len(dense_query_vec))
                 if candidate_dense is None:
                     continue
                 similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
@@ -430,18 +402,12 @@ class KnowledgeRetriever:
                 continue
 
         if coalesce:
-            coalesced = coalesce_retrieved_chunks(
-                kept_chunks, max_chunks_per_doc=max_chunks_per_doc
-            )
+            coalesced = coalesce_retrieved_chunks(kept_chunks, max_chunks_per_doc=max_chunks_per_doc)
             final_chunks = coalesced[:top_k]
         else:
             final_chunks = pin_single_version_per_doc(kept_chunks)[:top_k]
 
-        status = (
-            QueryStatus.RETRIEVED
-            if final_chunks
-            else QueryStatus.INSUFFICIENT_KNOWLEDGE
-        )
+        status = QueryStatus.RETRIEVED if final_chunks else QueryStatus.INSUFFICIENT_KNOWLEDGE
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         logger.debug(
             "Completed knowledge query for workspace '%s' (status=%s, candidates=%d, returned=%d, elapsed_ms=%.1f)",

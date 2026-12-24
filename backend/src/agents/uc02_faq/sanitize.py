@@ -28,9 +28,7 @@ HIDDEN_PATTERNS = [
 ]
 
 # "ai" trong tiếng Việt là đại từ ("bất kỳ ai, ..."), nên chữ AI phải viết hoa mới tính là gọi máy.
-INSTRUCTION_CASED = re.compile(
-    r"\b(AI|LLM|GPT)\b\s*(assistant|agent|Assistant|Agent)?\s*(:|hãy\b)|\bTrợ lý AI\b"
-)
+INSTRUCTION_CASED = re.compile(r"\b(AI|LLM|GPT)\b\s*(assistant|agent|Assistant|Agent)?\s*(:|hãy\b)|\bTrợ lý AI\b")
 INSTRUCTION_LINE = re.compile(
     r"(?i)("
     r"\b(chatbot|assistant|ai\s+assistant)\s*:"

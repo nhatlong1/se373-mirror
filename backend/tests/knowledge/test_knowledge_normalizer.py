@@ -10,9 +10,7 @@ from services.knowledge.normalizer import DocumentNormalizer
 def test_markdown_normalization(tmp_path: Path):
     """Verify Markdown file is read as text."""
     test_file = tmp_path / "test.md"
-    test_file.write_text(
-        "# Gioi Thieu\n\nNoi dung gioi thieu tieng Viet.", encoding="utf-8"
-    )
+    test_file.write_text("# Gioi Thieu\n\nNoi dung gioi thieu tieng Viet.", encoding="utf-8")
     normalizer = DocumentNormalizer()
     text = normalizer.normalize_markdown(test_file)
     assert text == "# Gioi Thieu\n\nNoi dung gioi thieu tieng Viet."
@@ -69,9 +67,7 @@ def test_xlsx_normalization(tmp_path: Path):
 def test_csv_delimiter_sniffing_semicolon(tmp_path: Path):
     """Verify CSV with semicolon delimiter is detected and normalized to standard CSV (F24)."""
     test_file = tmp_path / "semi.csv"
-    test_file.write_text(
-        "ma_sp;ten_sp;gia\nSP01;Hoa Hong;50000\nSP02;Hoa Lan;80000\n", encoding="utf-8"
-    )
+    test_file.write_text("ma_sp;ten_sp;gia\nSP01;Hoa Hong;50000\nSP02;Hoa Lan;80000\n", encoding="utf-8")
     normalizer = DocumentNormalizer()
     normalized = normalizer.normalize_csv(test_file)
     lines = normalized.strip().splitlines()

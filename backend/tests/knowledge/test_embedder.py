@@ -550,9 +550,7 @@ def test_embedding_slot_gate_three_waves_schedule():
             acq = time.perf_counter()
             with concurrency_lock:
                 current_concurrent += 1
-                max_observed_concurrent = max(
-                    max_observed_concurrent, current_concurrent
-                )
+                max_observed_concurrent = max(max_observed_concurrent, current_concurrent)
 
             if spec["wave"] == 1:
                 wave1_barrier.wait()
@@ -687,10 +685,7 @@ def test_embedding_slot_gate_logs_warning_on_slow_wait_without_aborting(
 
     assert acquired.is_set()
     assert gate.active == 0
-    assert any(
-        rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message
-        for rec in caplog.records
-    )
+    assert any(rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message for rec in caplog.records)
 
 
 def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
@@ -717,4 +712,3 @@ def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
         assert embedder._http_client.timeout == httpx.Timeout(timeout=30.0, connect=30.0)
     finally:
         embedder.close()
-

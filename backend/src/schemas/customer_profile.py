@@ -74,13 +74,9 @@ class CustomerProfile(BaseModel):
     """Structured representation of a long-term returning customer profile (UC-06)."""
 
     workspace_id: str = Field(..., description="Tenant workspace identifier")
-    customer_id: str = Field(
-        ..., description="Customer identifier (phone number or verified visitor ID)"
-    )
+    customer_id: str = Field(..., description="Customer identifier (phone number or verified visitor ID)")
     full_name: str | None = Field(default=None, description="Customer full name")
-    salutation: str | None = Field(
-        default=None, description="Preferred salutation (anh, chị, em, cô, chú...)"
-    )
+    salutation: str | None = Field(default=None, description="Preferred salutation (anh, chị, em, cô, chú...)")
     preferred_services: list[str] = Field(
         default_factory=list,
         description="List of frequently used services / favorite items",
@@ -94,21 +90,15 @@ class CustomerProfile(BaseModel):
         description="Additional allowlisted attributes (e.g., shoe_size, treatment_plan, preferred_branch)",
     )
     created_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(
-            datetime.UTC
-        ).isoformat(),
+        default_factory=lambda: datetime.datetime.now(datetime.UTC).isoformat(),
         description="ISO 8601 UTC creation timestamp",
     )
     updated_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(
-            datetime.UTC
-        ).isoformat(),
+        default_factory=lambda: datetime.datetime.now(datetime.UTC).isoformat(),
         description="ISO 8601 UTC last update timestamp",
     )
     last_interaction_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(
-            datetime.UTC
-        ).isoformat(),
+        default_factory=lambda: datetime.datetime.now(datetime.UTC).isoformat(),
         description="ISO 8601 UTC timestamp of most recent interaction",
     )
     retention_days: int = Field(
@@ -143,21 +133,13 @@ class CustomerProfile(BaseModel):
             if k_lower in PROFILE_ALLOWLIST_KEYS or k in PROFILE_ALLOWLIST_KEYS:
                 cleaned_attributes[k] = sanitize_profile_value(v)
 
-        cleaned_preferred = [
-            sanitize_profile_value(s)
-            for s in self.preferred_services
-            if isinstance(s, str)
-        ]
-        cleaned_tickets = [
-            t.strip().upper() for t in self.ticket_history if isinstance(t, str)
-        ]
+        cleaned_preferred = [sanitize_profile_value(s) for s in self.preferred_services if isinstance(s, str)]
+        cleaned_tickets = [t.strip().upper() for t in self.ticket_history if isinstance(t, str)]
 
         return {
             "workspace_id": self.workspace_id,
             "customer_id": self.customer_id,
-            "full_name": sanitize_profile_value(self.full_name)
-            if self.full_name
-            else None,
+            "full_name": sanitize_profile_value(self.full_name) if self.full_name else None,
             "salutation": self.salutation,
             "preferred_services": cleaned_preferred,
             "ticket_history": cleaned_tickets,

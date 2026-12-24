@@ -29,9 +29,7 @@ PATTERNS = [
     (re.compile(r"\b(lsv2_pt_[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
     # 2. OTP Codes (4 to 6 digits accompanied by OTP keywords)
     (
-        re.compile(
-            r"(?i)\b(otp|mã xác thực|ma xac thuc|verification code|mã otp)[:\s=]+([0-9]{4,6})\b"
-        ),
+        re.compile(r"(?i)\b(otp|mã xác thực|ma xac thuc|verification code|mã otp)[:\s=]+([0-9]{4,6})\b"),
         r"\1: [REDACTED_OTP]",
     ),
     # 3. Passwords (with password keywords)
@@ -84,15 +82,13 @@ def mask_sensitive_data(data: Any) -> Any:
             key_lower = str(k).lower().strip()
             # If the key itself is in SENSITIVE_KEYS or contains sensitive keywords
             if key_lower in SENSITIVE_KEYS or any(
-                s in key_lower
-                for s in ("access_token", "api_key", "client_secret", "app_secret")
+                s in key_lower for s in ("access_token", "api_key", "client_secret", "app_secret")
             ):
                 cleaned[k] = "[REDACTED_SECRET]"
             elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
                 cleaned[k] = "[REDACTED_PASSWORD]"
             elif (
-                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai")
-                or key_lower.endswith("_phone")
+                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
             ) and key_lower != "phone_masked":
                 cleaned[k] = "[REDACTED_PHONE]"
             else:

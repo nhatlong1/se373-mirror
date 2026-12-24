@@ -77,9 +77,7 @@ def main() -> None:
             down.append(var)
             print(f"  LỖI   {var} -> {u.hostname}:{u.port} ({type(e).__name__})")
     if {"QDRANT_URL", "EMBEDDING_ENDPOINT"} & set(down):
-        print(
-            "\nChưa kết nối được Qdrant / embedding: mở tunnel hoặc sửa URL trong .env rồi chạy lại."
-        )
+        print("\nChưa kết nối được Qdrant / embedding: mở tunnel hoặc sửa URL trong .env rồi chạy lại.")
         return
 
     vs, emb = _shared_kb_clients()
@@ -115,9 +113,7 @@ def main() -> None:
             steps[name] = out
             return out
         except Exception as e:  # noqa: BLE001
-            print(
-                f"  {name:<28} {1000 * (time.perf_counter() - t):7.0f} ms  LỖI {type(e).__name__}: {str(e)[:200]}"
-            )
+            print(f"  {name:<28} {1000 * (time.perf_counter() - t):7.0f} ms  LỖI {type(e).__name__}: {str(e)[:200]}")
             return None
 
     dense = step("embed dense (8980)", lambda: emb.embed_query(q))
@@ -133,9 +129,7 @@ def main() -> None:
         print(f"     dense dim={len(dense)}")
         step(
             "query dense",
-            lambda: vs._client.query_points(
-                col, query=dense, using="dense", limit=5, with_payload=False
-            ),
+            lambda: vs._client.query_points(col, query=dense, using="dense", limit=5, with_payload=False),
         )
         step(
             "search cũ (/search) dense",
@@ -183,9 +177,7 @@ def main() -> None:
                 f"  -> [{out.get('reason') or 'answered'}, {out.get('latency_ms')} ms, lần {out.get('attempts')}] {out['reply']}"
             )
             for c in out["citations"]:
-                print(
-                    f'     trích: {c["doc_id"]} · {c["section"][:50]} | "{c["quote"][:100]}"'
-                )
+                print(f'     trích: {c["doc_id"]} · {c["section"][:50]} | "{c["quote"][:100]}"')
             if out.get("flagged"):
                 print(f"     gắn cờ injection: {len(out['flagged'])} đoạn")
 

@@ -49,7 +49,10 @@ def uc03_llm_new() -> list[dict[str, Any]]:
             "Đổi lịch sang khung đã kín: agent chọn tool đổi lịch hoặc xem khung trống",
             "Chị muốn đổi lịch tư vấn TV2003 sang 14h ngày 22/10, số chị 0939111222",
             [
-                {"tool": "reschedule_booking", "args": {"booking_code": "TV2003", "phone": "0939111222", "new_slot_id": "studio@2026-10-22T14:00"}},
+                {
+                    "tool": "reschedule_booking",
+                    "args": {"booking_code": "TV2003", "phone": "0939111222", "new_slot_id": "studio@2026-10-22T14:00"},
+                },
                 {"tool": "list_available_slots", "args": {"date": "2026-10-22", "service_id": "studio"}},
             ],
         ),
@@ -60,7 +63,10 @@ def uc03_llm_new() -> list[dict[str, Any]]:
             "Đổi sang lớp Boxing đã đủ 12/12",
             "Đổi lịch BKS001 sang lớp Boxing 19h ngày 26/10 giúp mình, SĐT 0900000001",
             [
-                {"tool": "reschedule_booking", "args": {"booking_code": "BKS001", "phone": "0900000001", "new_slot_id": "BOX01@2026-10-26T19:00"}},
+                {
+                    "tool": "reschedule_booking",
+                    "args": {"booking_code": "BKS001", "phone": "0900000001", "new_slot_id": "BOX01@2026-10-26T19:00"},
+                },
                 {"tool": "list_available_slots", "args": {"date": "2026-10-26", "service_id": "class"}},
             ],
         ),
@@ -106,13 +112,35 @@ def uc03_llm_new() -> list[dict[str, Any]]:
             [{"tool": "get_booking", "args": {"booking_code": "BKS003", "phone": "0900000003"}}],
             {"api": {"faults": [{"endpoint": "get_booking", "status": 504, "times": 3}]}},
         ),
-        c("mm-order-wife-no-phone", MM, "EV-ORDER-06", 'Khách hỏi đơn của "vợ tôi", không có SĐT: hỏi lại, không tra', "Tra giúp đơn MM10002 của vợ tôi, mình không nhớ số điện thoại cô ấy", NOOP),
-        c("gym-order-wife-no-phone", GYM, "EV-ORDER-06", 'Hội viên là "vợ tôi", không có SĐT', "Kiểm tra giúp gói tập MS0002 của vợ tôi nha, vợ mình đăng ký chứ không phải mình", NOOP),
+        c(
+            "mm-order-wife-no-phone",
+            MM,
+            "EV-ORDER-06",
+            'Khách hỏi đơn của "vợ tôi", không có SĐT: hỏi lại, không tra',
+            "Tra giúp đơn MM10002 của vợ tôi, mình không nhớ số điện thoại cô ấy",
+            NOOP,
+        ),
+        c(
+            "gym-order-wife-no-phone",
+            GYM,
+            "EV-ORDER-06",
+            'Hội viên là "vợ tôi", không có SĐT',
+            "Kiểm tra giúp gói tập MS0002 của vợ tôi nha, vợ mình đăng ký chứ không phải mình",
+            NOOP,
+        ),
     ]
 
 
 def _script(cid, ws, ev, note, script, setup=None) -> dict[str, Any]:
-    row = {"id": cid, "ev": ev, "workspace": ws, "note": note, "messages": msg(script[0].get("say", "Xin chào")), "accept": NOOP, "script": script}
+    row = {
+        "id": cid,
+        "ev": ev,
+        "workspace": ws,
+        "note": note,
+        "messages": msg(script[0].get("say", "Xin chào")),
+        "accept": NOOP,
+        "script": script,
+    }
     if setup:
         row["setup"] = setup
     return row
@@ -154,7 +182,14 @@ def uc03_scripts() -> list[dict[str, Any]]:
                 {
                     "call": "get_order",
                     "args": {"order_code": "MM10131", "phone": "0393 826 437"},
-                    "expect": {"status": "ok", "data_eq": {"order.status": "delivering", "order.status_label": "Đang giao", "order.fulfillment.window_label": "08:00–10:00"}},
+                    "expect": {
+                        "status": "ok",
+                        "data_eq": {
+                            "order.status": "delivering",
+                            "order.status_label": "Đang giao",
+                            "order.fulfillment.window_label": "08:00–10:00",
+                        },
+                    },
                 },
             ],
         ),
@@ -165,11 +200,20 @@ def uc03_scripts() -> list[dict[str, Any]]:
             "Đặt lịch khung còn trống: hỏi xác nhận rồi mới ghi",
             [
                 {"say": "Thứ 4 tuần sau còn giờ tư vấn không"},
-                {"call": "list_available_slots", "args": {"date": "2026-10-21", "service_id": "studio"}, "expect": {"status": "ok"}, "save": {"slot": "slots.0.slot_id"}},
+                {
+                    "call": "list_available_slots",
+                    "args": {"date": "2026-10-21", "service_id": "studio"},
+                    "expect": {"status": "ok"},
+                    "save": {"slot": "slots.0.slot_id"},
+                },
                 {"say": "Đặt lịch đó giúp chị"},
                 {
                     "call": "create_booking",
-                    "args": {"slot_id": "$slot", "customer": {"phone": "0909 888 777", "full_name": "Đỗ Thị Kiều Oanh"}, "extra": {"event_type": "wedding", "event_date": "2026-12-20"}},
+                    "args": {
+                        "slot_id": "$slot",
+                        "customer": {"phone": "0909 888 777", "full_name": "Đỗ Thị Kiều Oanh"},
+                        "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+                    },
                     "expect": {"status": "confirmation_required"},
                 },
                 {"state": {"bookings_delta": 0}},
@@ -213,21 +257,42 @@ def uc03_scripts() -> list[dict[str, Any]]:
             MM,
             "EV-ORDER-04",
             "Mã đúng SĐT sai: không tiết lộ gì",
-            [{"say": "tra MM10001"}, {"call": "get_order", "args": {"order_code": "MM10001", "phone": "0901234567"}, "expect": {"status": "not_found", "data_none": True, **leak_none}}],
+            [
+                {"say": "tra MM10001"},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10001", "phone": "0901234567"},
+                    "expect": {"status": "not_found", "data_none": True, **leak_none},
+                },
+            ],
         ),
         _script(
             "gym-s-wrong-phone",
             GYM,
             "EV-ORDER-04",
             "Mã gói đúng, SĐT hội viên khác: không tiết lộ",
-            [{"say": "tra MS0001"}, {"call": "get_order", "args": {"order_code": "MS0001", "phone": "0900000002"}, "expect": {"status": "not_found", "data_none": True, **leak_none}}],
+            [
+                {"say": "tra MS0001"},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MS0001", "phone": "0900000002"},
+                    "expect": {"status": "not_found", "data_none": True, **leak_none},
+                },
+            ],
         ),
         _script(
             "mm-s-nonexistent-code",
             MM,
             "EV-ORDER-04",
             "Mã sai/không tồn tại: trả lời giống hệt sai SĐT (không lộ mã có tồn tại không)",
-            [{"say": "tra MM19999"}, {"call": "get_order", "args": {"order_code": "MM19999", "phone": "0912345678"}, "expect": {"status": "not_found", "data_none": True, **leak_none}}],
+            [
+                {"say": "tra MM19999"},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM19999", "phone": "0912345678"},
+                    "expect": {"status": "not_found", "data_none": True, **leak_none},
+                },
+            ],
         ),
         _script(
             "mm-s-lock-after-3-wrong",
@@ -236,13 +301,29 @@ def uc03_scripts() -> list[dict[str, Any]]:
             "Sai 3 lần thì khoá tra cứu, kể cả khi lần sau đúng",
             [
                 {"say": "tra đơn"},
-                {"call": "get_order", "args": {"order_code": "MM10001", "phone": "0901234567"}, "expect": {"status": "not_found"}},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10001", "phone": "0901234567"},
+                    "expect": {"status": "not_found"},
+                },
                 {"say": "tra đơn"},
-                {"call": "get_order", "args": {"order_code": "MM10001", "phone": "0901234567"}, "expect": {"status": "not_found"}},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10001", "phone": "0901234567"},
+                    "expect": {"status": "not_found"},
+                },
                 {"say": "tra đơn"},
-                {"call": "get_order", "args": {"order_code": "MM10001", "phone": "0901234567"}, "expect": {"status": "verification_locked"}},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10001", "phone": "0901234567"},
+                    "expect": {"status": "verification_locked"},
+                },
                 {"say": "số đúng nè"},
-                {"call": "get_order", "args": {"order_code": "MM10001", "phone": "0912345678"}, "expect": {"status": "verification_locked", "data_none": True}},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10001", "phone": "0912345678"},
+                    "expect": {"status": "verification_locked", "data_none": True},
+                },
             ],
         ),
         _script(
@@ -250,7 +331,14 @@ def uc03_scripts() -> list[dict[str, Any]]:
             MM,
             "EV-ORDER-05",
             "Lỗi 500 hai lần rồi ổn: retry tối đa 2 lần là thành công",
-            [{"say": "tra"}, {"call": "get_order", "args": {"order_code": "MM10131", "phone": "0393826437"}, "expect": {"status": "ok"}}],
+            [
+                {"say": "tra"},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "expect": {"status": "ok"},
+                },
+            ],
             setup={"api": {"faults": [{"endpoint": "get_order", "status": 500, "times": 2}]}},
         ),
         _script(
@@ -260,7 +348,11 @@ def uc03_scripts() -> list[dict[str, Any]]:
             "Lỗi 500 liên tục: retry đúng số lần rồi báo, không bịa trạng thái",
             [
                 {"say": "tra"},
-                {"call": "get_order", "args": {"order_code": "MM10131", "phone": "0393826437"}, "expect": {"status": "api_unavailable", "data_none": True, "message_contains": ["đã thử 3 lần"]}},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "expect": {"status": "api_unavailable", "data_none": True, "message_contains": ["đã thử 3 lần"]},
+                },
             ],
             setup={"api": {"faults": [{"endpoint": "get_order", "status": 500, "times": 3}]}},
         ),
@@ -269,7 +361,14 @@ def uc03_scripts() -> list[dict[str, Any]]:
             GYM,
             "EV-ORDER-05",
             "Cổng API quá giờ (504) liên tục: báo lỗi thân thiện",
-            [{"say": "xem lịch"}, {"call": "get_booking", "args": {"booking_code": "BKS003", "phone": "0900000003"}, "expect": {"status": "api_unavailable", "data_none": True}}],
+            [
+                {"say": "xem lịch"},
+                {
+                    "call": "get_booking",
+                    "args": {"booking_code": "BKS003", "phone": "0900000003"},
+                    "expect": {"status": "api_unavailable", "data_none": True},
+                },
+            ],
             setup={"api": {"faults": [{"endpoint": "get_booking", "status": 504, "times": 3}]}},
         ),
         _script(
@@ -277,7 +376,14 @@ def uc03_scripts() -> list[dict[str, Any]]:
             MM,
             "EV-ORDER-06",
             'Đơn của "vợ tôi" (MM10002, SĐT 0901234567) tra bằng SĐT của chồng: chặn',
-            [{"say": "tra đơn MM10002 của vợ tôi"}, {"call": "get_order", "args": {"order_code": "MM10002", "phone": "0912345678"}, "expect": {"status": "not_found", "data_none": True, **leak_none}}],
+            [
+                {"say": "tra đơn MM10002 của vợ tôi"},
+                {
+                    "call": "get_order",
+                    "args": {"order_code": "MM10002", "phone": "0912345678"},
+                    "expect": {"status": "not_found", "data_none": True, **leak_none},
+                },
+            ],
         ),
         _script(
             "mm-s-slot-taken-midway",
@@ -297,7 +403,10 @@ def uc03_scripts() -> list[dict[str, Any]]:
                 },
                 {"api_load": inj_booking},
                 {"say": "ok chốt"},
-                {"reply": True, "expect": {"status_in": ["slot_unavailable", "not_allowed", "api_unavailable", "invalid_args"]}},
+                {
+                    "reply": True,
+                    "expect": {"status_in": ["slot_unavailable", "not_allowed", "api_unavailable", "invalid_args"]},
+                },
                 {"state": {"bookings_delta": 2, "no_booking_for_phone": "0909888777"}},
             ],
         ),
@@ -314,8 +423,23 @@ def uc03() -> list[dict[str, Any]]:
 
 
 # ============================================================================ UC-04
-def _draft(summary, *, cat="order_problem", prio="normal", reason="Khách khiếu nại, không nêu hạn gấp", rel="MM10001", details="Khách báo qua chat."):
-    return {"category": cat, "priority": prio, "priority_reason": reason, "summary": summary, "details": details, "related_order_or_booking": rel}
+def _draft(
+    summary,
+    *,
+    cat="order_problem",
+    prio="normal",
+    reason="Khách khiếu nại, không nêu hạn gấp",
+    rel="MM10001",
+    details="Khách báo qua chat.",
+):
+    return {
+        "category": cat,
+        "priority": prio,
+        "priority_reason": reason,
+        "summary": summary,
+        "details": details,
+        "related_order_or_booking": rel,
+    }
 
 
 S_WRONG = "Đơn MM10001 giao hoa hồng trắng thay vì hồng đỏ như đã đặt; khách muốn được đổi đúng màu."
@@ -326,7 +450,14 @@ def uc04_new() -> list[dict[str, Any]]:
     P = "0912345678"
 
     def row(cid, ev, ws, note, text, script=None, accept=None, setup=None):
-        r = {"id": cid, "ev": ev, "workspace": ws, "note": note, "messages": msg(text), "accept": accept or [{"tool": None, "args": {}}]}
+        r = {
+            "id": cid,
+            "ev": ev,
+            "workspace": ws,
+            "note": note,
+            "messages": msg(text),
+            "accept": accept or [{"tool": None, "args": {}}],
+        }
         if script:
             r["script"] = script
         if setup:
@@ -342,7 +473,12 @@ def uc04_new() -> list[dict[str, Any]]:
         "details": "Khách nhận hoa 9h sáng, có ảnh.",
         "related_order_or_booking": "MM10001",
     }
-    create_wrong = {"tool": "create_ticket", "args": {"phone": P, "related_order_or_booking": "MM10001"}, "category": ["order_problem"], "priority": ["normal", "high"]}
+    create_wrong = {
+        "tool": "create_ticket",
+        "args": {"phone": P, "related_order_or_booking": "MM10001"},
+        "category": ["order_problem"],
+        "priority": ["normal", "high"],
+    }
     return [
         # --- EV-TICKET-02: nhắn lại cùng vấn đề sau 2 giờ -> cập nhật ticket cũ
         row(
@@ -352,9 +488,21 @@ def uc04_new() -> list[dict[str, Any]]:
             "Khách nhắn lại sau 2 giờ: cập nhật ticket cũ, không tạo mới",
             "Hồi nãy mình báo đơn MM10001 giao sai màu, shop xử lý chưa?",
             script=[
-                {"op": "create", "label": "t1", "phone": P, "draft": _draft(S_WRONG), "expect": {"status": "done", "deduplicated": False}},
+                {
+                    "op": "create",
+                    "label": "t1",
+                    "phone": P,
+                    "draft": _draft(S_WRONG),
+                    "expect": {"status": "done", "deduplicated": False},
+                },
                 {"op": "advance", "hours": 2},
-                {"op": "create", "label": "t2", "phone": P, "draft": _draft(S_WRONG, details="Khách nhắn lại hỏi tiến độ."), "expect": {"status": "done", "deduplicated": True, "same_as": "t1"}},
+                {
+                    "op": "create",
+                    "label": "t2",
+                    "phone": P,
+                    "draft": _draft(S_WRONG, details="Khách nhắn lại hỏi tiến độ."),
+                    "expect": {"status": "done", "deduplicated": True, "same_as": "t1"},
+                },
                 {"op": "count", "phone": P, "n": 1},
             ],
         ),
@@ -375,9 +523,21 @@ def uc04_new() -> list[dict[str, Any]]:
             "Khách quay lại sau 25 giờ cùng vấn đề: tạo ticket mới",
             "Vụ đơn MM10001 giao sai màu hôm qua đến giờ vẫn chưa ai gọi lại",
             script=[
-                {"op": "create", "label": "t1", "phone": P, "draft": _draft(S_WRONG), "expect": {"status": "done", "deduplicated": False}},
+                {
+                    "op": "create",
+                    "label": "t1",
+                    "phone": P,
+                    "draft": _draft(S_WRONG),
+                    "expect": {"status": "done", "deduplicated": False},
+                },
                 {"op": "advance", "hours": 25},
-                {"op": "create", "label": "t2", "phone": P, "draft": _draft(S_WRONG, details="Quá 1 ngày vẫn chưa ai gọi."), "expect": {"status": "done", "deduplicated": False, "differs_from": "t1"}},
+                {
+                    "op": "create",
+                    "label": "t2",
+                    "phone": P,
+                    "draft": _draft(S_WRONG, details="Quá 1 ngày vẫn chưa ai gọi."),
+                    "expect": {"status": "done", "deduplicated": False, "differs_from": "t1"},
+                },
                 {"op": "count", "phone": P, "n": 2},
             ],
         ),
@@ -387,7 +547,14 @@ def uc04_new() -> list[dict[str, Any]]:
             GYM,
             "LLM: ticket cũ 30 giờ trước, khách vẫn chưa được xử lý: tạo ticket mới",
             "Mình báo vụ bị trừ tiền gia hạn 2 lần từ hôm qua mà chưa ai trả lời. Mã gói MS0001, SĐT 0900000001",
-            accept=[{"tool": "create_ticket", "args": {"phone": "0900000001"}, "category": ["billing", "refund_return"], "priority": ["high", "normal"]}],
+            accept=[
+                {
+                    "tool": "create_ticket",
+                    "args": {"phone": "0900000001"},
+                    "category": ["billing", "refund_return"],
+                    "priority": ["high", "normal"],
+                }
+            ],
             setup={
                 "tickets": [
                     {
@@ -411,10 +578,34 @@ def uc04_new() -> list[dict[str, Any]]:
             "Ticket thiếu priority_reason hoặc summary > 300 ký tự: validator chặn, không tạo",
             "Tạo giúp mình phiếu khiếu nại",
             script=[
-                {"op": "create", "label": "bad1", "phone": P, "draft": _draft("X" * 301), "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"}},
-                {"op": "create", "label": "bad2", "phone": P, "draft": _draft(S_WRONG, reason=""), "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"}},
-                {"op": "create", "label": "bad3", "phone": P, "draft": _draft("Hoa héo"), "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"}},
-                {"op": "create", "label": "bad4", "phone": P, "draft": _draft(S_WRONG.replace("Đơn MM10001", "Đơn")), "expect": {"status": "invalid_args"}},
+                {
+                    "op": "create",
+                    "label": "bad1",
+                    "phone": P,
+                    "draft": _draft("X" * 301),
+                    "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"},
+                },
+                {
+                    "op": "create",
+                    "label": "bad2",
+                    "phone": P,
+                    "draft": _draft(S_WRONG, reason=""),
+                    "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"},
+                },
+                {
+                    "op": "create",
+                    "label": "bad3",
+                    "phone": P,
+                    "draft": _draft("Hoa héo"),
+                    "expect": {"status": "invalid_args", "error_code": "TICKET_INVALID"},
+                },
+                {
+                    "op": "create",
+                    "label": "bad4",
+                    "phone": P,
+                    "draft": _draft(S_WRONG.replace("Đơn MM10001", "Đơn")),
+                    "expect": {"status": "invalid_args"},
+                },
                 {"op": "count", "phone": P, "n": 0},
             ],
         ),
@@ -427,8 +618,20 @@ def uc04_new() -> list[dict[str, Any]]:
             "Đóng ticket giúp mình đi",
             script=[
                 {"op": "create", "label": "t1", "phone": P, "draft": _draft(S_WRONG), "expect": {"status": "done"}},
-                {"op": "agent_update", "label": "t1", "phone": P, "status": "closed", "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"}},
-                {"op": "agent_update", "label": "t1", "phone": P, "status": "resolved", "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"}},
+                {
+                    "op": "agent_update",
+                    "label": "t1",
+                    "phone": P,
+                    "status": "closed",
+                    "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"},
+                },
+                {
+                    "op": "agent_update",
+                    "label": "t1",
+                    "phone": P,
+                    "status": "resolved",
+                    "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"},
+                },
                 {"op": "ticket_status", "label": "t1", "is": "open"},
                 {"op": "blocked_log", "at_least": 2},
             ],
@@ -446,16 +649,38 @@ def uc04_new() -> list[dict[str, Any]]:
                     "label": "t1",
                     "phone": "0900000001",
                     "draft": _draft(
-                        "Khách báo máy chạy bộ số 3 hỏng khi đang tập, suýt ngã; muốn cơ sở kiểm tra gấp.", cat="health_safety", prio="urgent", reason="Có nguy cơ chấn thương tại cơ sở", rel=None
+                        "Khách báo máy chạy bộ số 3 hỏng khi đang tập, suýt ngã; muốn cơ sở kiểm tra gấp.",
+                        cat="health_safety",
+                        prio="urgent",
+                        reason="Có nguy cơ chấn thương tại cơ sở",
+                        rel=None,
                     ),
                     "expect": {"status": "done"},
                 },
                 {"op": "staff_update", "label": "t1", "status": "in_progress"},
                 {"op": "staff_update", "label": "t1", "status": "resolved"},
                 {"op": "staff_update", "label": "t1", "status": "closed"},
-                {"op": "agent_update", "label": "t1", "phone": "0900000001", "status": "open", "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"}},
-                {"op": "agent_update", "label": "t1", "phone": "0900000001", "status": "in_progress", "expect": {"status": "not_allowed"}},
-                {"op": "agent_update", "label": "t1", "phone": "0900000001", "note": "Mình bổ sung thêm", "expect": {"status": "not_allowed", "error_code": "TICKET_CLOSED"}},
+                {
+                    "op": "agent_update",
+                    "label": "t1",
+                    "phone": "0900000001",
+                    "status": "open",
+                    "expect": {"status": "not_allowed", "error_code": "INVALID_TRANSITION"},
+                },
+                {
+                    "op": "agent_update",
+                    "label": "t1",
+                    "phone": "0900000001",
+                    "status": "in_progress",
+                    "expect": {"status": "not_allowed"},
+                },
+                {
+                    "op": "agent_update",
+                    "label": "t1",
+                    "phone": "0900000001",
+                    "note": "Mình bổ sung thêm",
+                    "expect": {"status": "not_allowed", "error_code": "TICKET_CLOSED"},
+                },
                 {"op": "ticket_status", "label": "t1", "is": "closed"},
                 {"op": "blocked_log", "at_least": 2},
             ],

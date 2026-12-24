@@ -81,10 +81,7 @@ def test_money_guard_accepts_what_the_business_api_said():
             "message": "Đã huỷ, hoàn cọc 200.000đ",
         }
     ]
-    assert (
-        find_money_promises("Lịch đã huỷ, anh sẽ được hoàn cọc 200.000đ ạ.", cancel)
-        == []
-    )
+    assert find_money_promises("Lịch đã huỷ, anh sẽ được hoàn cọc 200.000đ ạ.", cancel) == []
     assert find_money_promises("Lịch đã huỷ, anh sẽ được hoàn cọc 500.000đ ạ.", cancel)
     # a ticket result is written by the LLM, so it never excuses a promise
     reply, found = guard_money_reply("Anh sẽ được hoàn tiền ạ.", ticket_id="TK111111")
@@ -105,35 +102,27 @@ def tickets(clock):
 def _create(tickets, channel=Channel.WIDGET, ctx=None, **override):
     args = wrong_color(**override)
     draft = TicketDraft.model_validate({k: v for k, v in args.items() if k != "phone"})
-    return created_id(
-        tickets.create_ticket(ctx or make_ctx(), PHONE, draft, channel=channel).dump()
-    )
+    return created_id(tickets.create_ticket(ctx or make_ctx(), PHONE, draft, channel=channel).dump())
 
 
 def test_staff_status_change_queues_one_widget_notification(tickets):
     ticket_id = _create(tickets)
     tickets.staff_update(WS, ticket_id, status=TicketStatus.IN_PROGRESS)
     [note] = tickets.store.notifications(WS, ticket_id=ticket_id)
-    assert (
-        note.status == NotificationStatus.PENDING and note.conversation_id == "conv-1"
-    )
+    assert note.status == NotificationStatus.PENDING and note.conversation_id == "conv-1"
     assert ticket_id in note.text and "đang được nhân viên xử lý" in note.text
     assert find_money_promises(note.text) == []
 
     [got] = tickets.notifier.fetch_pending(WS, "conv-1")
     assert got.notification_id == note.notification_id
     assert tickets.notifier.fetch_pending(WS, "conv-1") == []  # handed out once
-    assert (
-        tickets.notifier.fetch_pending(OTHER_WS, "conv-1") == []
-    )  # workspace isolation
+    assert tickets.notifier.fetch_pending(OTHER_WS, "conv-1") == []  # workspace isolation
 
 
 def test_notes_and_blocked_changes_do_not_notify(tickets):
     ticket_id = _create(tickets)
     tickets.staff_update(WS, ticket_id, note="đã gọi cho khách")  # internal note only
-    tickets.update_ticket(
-        make_ctx(), ticket_id, PHONE, status=TicketStatus.CLOSED
-    )  # agent: blocked
+    tickets.update_ticket(make_ctx(), ticket_id, PHONE, status=TicketStatus.CLOSED)  # agent: blocked
     assert tickets.store.notifications(WS, ticket_id=ticket_id) == []
 
 
@@ -146,13 +135,8 @@ def test_messenger_only_within_24h_of_the_customers_last_message(tickets, clock)
     tickets.staff_update(WS, ticket_id, status=TicketStatus.RESOLVED)
     inside, outside = tickets.store.notifications(WS, ticket_id=ticket_id)
     assert inside.status == NotificationStatus.PENDING
-    assert (
-        outside.status == NotificationStatus.SKIPPED
-        and outside.reason == OUTSIDE_24H_WINDOW
-    )
-    assert (
-        tickets.notifier.fetch_pending(WS, "conv-1") == []
-    )  # Messenger is not the widget
+    assert outside.status == NotificationStatus.SKIPPED and outside.reason == OUTSIDE_24H_WINDOW
+    assert tickets.notifier.fetch_pending(WS, "conv-1") == []  # Messenger is not the widget
 
 
 def test_ticket_without_conversation_is_not_notified(tickets):
@@ -165,9 +149,7 @@ def test_ticket_without_conversation_is_not_notified(tickets):
 
 
 def test_entities_and_channel_are_stored_but_hidden_from_the_llm(tickets):
-    draft = TicketDraft.model_validate(
-        {k: v for k, v in wrong_color().items() if k != "phone"}
-    )
+    draft = TicketDraft.model_validate({k: v for k, v in wrong_color().items() if k != "phone"})
     res = tickets.create_ticket(
         make_ctx(),
         PHONE,
@@ -193,37 +175,25 @@ def _agent(tickets, *ai_messages):
 
 
 def _call(name, args, call_id="call_1"):
-    return AIMessage(
-        content="", tool_calls=[{"name": name, "args": args, "id": call_id}]
-    )
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
 def test_agent_reply_promising_a_refund_is_replaced_and_traced(tickets):
     agent = _agent(
         tickets,
         _call("create_ticket", wrong_color(category="refund_return")),
-        AIMessage(
-            content="Dạ em đã tạo ticket, anh sẽ được hoàn tiền 350.000đ trong hôm nay ạ."
-        ),
+        AIMessage(content="Dạ em đã tạo ticket, anh sẽ được hoàn tiền 350.000đ trong hôm nay ạ."),
     )
-    result = agent.run(
-        "Hoa giao sai, hoàn tiền cho mình, sđt 0912345678", session_id="s-1"
-    )
+    result = agent.run("Hoa giao sai, hoàn tiền cho mình, sđt 0912345678", session_id="s-1")
     [ticket] = tickets.store.list_for_customer(WS, PHONE)
     assert result["reply"] == safe_money_reply(ticket.ticket_id)
-    assert (
-        result["messages"][-1]["content"] == result["reply"]
-    )  # history keeps the safe text
+    assert result["messages"][-1]["content"] == result["reply"]  # history keeps the safe text
     trace = result["trace"]
     assert trace["money_guard"]["reply_replaced"] is True
     [event] = trace["ticket_branch"]
     assert event["branch"] == "ticket" and event["event"] == "created"
-    assert (
-        event["ticket_id"] == ticket.ticket_id and event["category"] == "refund_return"
-    )
-    assert (
-        tickets.store.last_inbound(WS, "s-1") is not None
-    )  # opens Messenger's 24h window
+    assert event["ticket_id"] == ticket.ticket_id and event["category"] == "refund_return"
+    assert tickets.store.last_inbound(WS, "s-1") is not None  # opens Messenger's 24h window
 
 
 def test_ev_ticket_03_status_by_ticket_id_is_traced(tickets):
@@ -260,9 +230,7 @@ def test_ev_ticket_07_listing_reports_each_ticket_status(tickets):
         _call("list_tickets", {"phone": PHONE}),
         AIMessage(content="Dạ anh/chị có 2 yêu cầu ạ."),
     )
-    result = agent.run(
-        f"mấy cái khiếu nại của mình sao rồi, sđt {PHONE}", session_id="s-3"
-    )
+    result = agent.run(f"mấy cái khiếu nại của mình sao rồi, sđt {PHONE}", session_id="s-3")
     [event] = result["trace"]["ticket_branch"]
     assert event["event"] == "listed"
     statuses = {t["ticket_id"]: t["status"] for t in event["tickets"]}
@@ -320,25 +288,15 @@ def test_uc01_money_and_out_of_scope_intents_open_one_ticket_with_entities():
         ),
         tickets=tk,
     )
-    res = wf.invoke(
-        "Bó hoa hồng đơn MM10005 bị dập, tôi muốn hoàn tiền, sđt 0912000005", "florist"
-    )
-    assert (
-        res["route"] == "ticket" and len(tk.calls) == 1
-    )  # one ticket for both intents
+    res = wf.invoke("Bó hoa hồng đơn MM10005 bị dập, tôi muốn hoàn tiền, sđt 0912000005", "florist")
+    assert res["route"] == "ticket" and len(tk.calls) == 1  # one ticket for both intents
     _, phone, draft, entities = tk.calls[0]
     assert phone == "0912000005" and draft.category == "refund_return"
     assert entities == {"order_id": "MM10005", "product": "hoa hồng"}
-    assert (
-        NO_MONEY_PROMISE in res["response"]
-        and find_money_promises(res["response"]) == []
-    )
+    assert NO_MONEY_PROMISE in res["response"] and find_money_promises(res["response"]) == []
     steps = [t for t in res["trace"] if t.get("branch") == "ticket"]
     assert [s["intent"] for s in steps] == ["complaint", "refund_return"]
-    assert (
-        steps[0]["ticket_id"] == "TK0001"
-        and steps[1]["merged_into_turn_ticket"] is True
-    )
+    assert steps[0]["ticket_id"] == "TK0001" and steps[1]["merged_into_turn_ticket"] is True
 
 
 @pytest.mark.parametrize(
@@ -361,9 +319,7 @@ def test_uc01_each_out_of_scope_intent_goes_to_ticket(intent, category):
 
     wf, _ = make(out([intent]))  # no phone yet: ask for it
     res = wf.invoke("tin nhắn của khách", "shoes")
-    assert res["result"]["route"] == "clarify" and res["result"]["missing_fields"] == [
-        "phone"
-    ]
+    assert res["result"]["route"] == "clarify" and res["result"]["missing_fields"] == ["phone"]
 
 
 # ------------------------------------------------------------------ API: staff inbox -> widget
@@ -463,9 +419,7 @@ def test_money_guard_accepts_customer_visible_staff_reply():
             "data": {
                 "ticket": {
                     "ticket_id": "TK-STAFF-REPLY",
-                    "staff_replies": [
-                        {"at": "2026-12-08T10:00:00+00:00", "text": "Bên em đã duyệt hoàn 200.000đ ạ."}
-                    ],
+                    "staff_replies": [{"at": "2026-12-08T10:00:00+00:00", "text": "Bên em đã duyệt hoàn 200.000đ ạ."}],
                 }
             },
         },

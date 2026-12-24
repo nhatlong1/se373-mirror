@@ -580,6 +580,7 @@ async def test_directory_organic_noop_bypasses_downstream_work() -> None:
     downstream_work_executed: list[str] = []
 
     async with gate.admit_directory(workspace_id, parent_id="dir-noop") as session:
+
         async def process_file(doc_id: str, content_sha: str) -> str:
             async with session.admit_child(doc_id):
                 # Stage ACCEPTED: check if hash matches active or latest version
@@ -672,6 +673,7 @@ async def test_directory_child_expansion_cancellation_no_slot_corruption() -> No
     ext_finish = asyncio.Event()
 
     async with gate.admit_directory(workspace_id, parent_id="parent-corrupt-check") as session:
+
         async def run_child1() -> None:
             async with session.admit_child("child1.md"):
                 child1_running.set()
@@ -766,7 +768,3 @@ async def test_workspace_queue_saturation_fast_fails_with_queue_full_error() -> 
 
     assert gate.get_workspace_queue_depth(workspace_id) == 0
     assert gate.get_active_workspace_count(workspace_id) == 0
-
-
-
-
