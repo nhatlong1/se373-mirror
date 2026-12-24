@@ -29,6 +29,9 @@ jobs:
       - name: Install tools
         run: pip install -r .github/requirements-lint.txt
 
+      - name: Validate pre-commit config
+        run: pre-commit validate-config
+
       - name: Ruff lint
         run: ruff check .
 
