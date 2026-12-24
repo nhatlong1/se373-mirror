@@ -196,6 +196,15 @@ async def app_exception_handler(
 ) -> JSONResponse:
     """Handle custom application exceptions."""
     app_exc: AppException = exc
+    log_level = logging.ERROR if app_exc.status_code >= 500 else logging.WARNING
+    logger.log(
+        log_level,
+        "Application error %d (%s) processing %s: %s",
+        app_exc.status_code,
+        app_exc.title,
+        request.url.path,
+        app_exc.detail or app_exc.title,
+    )
     return _build_error_response(
         status_code=app_exc.status_code,
         title=app_exc.title,

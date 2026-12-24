@@ -1,17 +1,216 @@
-"""Structured logging configuration for BizCare backend."""
+"""Structured stdlib logging configuration with JSON output, contextvars, and PII redaction."""
 
+from __future__ import annotations
+
+import json
 import logging
 import sys
+import traceback
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any
+
+# Ambient correlation context bound per request / trace
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=None)
+trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
+
+# Re-entrancy guard preventing recursive logging loops during PII redaction
+_in_pii_redaction: ContextVar[bool] = ContextVar("_in_pii_redaction", default=False)
+
+# Sentinel attribute marking handlers owned by setup_logging() for idempotent reconfiguration
+_MANAGED_HANDLER_ATTR = "_bizcare_managed_handler"
+
+# Third-party loggers clamped to WARNING unless root LOG_LEVEL is DEBUG
+_NOISY_THIRD_PARTY_LOGGERS: tuple[str, ...] = (
+    "httpx",
+    "httpcore",
+    "urllib3",
+    "qdrant_client",
+)
+
+_STANDARD_RECORD_ATTRS: frozenset[str] = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()) | {
+    "message",
+    "asctime",
+    "request_id",
+    "workspace_id",
+    "trace_id",
+}
 
 
-def setup_logging(debug: bool = False) -> None:
-    """Configure system-wide standard logging format and level."""
-    log_level = logging.DEBUG if debug else logging.INFO
-    log_format = "%(asctime)s [%(levelname)s] %(name)s [%(filename)s:%(lineno)d] - %(message)s"
+class CorrelationFilter(logging.Filter):
+    """Attach ambient contextvars (request_id, workspace_id, trace_id) to every LogRecord."""
 
-    logging.basicConfig(
-        level=log_level,
-        format=log_format,
-        handlers=[logging.StreamHandler(sys.stdout)],
-        force=True,
-    )
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not getattr(record, "request_id", None):
+            record.request_id = request_id_var.get()
+        if not getattr(record, "workspace_id", None):
+            record.workspace_id = workspace_id_var.get()
+        if not getattr(record, "trace_id", None):
+            record.trace_id = trace_id_var.get()
+        return True
+
+
+class PiiRedactionFilter(logging.Filter):
+    """Sanitize LogRecord messages, args, exception text, and extra fields locally via PiiSecurityHook."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _in_pii_redaction.get():
+            return True
+
+        token = _in_pii_redaction.set(True)
+        try:
+            from security.hook import mask_for_log
+
+            try:
+                rendered = record.getMessage()
+            except Exception:  # noqa: BLE001
+                rendered = str(record.msg)
+
+            record.msg = mask_for_log(rendered)
+            record.args = None
+
+            if isinstance(record.exc_text, str) and record.exc_text:
+                record.exc_text = mask_for_log(record.exc_text)
+            elif record.exc_info and record.exc_info != (None, None, None) and isinstance(record.exc_info, tuple):
+                formatted_exc = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                record.exc_text = mask_for_log(formatted_exc)
+
+            if isinstance(record.stack_info, str) and record.stack_info:
+                record.stack_info = mask_for_log(record.stack_info)
+
+            extra_keys = [k for k in record.__dict__ if k not in _STANDARD_RECORD_ATTRS]
+            if extra_keys:
+                extra_payload = {k: record.__dict__[k] for k in extra_keys}
+                masked_extra = mask_for_log(extra_payload)
+                if isinstance(masked_extra, dict):
+                    for k, v in masked_extra.items():
+                        record.__dict__[k] = v
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _in_pii_redaction.reset(token)
+
+        return True
+
+
+def _format_utc_timestamp(created: float) -> str:
+    """Format a POSIX timestamp as an ISO-8601 UTC string with millisecond precision."""
+    return datetime.fromtimestamp(created, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class JsonFormatter(logging.Formatter):
+    """Emit valid single-line JSON log records with correlation metadata."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": _format_utc_timestamp(record.created),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            "request_id": getattr(record, "request_id", None),
+            "workspace_id": getattr(record, "workspace_id", None),
+            "trace_id": getattr(record, "trace_id", None),
+        }
+
+        if record.exc_text:
+            payload["exception"] = record.exc_text
+        elif record.exc_info and record.exc_info != (None, None, None):
+            payload["exception"] = self.formatException(record.exc_info)
+
+        if record.stack_info:
+            payload["stack_info"] = self.formatStack(record.stack_info)
+
+        for key, value in record.__dict__.items():
+            if key not in _STANDARD_RECORD_ATTRS and key not in payload:
+                payload[key] = value
+
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+class TextFormatter(logging.Formatter):
+    """Emit concise, human-readable text logs with correlation IDs for local development."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        timestamp = _format_utc_timestamp(record.created)
+        message = record.getMessage()
+
+        ctx_parts: list[str] = []
+        for field in ("request_id", "workspace_id", "trace_id"):
+            val = getattr(record, field, None)
+            if val:
+                ctx_parts.append(f"{field}={val}")
+        ctx_segment = f" [{' '.join(ctx_parts)}]" if ctx_parts else ""
+
+        line = (
+            f"{timestamp} [{record.levelname}] {record.name} "
+            f"[{record.filename}:{record.lineno}]{ctx_segment} - {message}"
+        )
+
+        exc_text = record.exc_text
+        if not exc_text and record.exc_info and record.exc_info != (None, None, None):
+            exc_text = self.formatException(record.exc_info)
+        if exc_text:
+            line = f"{line}\n{exc_text}"
+
+        if record.stack_info:
+            line = f"{line}\n{self.formatStack(record.stack_info)}"
+
+        return line
+
+
+def _resolve_log_level(level: str | int | None, debug: bool) -> int:
+    """Resolve effective numeric logging level from explicit level or debug fallback."""
+    if level is None:
+        return logging.DEBUG if debug else logging.INFO
+    if isinstance(level, int):
+        return level
+    normalized = str(level).strip().upper()
+    if normalized == "WARN":
+        normalized = "WARNING"
+    resolved = logging.getLevelNamesMapping().get(normalized)
+    if resolved is None:
+        return logging.DEBUG if debug else logging.INFO
+    return resolved
+
+
+def setup_logging(
+    debug: bool = False,
+    *,
+    level: str | int | None = None,
+    log_format: str = "text",
+) -> None:
+    """Configure root stdlib logging idempotently with correlation and PII redaction filters.
+
+    Preserves non-managed test capture handlers (such as pytest's LogCaptureHandler) while
+    ensuring only a single BizCare StreamHandler(sys.stdout) is attached across restarts.
+    """
+    effective_level = _resolve_log_level(level, debug)
+    fmt_name = str(log_format).strip().lower()
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(effective_level)
+
+    # Remove previously attached BizCare handlers or plain stdout/stderr StreamHandlers
+    # without touching test harness handlers (e.g. pytest LogCaptureHandler).
+    for existing in list(root_logger.handlers):
+        if getattr(existing, _MANAGED_HANDLER_ATTR, False) or type(existing) is logging.StreamHandler:
+            root_logger.removeHandler(existing)
+
+    handler = logging.StreamHandler(sys.stdout)
+    setattr(handler, _MANAGED_HANDLER_ATTR, True)
+    handler.setLevel(effective_level)
+    handler.setFormatter(JsonFormatter() if fmt_name == "json" else TextFormatter())
+    handler.addFilter(CorrelationFilter())
+    handler.addFilter(PiiRedactionFilter())
+    root_logger.addHandler(handler)
+
+    # Prevent duplicate access logs from uvicorn.access (AccessLogMiddleware owns HTTP access logs)
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    uvicorn_access.handlers.clear()
+    uvicorn_access.propagate = False
+
+    # Clamp noisy third-party loggers to WARNING unless root LOG_LEVEL is DEBUG
+    third_party_level = logging.NOTSET if effective_level == logging.DEBUG else logging.WARNING
+    for noisy_name in _NOISY_THIRD_PARTY_LOGGERS:
+        logging.getLogger(noisy_name).setLevel(third_party_level)
