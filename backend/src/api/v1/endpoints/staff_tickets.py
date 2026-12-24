@@ -9,12 +9,11 @@ Endpoints:
 
 from __future__ import annotations
 
-# ruff: noqa: B008
 import logging
 import re
 from collections import Counter
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import Field
@@ -116,7 +115,7 @@ class StaffReplyRequest(BaseSchema):
 
 
 def get_current_workspace_id(
-    x_workspace_id: str = Header(..., alias="X-Workspace-ID", description="Tenant workspace ID"),
+    x_workspace_id: Annotated[str, Header(alias="X-Workspace-ID", description="Tenant workspace ID")],
 ) -> str:
     """Enforce workspace tenant isolation header (BizCare §6)."""
     ws = x_workspace_id.strip()
@@ -179,14 +178,17 @@ def _to_detail(ticket: Ticket) -> StaffTicketDetail:
 
 @router.get("/staff/tickets", response_model=StaffTicketListResponse)
 def list_staff_tickets(
-    status: TicketStatus | None = Query(None, description="Filter by ticket status"),
-    priority: Priority | None = Query(None, description="Filter by ticket priority"),
-    search: str | None = Query(None, description="Search term in summary, details, or customer phone"),
-    limit: int = Query(50, ge=1, le=200, description="Items limit"),
-    offset: int = Query(0, ge=0, description="Items offset"),
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
-    service: TicketService = Depends(get_service),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+    service: Annotated[TicketService, Depends(get_service)],
+    status: Annotated[TicketStatus | None, Query(description="Filter by ticket status")] = None,
+    priority: Annotated[Priority | None, Query(description="Filter by ticket priority")] = None,
+    search: Annotated[
+        str | None,
+        Query(description="Search term in summary, details, or customer phone"),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=200, description="Items limit")] = 50,
+    offset: Annotated[int, Query(ge=0, description="Items offset")] = 0,
 ) -> StaffTicketListResponse:
     """List and filter tickets for the staff queue (BizCare §5.3, item 1)."""
     # 1. Fetch matching tickets for this isolated workspace
@@ -244,9 +246,9 @@ def list_staff_tickets(
 @router.get("/staff/tickets/{ticket_id}", response_model=StaffTicketDetailResponse)
 def get_staff_ticket_detail(
     ticket_id: str,
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
-    service: TicketService = Depends(get_service),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+    service: Annotated[TicketService, Depends(get_service)],
 ) -> StaffTicketDetailResponse:
     """Get single ticket detail with verified customer info (BizCare §5.3, item 2).
 
@@ -264,9 +266,9 @@ def get_staff_ticket_detail(
 def transition_staff_ticket(
     ticket_id: str,
     payload: StaffTransitionRequest,
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
-    service: TicketService = Depends(get_service),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+    service: Annotated[TicketService, Depends(get_service)],
 ) -> StaffTransitionResponse:
     """Transition ticket status, add staff notes, and notify customer (BizCare §5.3, item 3; de_tai_03 UC-04)."""
     try:
@@ -298,9 +300,9 @@ def transition_staff_ticket(
 def reply_staff_ticket(
     ticket_id: str,
     payload: StaffReplyRequest,
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
-    service: TicketService = Depends(get_service),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+    service: Annotated[TicketService, Depends(get_service)],
 ) -> StaffTransitionResponse:
     """Send a free-text reply to the customer on the ticket's channel (BizCare §5.3, item 3).
 
