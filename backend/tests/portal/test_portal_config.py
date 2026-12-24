@@ -1,4 +1,4 @@
-"""P3-T11 portal block: S6 assistant, S7 business, S8 widget allowlist, S9 fanpage, S10 dashboard/evals, S11 traces.
+"""P3-T11 portal block: S6 assistant, S7 business, S8 widget allowlist, S9 fanpage, S10 dashboard, S11 traces.
 
 DoD checked here (the manual demo test is in docs/PORTAL_CONFIG_DEMO_SCRIPT.md):
 - a config change reaches what the agent reads on the next message, no restart;
@@ -45,8 +45,6 @@ def env(tmp_path, monkeypatch):
         shutil.copytree(SAMPLE_DATA / ws, cfg_dir / ws)
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(cfg_dir))
     monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
-    monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path / "evals"))
-    monkeypatch.delenv("PLATFORM_ADMIN_USERNAMES", raising=False)
     monkeypatch.setenv("WORKSPACE_API_URLS", "")
     monkeypatch.setenv("MESSENGER_APP_SECRET", "test-app-secret")  # pragma: allowlist secret
     monkeypatch.setenv("MESSENGER_VERIFY_TOKEN", "test-verify-token")  # pragma: allowlist secret
@@ -113,7 +111,6 @@ def test_portal_requires_owner_of_the_workspace(client, mm):
         "fanpage",
         "dashboard",
         "traces",
-        "evals",
     ):
         assert client.get(f"/api/v1/portal/{path}", headers=cross).status_code == 403, path
 
@@ -599,138 +596,6 @@ def test_dashboard_counts_runs_tickets_and_costs(client, mm, env):
     assert res["by_use_case"]["UC-04"] == 1 and res["uc08_verdicts"] == {"approve": 1}
     assert res["totals"]["pending_reviews"] == 1
     assert len(res["series"]) == 90
-
-
-def _write_sample_eval_run(env: Path, tag: str = "baseline", stamp: str = "20261128_100000") -> None:
-    out = env / "evals" / tag / stamp
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "results.json").write_text(
-        json.dumps(
-            {
-                "meta": {
-                    "tag": tag,
-                    "mode": "offline",
-                    "started_at": "2026-11-28T10:00:00+07:00",
-                    "finished_at": "2026-11-28T10:01:00+07:00",
-                    "duration_s": 60.0,
-                    "session_id": "internal-session-xyz",
-                    "model": None,
-                    "suites": ["uc03"],
-                    "python": "3.12.16",
-                    "platform": "Linux-6.8.0-internal-host-x86_64",
-                    "dataset_combined_sha256": "abcdef0123456789fedcba9876543210",  # pragma: allowlist secret
-                    "dataset_frozen_at": "2026-11-01T00:00:00+07:00",
-                    "dataset_drift": ["/srv/internal/evals/datasets/uc03.json changed"],
-                    "extra_internal_field": "should-not-leak",
-                },
-                "suites": [
-                    {
-                        "uc": "uc03",
-                        "title": "Tra cứu",
-                        "status": "ok",
-                        "metrics": {},
-                        "usage": {"turns": 3},
-                        "notes": [],
-                        "blocked_reason": "",
-                        "cases": [{"secret": "case data"}],  # pragma: allowlist secret
-                        "checks": [
-                            {
-                                "name": "Tool đúng",
-                                "target": ">= 90%",
-                                "value": 0.95,
-                                "passed": True,
-                                "result": "PASS",
-                                "detail": "",
-                                "source": "§3.5",
-                            },
-                            {
-                                "name": "Faithfulness",
-                                "target": ">= 0.9",
-                                "value": None,
-                                "passed": None,
-                                "result": "N/A",
-                                "detail": "",
-                                "source": "§3.4",
-                            },
-                        ],
-                    }
-                ],
-                "dataset_checks": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def test_eval_dashboard_reads_runner_output(client, mm, env, monkeypatch):
-    _write_sample_eval_run(env)
-    monkeypatch.setenv("PLATFORM_ADMIN_USERNAMES", "owner_mocmien")
-
-    runs = client.get("/api/v1/portal/evals", headers=mm).json()["runs"]
-    assert runs[0]["tag"] == "baseline" and runs[0]["passed"] == 1 and runs[0]["not_measured"] == 1
-    detail = client.get("/api/v1/portal/evals/baseline/20261128_100000", headers=mm).json()
-    assert detail["suites"][0]["checks"][0]["value"] == 0.95
-    assert "case data" not in json.dumps(detail)  # aggregates only
-    # Safe display metadata is kept; host/internal metadata is stripped.
-    assert detail["meta"]["tag"] == "baseline"
-    assert detail["meta"]["mode"] == "offline"
-    assert detail["meta"]["model"] is None
-    assert detail["meta"]["dataset_sha256"] == "abcdef0123456789"
-    assert detail["meta"]["dataset_drift"] is True
-    for forbidden_key in ("python", "platform", "session_id", "dataset_combined_sha256", "extra_internal_field"):
-        assert forbidden_key not in detail["meta"]
-    assert "internal-host" not in json.dumps(detail)
-    assert "/srv/internal/" not in json.dumps(detail)
-    assert client.get("/api/v1/portal/evals/..%2F..%2Fetc/x", headers=mm).status_code == 404
-
-
-def test_eval_endpoints_reject_non_admin_and_self_registered_owner(client, mm, iv, env, monkeypatch):
-    _write_sample_eval_run(env, tag="platform-baseline", stamp="20261128_100000")
-
-    # 1. Fail-closed when PLATFORM_ADMIN_USERNAMES is unset: regular owners get 403 on both v1 and alias routes.
-    for path in (
-        "/api/v1/portal/evals",
-        "/api/v1/portal/evals/platform-baseline/20261128_100000",
-        "/api/portal/evals",
-        "/api/portal/evals/platform-baseline/20261128_100000",
-    ):
-        assert client.get(path, headers=mm).status_code == 403, path
-
-    # 2. Unauthenticated caller gets 401; staff gets 403.
-    assert client.get("/api/v1/portal/evals", headers={"X-Workspace-ID": MM}).status_code == 401
-    staff = {"Authorization": f"Bearer {_login(client, 'staff_mocmien')}", "X-Workspace-ID": MM}
-    assert client.get("/api/v1/portal/evals", headers=staff).status_code == 403
-
-    # 3. Even when an explicit platform admin is configured, a newly self-registered workspace owner gets 403.
-    monkeypatch.setenv("PLATFORM_ADMIN_USERNAMES", "owner_mocmien")
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "username": "fresh_owner_01",
-            "email": "fresh_owner_01@example.com",
-            "password": "password123",  # pragma: allowlist secret
-            "role": "owner",
-            "initial_workspace_id": "ws-fresh-tenant",
-            "initial_workspace_name": "Fresh Tenant",
-        },
-    )
-    assert reg.status_code == 201, reg.text
-    fresh_headers = {
-        "Authorization": f"Bearer {reg.json()['token']}",
-        "X-Workspace-ID": "ws-fresh-tenant",
-    }
-    assert client.get("/api/v1/portal/evals", headers=fresh_headers).status_code == 403
-    detail_res = client.get("/api/v1/portal/evals/platform-baseline/20261128_100000", headers=fresh_headers)
-    assert detail_res.status_code == 403
-
-    # Another existing non-admin owner is also rejected.
-    assert client.get("/api/v1/portal/evals", headers=iv).status_code == 403
-    assert client.get("/api/v1/portal/evals/platform-baseline/20261128_100000", headers=iv).status_code == 403
-
-    # Configured platform admin still cannot bypass workspace ownership header check.
-    assert client.get("/api/v1/portal/evals", headers={**mm, "X-Workspace-ID": IV}).status_code == 403
-    # Configured platform admin with own workspace header succeeds.
-    assert client.get("/api/v1/portal/evals", headers=mm).status_code == 200
 
 
 def test_review_triggers_default_to_all_and_save_per_workspace(client, mm, iv, env):
