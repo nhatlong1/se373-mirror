@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
@@ -268,7 +269,9 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           {checks && <span className="text-xs text-ink-mute">Lần kiểm tra gần nhất: {formatDateTime(checks.at)}</span>}
         </div>
         {checks && (
-          <div
+          <LiveBanner
+            tone={checks.ok ? "success" : "error"}
+            unstyled
             className={`rounded-lg border p-4 ${
               checks.ok
                 ? "border-accent/25 bg-accent-soft"
@@ -279,7 +282,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
               {checks.ok ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới backend" : "✕ Chưa kết nối được: xem mục không đạt bên dưới"}
             </div>
             <CheckList checks={checks.list} />
-          </div>
+          </LiveBanner>
         )}
       </Step>
     </Panel>

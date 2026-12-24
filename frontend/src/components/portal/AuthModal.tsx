@@ -339,7 +339,7 @@ export function AuthModal({
               <Button type="submit" className="w-full" disabled={loading}>
                 {loading ? (
                   <span className="inline-flex items-center gap-2">
-                    <Spinner size="sm" />
+                    <Spinner size="sm" decorative />
                     Đang xử lý...
                   </span>
                 ) : (

@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 
 import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalKbService } from "@/services/portalKbService";
 import { OperationHandle } from "@/types/portal";
 
@@ -153,21 +154,25 @@ export function DocumentEditorModal({
         </div>
 
         {error && (
-          <div className="mb-3 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
+          <LiveBanner tone="error" className="mb-3">
             {error}
-          </div>
+          </LiveBanner>
         )}
 
         {infoMsg && (
-          <div className="mb-3 rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-xs text-status-success">
+          <LiveBanner tone="success" className="mb-3">
             {infoMsg}
-          </div>
+          </LiveBanner>
         )}
 
         {fetching ? (
-          <div className="flex-1 flex items-center justify-center py-16 text-ink-mute text-xs">
+          <LiveBanner
+            tone="info"
+            unstyled
+            className="flex-1 flex items-center justify-center py-16 text-ink-mute text-xs"
+          >
             Đang tải nội dung tài liệu...
-          </div>
+          </LiveBanner>
         ) : (
           <form
             onSubmit={handleSave}
