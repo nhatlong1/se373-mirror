@@ -18,9 +18,7 @@ export default async function WidgetRootPage({ searchParams }: PageProps) {
   if (process.env.NODE_ENV !== "development") {
     return (
       <WidgetBlockedCard
-        title="Nhúng Widget bị Từ chối"
-        detail="Đường dẫn gốc không hỗ trợ nhúng widget. Vui lòng sử dụng mã nhúng chính thức (embed.js) với public key và tên miền được cấp quyền."
-        icon="🚫"
+        debugMessage="[BizCare Widget] Blocked (status=403, route=/): Root route does not support embedding in production; use embed.js with /widget."
       />
     );
   }

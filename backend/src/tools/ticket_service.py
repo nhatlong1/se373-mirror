@@ -50,7 +50,7 @@ from tools.ticket_store import TicketStore, TicketStoreUnavailable
 from utils.pii_mask import mask_text
 from utils.text import mask_customer_reply, mask_phone
 
-logger = logging.getLogger("bizcare.tickets")
+logger = logging.getLogger(__name__)
 
 DUPLICATE_WINDOW = timedelta(hours=24)
 LIST_LIMIT = 10

@@ -7,6 +7,7 @@ import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
 import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 /** Same order as ReviewTrigger in the backend; all on for a new workspace. */
 const REVIEW_TRIGGERS: { value: ReviewTrigger; label: string; hint: string }[] = [
@@ -27,6 +28,7 @@ function phoneError(value: string | null): string | undefined {
 
 export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<BusinessConfigView | null>(null);
+  const [savedForm, setSavedForm] = useState<BusinessConfigView | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
@@ -38,7 +40,9 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
-    setForm(await portalConfigService.getBusiness(workspaceId));
+    const cfg = await portalConfigService.getBusiness(workspaceId);
+    setForm(cfg);
+    setSavedForm(cfg);
   }, [workspaceId]);
 
   useEffect(() => {
@@ -48,7 +52,11 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setApiView(null);
     portalConfigService
       .getBusiness(workspaceId)
-      .then((cfg) => !cancelled && setForm(cfg))
+      .then((cfg) => {
+        if (cancelled) return;
+        setForm(cfg);
+        setSavedForm(cfg);
+      })
       .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
       .finally(() => !cancelled && setLoading(false));
     // The Business API block is independent: a failure here must not block the main form.
@@ -56,22 +64,8 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       .getBusinessApi(workspaceId)
       .then((v) => !cancelled && setApiView(v))
       .catch(() => !cancelled && setApiView(null));
-    const handleDeleteWorkspace = async () => {
-    if (deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()) return;
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await authService.deleteWorkspace(workspaceId);
-      if (typeof window !== "undefined") {
-        window.location.href = "/portal";
-      }
-    } catch (e: unknown) {
-      setDeleteError(e instanceof Error ? e.message : String(e));
-      setDeleting(false);
-    }
-  };
 
-  return () => {
+    return () => {
       cancelled = true;
     };
   }, [workspaceId]);
@@ -89,18 +83,22 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     return Object.fromEntries(Object.entries(e).filter(([, v]) => v)) as Record<string, string>;
   }, [form]);
 
-  if (loading) return <LoadingRow />;
-  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+  const invalid = Object.keys(errors).length > 0;
 
-  const update = (patch: Partial<BusinessConfigView>) => setForm({ ...form, ...patch });
-  const toggleTrigger = (value: ReviewTrigger, on: boolean) => {
-    const chosen = new Set(form.review_triggers);
-    if (on) chosen.add(value);
-    else chosen.delete(value);
-    update({ review_triggers: REVIEW_TRIGGERS.map((t) => t.value).filter((v) => chosen.has(v)) });
-  };
+  const dirty = useMemo(() => {
+    if (!form || !savedForm) return false;
+    return (
+      form.brand_name !== savedForm.brand_name ||
+      (form.hotline ?? "") !== (savedForm.hotline ?? "") ||
+      (form.zalo ?? "") !== (savedForm.zalo ?? "") ||
+      form.kb_relevance_threshold !== savedForm.kb_relevance_threshold ||
+      form.profile_retention_days !== savedForm.profile_retention_days ||
+      JSON.stringify(form.review_triggers) !== JSON.stringify(savedForm.review_triggers)
+    );
+  }, [form, savedForm]);
 
-  const save = async () => {
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!form || invalid) return false;
     setSaving(true);
     setNotice(null);
     try {
@@ -113,15 +111,43 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
         review_triggers: form.review_triggers,
       });
       setForm(saved);
+      setSavedForm(saved);
       setNotice({
         kind: "success",
         text: "Đã lưu. Agent dùng ngưỡng và điều kiện duyệt mới từ câu hỏi kế tiếp; widget hiện tên, hotline, Zalo mới ở lần tải sau.",
       });
+      return true;
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
     } finally {
       setSaving(false);
     }
+  }, [form, invalid, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!savedForm) return;
+    setForm(savedForm);
+    setNotice(null);
+  }, [savedForm]);
+
+  useUnsavedChangesGuard("business-config", {
+    dirty,
+    isValid: !invalid,
+    saving,
+    save,
+    reset,
+  });
+
+  if (loading) return <LoadingRow />;
+  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+
+  const update = (patch: Partial<BusinessConfigView>) => setForm({ ...form, ...patch });
+  const toggleTrigger = (value: ReviewTrigger, on: boolean) => {
+    const chosen = new Set(form.review_triggers);
+    if (on) chosen.add(value);
+    else chosen.delete(value);
+    update({ review_triggers: REVIEW_TRIGGERS.map((t) => t.value).filter((v) => chosen.has(v)) });
   };
 
   const handleDeleteWorkspace = async () => {
@@ -146,7 +172,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
         title="Cấu hình doanh nghiệp & ngưỡng"
         description="Thông tin hiển thị cho khách (hotline, Zalo dùng trong mọi câu mời liên hệ nhân viên), độ liên quan của kho tri thức, hạn lưu hồ sơ khách và các trường hợp cần nhân viên duyệt câu trả lời."
         actions={
-          <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
+          <Button onClick={() => void save()} disabled={saving || invalid || !dirty}>
             {saving ? "Đang lưu..." : "Lưu cấu hình"}
           </Button>
         }

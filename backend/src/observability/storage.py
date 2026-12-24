@@ -1,10 +1,13 @@
 import json
+import logging
 import os
 import threading
 from pathlib import Path
 from typing import Any
 
 from security.hook import mask_for_trace
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _file_write_lock = threading.Lock()
@@ -89,12 +92,18 @@ def get_workspace_traces(
 
     records: list[dict[str, Any]] = []
     with open(trace_file, encoding="utf-8") as f:
-        for line in f:
+        for line_no, line in enumerate(f, start=1):
             line_str = line.strip()
             if line_str:
                 try:
                     records.append(json.loads(line_str))
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
+                    logger.warning(
+                        "Skipping malformed JSONL trace record: workspace_id=%s line=%d error=%s",
+                        target_workspace_id,
+                        line_no,
+                        exc.msg,
+                    )
                     continue
 
     if limit > 0:
