@@ -198,8 +198,8 @@ def test_list_versions_success(mock_knowledge_service: MagicMock) -> None:
     )
 
 
-def test_list_document_versions_single_manifest_and_single_bucket_check(fake_s3) -> None:
-    """GET /documents/{doc_id}/versions performs 1 manifest lookup and 1 head_bucket across V versions."""
+def test_list_document_versions_single_manifest_and_no_bucket_check(fake_s3) -> None:
+    """GET /documents/{doc_id}/versions performs 1 manifest lookup and 0 head_bucket calls across V versions."""
     from services.knowledge.document_store import DocumentStore
     from services.knowledge.service import KnowledgeService
 
@@ -254,7 +254,7 @@ def test_list_document_versions_single_manifest_and_single_bucket_check(fake_s3)
         assert response.status_code == 200
         data = response.json()
         assert [item["version"] for item in data] == [1, 2, 3, 4, 5, 6]
-        assert head_bucket_calls == 1
+        assert head_bucket_calls == 0
         assert manifest_get_calls == 1
         assert meta_get_calls == 6
     finally:

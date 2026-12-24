@@ -32,6 +32,7 @@ dependencies = [
     "tzdata==2026.6",
     "underthesea-core==3.3.3",
     "uvicorn==0.54.0",
+    "valkey==6.2.0",
 ]
 
 [dependency-groups]
