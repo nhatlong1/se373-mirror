@@ -485,7 +485,7 @@ _BUSINESS_CODE_RE = re.compile(
     r"(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}"
     r"|CN\d{1,3}"
     r"|(?:GT|BH|SP|DV|DOC)[-_]?[A-Za-z0-9]*\d{2,}"
-    r"|(?:run|call|tc|rev|act|slot|conv|sess|thread)[-_][A-Za-z0-9_-]{3,}"
+    r"|(?:run|call|tc|rev|act|slot|conv|sess|thread|usr)[-_][A-Za-z0-9_-]{3,}"
     r")\b",
     re.IGNORECASE,
 )
@@ -500,7 +500,7 @@ _VN_PHONE_10_RE = re.compile(r"^0\d{9}$")
 # Bảo vệ deterministic CCCD (12 số), thẻ/tài khoản (13-19 số), SĐT (10 số & +84), OTP, mật khẩu,
 # token/API key, email, và địa chỉ chi tiết (số nhà + đường/phố/hẻm/ngõ).
 _FALLBACK_CCCD_RE = re.compile(r"(?<!\d)(?:0\d{2}[ .\-]?\d{3}[ .\-]?\d{3}[ .\-]?\d{3}|\d{12})(?!\d)")
-_FALLBACK_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+_FALLBACK_CARD_RE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
 _FALLBACK_PHONE_RE = re.compile(r"(?<!\d)(?:(?:\+84|0)(?:[ .\-]?\d){9})(?!\d)")
 _FALLBACK_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
 _FALLBACK_DETAILED_ADDRESS_RE = re.compile(

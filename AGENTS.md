@@ -24,8 +24,8 @@ uv sync
 Notes:
 - `backend/uv.lock` is intentionally ignored in `backend/.gitignore` and must **not** be committed to Git.
 - Do not pass `--frozen` to `uv sync` (either locally, in CI, or in `deploy/Dockerfile.backend`).
-- For production-only installs (matching `deploy/Dockerfile.backend`), run `uv sync --no-dev`.
-- Because `backend/pyproject.toml` uses `>=` version ranges for several dependencies, `uv sync` resolves packages dynamically from `backend/pyproject.toml` and may install newer transitive versions between runs.
+- For production-only installs, run `uv sync --no-dev` (`deploy/Dockerfile.backend` uses `uv sync --no-dev --no-install-project` to cache the third-party dependency layer separately from `backend/src`).
+- Direct PyPI runtime dependencies are pinned with exact `==` versions in `backend/pyproject.toml` (while `pyvi` resolves from the local editable submodule `backend/vendored/pyvi`). Because `backend/uv.lock` remains untracked, `uv sync` still resolves transitive dependencies dynamically between runs.
 
 ## Running Tests (CI Suite)
 
