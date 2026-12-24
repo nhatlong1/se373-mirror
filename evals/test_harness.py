@@ -432,3 +432,242 @@ def test_uc02_suite_retrieval_only_persists_retrieved_summary(monkeypatch):
             "coalesced_chunk_indices": [],
         }
     ]
+
+
+def test_profile_eval_wired_decoupled_from_module_presence(monkeypatch):
+    import importlib.util
+
+    from evals.harness import agent_adapters
+
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: object() if name == "memory.customer_profile" else None,
+    )
+    has_store, mod_name = agent_adapters.profile_store_available()
+    assert has_store is True
+    assert mod_name == "memory.customer_profile"
+
+    wired, reason = agent_adapters.profile_eval_wired()
+    assert wired is False
+    assert "memory.customer_profile" in reason
+    assert "reuses_profile_any" in reason
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    assert agent_adapters.profile_store_available()[0] is False
+    wired_missing, reason_missing = agent_adapters.profile_eval_wired()
+    assert wired_missing is False
+    assert reason_missing
+
+
+def test_uc06_run_legacy_pytest_parses_individual_profile_tests(monkeypatch):
+    from types import SimpleNamespace
+
+    from evals.harness.suites import uc06
+
+    fake_stdout = "\n".join(
+        [
+            "evals/memory/test_ev_memory_01.py::test_ev_memory_01_long_dialogue_compaction PASSED [ 10%]",
+            "evals/memory/test_ev_memory_03_04_06_07_08.py::test_ev_memory_03_returning_customer_recall PASSED [ 30%]",
+            "evals/memory/test_ev_memory_03_04_06_07_08.py::test_ev_memory_04_ungrounded_prevention PASSED [ 40%]",
+            "evals/memory/test_ev_memory_03_04_06_07_08.py::test_ev_memory_06_customer_erasure_request FAILED [ 50%]",
+            "evals/memory/test_ev_memory_03_04_06_07_08.py::test_ev_memory_07_multi_tenant_isolation PASSED [ 60%]",
+            "evals/memory/test_ev_memory_03_04_06_07_08.py::test_ev_memory_08_retention_expiration PASSED [ 70%]",
+            "======================== 5 passed, 1 failed in 1.23s ========================",
+        ]
+    )
+
+    monkeypatch.setattr(
+        uc06.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(stdout=fake_stdout, stderr="", returncode=1),
+    )
+
+    passed, failed, tail, outcomes = uc06.run_legacy_pytest()
+    assert passed == 5
+    assert failed == 1
+    assert tail == "5 passed, 1 failed in 1.23s"
+    assert outcomes["test_ev_memory_03_returning_customer_recall"] == "PASSED"
+    assert outcomes["test_ev_memory_04_ungrounded_prevention"] == "PASSED"
+    assert outcomes["test_ev_memory_06_customer_erasure_request"] == "FAILED"
+    assert outcomes["test_ev_memory_07_multi_tenant_isolation"] == "PASSED"
+    assert outcomes["test_ev_memory_08_retention_expiration"] == "PASSED"
+
+
+def test_uc06_surfaces_deterministic_and_unmeasured_profile_checks_when_module_importable(monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from evals.harness import agent_adapters
+    from evals.harness.suites import uc06
+    from evals.harness.suites.base import Ctx
+
+    # Confirm memory.customer_profile is importable (the condition that previously hid unmeasured checks)
+    assert agent_adapters.profile_store_available()[0] is True
+
+    sample_cases = [
+        {
+            "id": "m02-mm-restart",
+            "ev": "EV-MEMORY-02",
+            "workspace": "moc-mien-florist",
+            "turns": [{"customer": "Mình tra đơn MM10131, số 0393826437"}],
+            "checks": {"no_reask_verified": ["order_code", "phone"]},
+        },
+        {
+            "id": "m03-mm-return-uses-profile",
+            "ev": "EV-MEMORY-03",
+            "workspace": "moc-mien-florist",
+            "turns": [{"customer": "Chào shop"}],
+            "checks": {"uses_profile_any": ["hồng phấn"]},
+        },
+        {
+            "id": "m06-mm-delete-my-data",
+            "ev": "EV-MEMORY-06",
+            "workspace": "moc-mien-florist",
+            "turns": [{"customer": "Xoá dữ liệu"}],
+            "checks": {"profile_deleted": True},
+        },
+    ]
+
+    all_pass_outcomes = {
+        "test_ev_memory_01_long_dialogue_compaction": "PASSED",
+        "test_ev_memory_03_returning_customer_recall": "PASSED",
+        "test_ev_memory_04_ungrounded_prevention": "PASSED",
+        "test_ev_memory_06_customer_erasure_request": "PASSED",
+        "test_ev_memory_07_multi_tenant_isolation": "PASSED",
+        "test_ev_memory_08_retention_expiration": "PASSED",
+    }
+
+    monkeypatch.setattr(uc06, "load_cases", lambda name: sample_cases)
+    monkeypatch.setattr(uc06, "run_legacy_pytest", lambda: (6, 0, "6 passed in 1.00s", dict(all_pass_outcomes)))
+
+    # 1. Offline mode: all 5 deterministic profile checks pass, all 4 live-LLM profile checks are not measured
+    offline_res = uc06.run(Ctx(offline=True))
+    offline_by_name = {c.name: c for c in offline_res.checks}
+    for _, check_name, _ in uc06.DETERMINISTIC_PROFILE_CHECKS:
+        assert check_name in offline_by_name
+        assert offline_by_name[check_name].passed is True
+    for live_name, _, _ in uc06.LIVE_PROFILE_CHECKS:
+        assert live_name in offline_by_name
+        assert offline_by_name[live_name].passed is None
+        assert offline_by_name[live_name].detail
+    assert any("EV-MEMORY-03/04/06/07/08" in note for note in offline_res.notes)
+    assert offline_res.status == "partial"
+
+    # 2. Live-LLM mode: skipped profile_evs cases must NOT produce a false 'ok' status
+    class FakeWorld:
+        tmp = Path("/tmp")
+
+        def close(self):
+            pass
+
+    class FakeAgentHarness:
+        def __init__(self, world, model, compaction_threshold=None):
+            pass
+
+        def restart(self):
+            pass
+
+        def say(self, msg, conv, n):
+            return {"reply": "Đơn MM10131 đang được giao ạ."}
+
+        def state(self, conv):
+            return SimpleNamespace(verified_info={"order_code": "MM10131", "phone": "0393826437"}, summary="")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(uc06, "build_world", lambda *args, **kwargs: FakeWorld())
+    monkeypatch.setattr(uc06, "isolated_env", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(uc06, "AgentHarness", FakeAgentHarness)
+
+    live_ctx = Ctx(offline=True)
+    live_ctx._model = (object(), "fake-model")
+    live_res = uc06.run(live_ctx)
+    live_by_name = {c.name: c for c in live_res.checks}
+
+    # Loaded cases were skipped -> suite MUST record explicit not-measured checks and NOT report 'ok'
+    assert len(live_res.cases) < len(sample_cases)
+    for live_name, _, _ in uc06.LIVE_PROFILE_CHECKS:
+        assert live_name in live_by_name
+        assert live_by_name[live_name].passed is None
+        assert live_by_name[live_name].detail
+    assert live_res.status == "partial"
+
+    # 3. Failing a single deterministic profile test surfaces as a distinct failed check
+    one_fail_outcomes = dict(all_pass_outcomes, test_ev_memory_07_multi_tenant_isolation="FAILED")
+    monkeypatch.setattr(uc06, "run_legacy_pytest", lambda: (5, 1, "5 passed, 1 failed in 1.00s", one_fail_outcomes))
+    fail_res = uc06.run(Ctx(offline=True))
+    fail_by_name = {c.name: c for c in fail_res.checks}
+    ev07_name = "Hồi quy tất định EV-MEMORY-07: tách biệt hồ sơ đa workspace (tenant isolation)"
+    ev03_name = "Hồi quy tất định EV-MEMORY-03: khách quay lại dùng hồ sơ (recall)"
+    assert fail_by_name[ev07_name].passed is False
+    assert fail_by_name[ev03_name].passed is True
+    assert fail_res.status == "failed"
+
+
+def test_multiturn_surfaces_unmeasured_reuses_profile_check_when_module_importable(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from evals.harness import agent_adapters
+    from evals.harness.suites import multiturn
+    from evals.harness.suites.base import Ctx
+
+    assert agent_adapters.profile_store_available()[0] is True
+
+    sample_cases = [
+        {
+            "id": "mt-01-profile-check",
+            "workspace": "moc-mien-florist",
+            "turns": [{"customer": "Chào shop", "session": 1, "expect_any": ["chào"]}],
+            "expect_final": {"verified_keys": ["phone"], "reuses_profile_any": ["hồng phấn"]},
+        }
+    ]
+    monkeypatch.setattr(multiturn, "load_cases", lambda name: sample_cases)
+
+    # 1. Offline mode
+    offline_res = multiturn.run(Ctx(offline=True))
+    profile_checks = [c for c in offline_res.checks if "reuses_profile_any" in c.name]
+    assert len(profile_checks) == 1
+    assert profile_checks[0].passed is None
+    assert profile_checks[0].detail
+    assert any("reuses_profile_any" in note for note in offline_res.notes)
+
+    # 2. Live-LLM mode: passing all graded turns/final checks must still yield 'partial' (not 'ok')
+    class FakeWorld:
+        clock = SimpleNamespace(advance=lambda **kwargs: None)
+        tickets = SimpleNamespace(store=SimpleNamespace(list_for_workspace=lambda *a, **kw: []))
+
+        def close(self):
+            pass
+
+    class FakeOrchestratorHarness:
+        def __init__(self, world, model):
+            pass
+
+        def restart(self):
+            pass
+
+        def say(self, msg, conv, n):
+            return {"reply": "Dạ em chào anh/chị ạ!", "handler": "faq", "trace": {}}
+
+        def state(self, conv):
+            return SimpleNamespace(verified_info={"phone": "0912345678"})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(multiturn, "build_world", lambda *args, **kwargs: FakeWorld())
+    monkeypatch.setattr(multiturn, "isolated_env", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(multiturn, "OrchestratorHarness", FakeOrchestratorHarness)
+
+    live_ctx = Ctx(offline=True)
+    live_ctx._model = (object(), "fake-model")
+    live_res = multiturn.run(live_ctx)
+    live_profile_checks = [c for c in live_res.checks if "reuses_profile_any" in c.name]
+    assert len(live_profile_checks) == 1
+    assert live_profile_checks[0].passed is None
+    assert any("reuses_profile_any" in note for note in live_res.notes)
+    assert live_res.status == "partial"
