@@ -285,11 +285,11 @@ window; check the API logs before assuming a crash.
 | --- | --- | --- |
 | `api` | `127.0.0.1:8000` | `8000` |
 | `web` | `127.0.0.1:3000` | `3000` |
-| `demo` | `127.0.0.1:8080` | `80` |
+| `demo` | `127.0.0.1:8080` | `8080` |
 
 Use a reverse proxy on the Docker host and point it at those loopback ports.
 For a proxy container, attach it to the `bizcare-app` network and use the
-service names `api:8000`, `web:3000`, and `demo:80`; no published ports are
+service names `api:8000`, `web:3000`, and `demo:8080`; no published ports are
 required for that case.
 
 `deploy/Caddyfile` is a reference for a separate Caddy deployment. Caddy is not
@@ -339,6 +339,14 @@ public interface.
 A plain container restart does not re-pull an image. Because `compose.yml`
 requires an explicit immutable `BIZCARE_IMAGE_TAG`, changing the tag guarantees
 Portainer pulls the exact target release.
+
+> **Upgrading from an older root-container release:** The hardened backend
+> containers (`api`, `mock-moc`, `mock-gym`) run as non-root `appuser`
+> (`10001:10001`). Before upgrading an existing stack in place, stop the stack
+> and run `chown -R 10001:10001` once on the four existing named volumes
+> (`bizcare-data`, `bizcare-workspaces`, `bizcare-traces`,
+> `bizcare-mock-state`). See [`deploy/PORTAINER_GITOPS.md`](PORTAINER_GITOPS.md)
+> for the exact migration command.
 
 ## 9. Connect to the infrastructure stack
 

@@ -31,7 +31,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     dnsutils \
     nano \
- && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+ && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+ && groupadd --gid 10001 appuser \
+ && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser
 
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -44,6 +46,10 @@ COPY backend/vendored ./backend/vendored
 COPY vendor ./vendor
 COPY mock_apis ./mock_apis
 
+RUN mkdir -p /app/data /app/mock_apis/data /app/traces /app/mock_apis/.state \
+ && chown -R 10001:10001 /app/data /app/mock_apis/data /app/traces /app/mock_apis/.state
+
 WORKDIR /app/backend
+USER appuser
 EXPOSE 8000
 CMD ["python", "src/main.py"]

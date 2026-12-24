@@ -18,6 +18,11 @@ COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
 HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
 ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
 GITOPS_DOC_FILE = REPO_ROOT / "deploy" / "PORTAINER_GITOPS.md"
+PRODUCTION_DOCKERFILES = (
+    REPO_ROOT / "deploy" / "Dockerfile.backend",
+    REPO_ROOT / "deploy" / "Dockerfile.frontend",
+    REPO_ROOT / "deploy" / "Dockerfile.demo",
+)
 
 EXPECTED_REGISTRY_DEFAULT = "ghcr.io/nhatlong1/se373-mirror"
 EXPECTED_GITOPS_REF = "refs/heads/main"
@@ -85,6 +90,18 @@ def validate_raw_compose(compose_data: dict[str, Any], errors: list[str]) -> Non
         if not isinstance(svc.get("healthcheck"), dict):
             errors.append(f"service `{svc_name}` must define a `healthcheck:` block")
 
+        cap_drop = svc.get("cap_drop")
+        if not isinstance(cap_drop, list) or not any(
+            isinstance(cap, str) and cap.strip().upper() == "ALL" for cap in cap_drop
+        ):
+            errors.append(f"service `{svc_name}` must define `cap_drop` containing `ALL`")
+
+        security_opt = svc.get("security_opt")
+        if not isinstance(security_opt, list) or not any(
+            isinstance(opt, str) and opt.strip() == "no-new-privileges:true" for opt in security_opt
+        ):
+            errors.append(f"service `{svc_name}` must define `security_opt` containing `no-new-privileges:true`")
+
         for vol in svc.get("volumes") or []:
             if isinstance(vol, str):
                 source = vol.split(":", 1)[0]
@@ -134,6 +151,83 @@ def validate_env_example(path: Path, errors: list[str]) -> None:
         errors.append(f"{path.name}: missing `BIZCARE_IMAGE_REGISTRY`")
     if seen_keys.get("BIZCARE_IMAGE_TAG") is None:
         errors.append(f"{path.name}: missing `BIZCARE_IMAGE_TAG`")
+
+
+def _iter_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
+    """Parse logical Dockerfile (INSTRUCTION, args) tuples, joining backslash continuations."""
+    instructions: list[tuple[str, str]] = []
+    buffer = ""
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not buffer and (not stripped or stripped.startswith("#")):
+            continue
+        if buffer and stripped.startswith("#"):
+            continue
+        if raw_line.rstrip().endswith("\\"):
+            buffer += raw_line.rstrip()[:-1] + " "
+            continue
+        logical_line = (buffer + raw_line).strip()
+        buffer = ""
+        if not logical_line or logical_line.startswith("#"):
+            continue
+        parts = logical_line.split(None, 1)
+        opcode = parts[0].upper()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        instructions.append((opcode, arg))
+    if buffer.strip():
+        parts = buffer.strip().split(None, 1)
+        opcode = parts[0].upper()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        instructions.append((opcode, arg))
+    return instructions
+
+
+def _is_root_user(user_spec: str) -> bool:
+    """Return True if a Dockerfile USER specification resolves to root (UID 0 or 'root')."""
+    user_part = user_spec.split(":", 1)[0].strip().strip('"').strip("'")
+    if not user_part:
+        return True
+    if user_part.lower() == "root":
+        return True
+    return user_part.isdigit() and int(user_part) == 0
+
+
+def validate_dockerfiles(
+    errors: list[str],
+    dockerfiles: tuple[Path, ...] = PRODUCTION_DOCKERFILES,
+) -> None:
+    """Ensure every production Dockerfile ends its final build stage with a non-root USER."""
+    for path in dockerfiles:
+        try:
+            rel = path.relative_to(REPO_ROOT)
+        except ValueError:
+            rel = path
+
+        if not path.is_file():
+            errors.append(f"{rel}: production Dockerfile not found")
+            continue
+
+        instructions = _iter_dockerfile_instructions(path.read_text(encoding="utf-8"))
+        seen_from = False
+        final_stage_user: str | None = None
+
+        for opcode, arg in instructions:
+            if opcode == "FROM":
+                seen_from = True
+                final_stage_user = None
+            elif opcode == "USER":
+                final_stage_user = arg
+
+        if not seen_from:
+            errors.append(f"{rel}: missing `FROM` instruction")
+            continue
+
+        if not final_stage_user:
+            errors.append(f"{rel}: final build stage must define a non-root `USER` instruction")
+            continue
+
+        if _is_root_user(final_stage_user):
+            errors.append(f"{rel}: final build stage `USER {final_stage_user}` must be non-root")
 
 
 def validate_gitops_branch_refs(errors: list[str]) -> None:
@@ -238,6 +332,7 @@ def main() -> int:
     errors: list[str] = []
     compose_data = load_yaml(COMPOSE_FILE)
     validate_raw_compose(compose_data, errors)
+    validate_dockerfiles(errors)
     validate_env_example(ENV_EXAMPLE_FILE, errors)
     validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)

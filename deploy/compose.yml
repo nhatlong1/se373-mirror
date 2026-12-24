@@ -34,6 +34,10 @@ services:
     container_name: bizcare-api
     restart: unless-stopped
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     ports:
       - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
@@ -150,6 +154,10 @@ services:
     container_name: bizcare-mock-moc
     restart: unless-stopped
     stop_grace_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     command:
       - uv
@@ -186,6 +194,10 @@ services:
     container_name: bizcare-mock-gym
     restart: unless-stopped
     stop_grace_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     command:
       - uv
@@ -222,6 +234,10 @@ services:
     container_name: bizcare-web
     restart: unless-stopped
     stop_grace_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     ports:
       - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
@@ -246,12 +262,16 @@ services:
     container_name: bizcare-demo
     restart: unless-stopped
     stop_grace_period: 5s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     ports:
-      - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${DEMO_PORT:-8080}:80"
+      - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${DEMO_PORT:-8080}:8080"
 
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 15s
       timeout: 5s
       retries: 5

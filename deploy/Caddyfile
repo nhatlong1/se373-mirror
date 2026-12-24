@@ -17,5 +17,5 @@ api.example.com {
 }
 
 demo.example.com {
-    reverse_proxy demo:80
+    reverse_proxy demo:8080
 }
