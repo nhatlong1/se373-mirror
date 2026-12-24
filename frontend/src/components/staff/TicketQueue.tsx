@@ -143,7 +143,7 @@ export function TicketQueue({
               <button
                 type="button"
                 onClick={resetFilters}
-                className="cursor-pointer rounded px-1.5 py-0.5 text-[11.5px] font-medium text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+                className="cursor-pointer rounded px-1.5 py-0.5 text-[11.5px] font-medium text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:text-ink bizcare-focus"
               >
                 Xoá lọc
               </button>
@@ -157,7 +157,7 @@ export function TicketQueue({
                 }
                 aria-label="Lọc theo mức độ cấp thiết"
                 className={cn(
-                  "h-7 cursor-pointer appearance-none rounded-md border py-0.5 pl-2 pr-6 text-[11.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                  "h-7 cursor-pointer appearance-none rounded-md border py-0.5 pl-2 pr-6 text-[11.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                   priorityFilter
                     ? "border-edgeHair bg-surface-subtle text-ink"
                     : "border-transparent bg-transparent text-ink-soft hover:border-edgeHair hover:bg-surface-subtle/60 hover:text-ink"
@@ -183,7 +183,7 @@ export function TicketQueue({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Tìm mã ticket, SĐT, đơn hàng, nội dung..."
             aria-label="Tìm kiếm ticket"
-            className="h-8 w-full cursor-text rounded-md border border-edgeHair bg-surface-subtle/50 pl-8 pr-10 text-[12.5px] text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15 [&::-webkit-search-cancel-button]:appearance-none"
+            className="h-8 w-full cursor-text rounded-md border border-edgeControl bg-surface-subtle/50 pl-8 pr-10 text-[12.5px] text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:bg-surface bizcare-focus [&::-webkit-search-cancel-button]:appearance-none"
           />
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" strokeWidth={1.75} aria-hidden="true" />
           {searchTerm ? (
@@ -191,7 +191,7 @@ export function TicketQueue({
               type="button"
               onClick={() => onSearchChange("")}
               aria-label="Xoá từ khoá tìm kiếm"
-              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink bizcare-focus"
             >
               ×
             </button>
@@ -222,7 +222,7 @@ export function TicketQueue({
                 aria-pressed={active}
                 onClick={() => onStatusFilterChange(tab.id)}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] leading-4 motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] leading-4 motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                   active
                     ? "bg-surface-subtle font-semibold text-ink"
                     : "bg-transparent font-medium text-ink-mute hover:bg-surface-subtle/60 hover:text-ink"
@@ -272,7 +272,7 @@ export function TicketQueue({
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="cursor-pointer rounded-md border border-edgeHair bg-surface px-3 py-1.5 text-[12px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+                  className="cursor-pointer rounded-md border border-edgeHair bg-surface px-3 py-1.5 text-[12px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong bizcare-focus"
                 >
                   Xoá lọc
                 </button>
@@ -292,8 +292,7 @@ export function TicketQueue({
                     aria-current={isSelected ? "true" : undefined}
                     onClick={() => onSelectTicket(t.ticket_id)}
                     className={cn(
-                      "group relative block w-full cursor-pointer px-4 py-3 text-left outline-none motion-safe:transition-colors motion-safe:duration-150",
-                      "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                      "group relative block w-full cursor-pointer px-4 py-3 text-left bizcare-focus-inset motion-safe:transition-colors motion-safe:duration-150",
                       isSelected ? "bg-accent/10" : "bg-transparent hover:bg-surface-subtle/50"
                     )}
                   >

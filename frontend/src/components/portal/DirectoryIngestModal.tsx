@@ -247,7 +247,7 @@ export function DirectoryIngestModal({
           onClick={onClose}
           disabled={loading}
           aria-label="Đóng"
-          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus disabled:cursor-not-allowed disabled:opacity-50"
         >
           <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>

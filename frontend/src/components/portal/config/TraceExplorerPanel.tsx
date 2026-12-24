@@ -286,7 +286,7 @@ export function TraceExplorerPanel({
         <div className="mb-3 flex items-center gap-2 text-xs text-ink-soft">
           Đang lọc theo một hội thoại đã chọn
           <button
-            className="cursor-pointer rounded font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="cursor-pointer rounded font-medium text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
             onClick={() => setConversation("")}
           >
             ✕ bỏ lọc
@@ -341,7 +341,7 @@ export function TraceExplorerPanel({
                               e.stopPropagation();
                               toggleConversation(conv.conversationId);
                             }}
-                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded bizcare-focus"
                           >
                             <Chevron expanded={expanded} />
                           </button>
@@ -385,7 +385,7 @@ export function TraceExplorerPanel({
                                     type="button"
                                     onClick={() => handleSelectRun(r.run_id)}
                                     className={cn(
-                                      "flex w-full items-center gap-3 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                                      "flex w-full items-center gap-3 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 bizcare-focus-inset",
                                       selected === r.run_id ? "bg-accent-soft" : "hover:bg-surface-subtle"
                                     )}
                                   >
@@ -484,7 +484,7 @@ export function TraceExplorerPanel({
             <button
               type="button"
               onClick={() => setSelected(null)}
-              className="cursor-pointer rounded text-xs font-medium text-ink-mute hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="cursor-pointer rounded text-xs font-medium text-ink-mute hover:text-ink bizcare-focus"
             >
               Đóng
             </button>

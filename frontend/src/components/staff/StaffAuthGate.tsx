@@ -20,9 +20,9 @@ interface StaffAuthGateProps {
 }
 
 const INPUT =
-  "w-full rounded-md border border-edgeHair bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
+  "w-full rounded-md border border-edgeControl bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
   "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 " +
-  "focus-visible:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25";
+  "focus-visible:border-accent bizcare-focus";
 
 /** Login gate for the Staff Inbox: only staff/owner accounts may enter. */
 export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
@@ -136,7 +136,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
                         setPassword(getDemoAccountPassword());
                         setError(null);
                       }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface bizcare-focus disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-ink">{acc.label}</div>

@@ -42,7 +42,7 @@ const CARD =
 
 /** Pane input/select: opaque surface, hairline edge, pine focus ring. */
 const PANE_FIELD =
-  "cursor-pointer rounded-lg border border-edgeHair bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30";
+  "cursor-pointer rounded-lg border border-edgeControl bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus";
 
 export interface DocumentRowAction {
   key: string;
@@ -157,7 +157,7 @@ function DocumentRowActionsMenu({
           }
         }}
         onKeyDown={handleTriggerKeyDown}
-        className="cursor-pointer rounded-lg border border-transparent p-1.5 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeHair hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="cursor-pointer rounded-lg border border-transparent p-1.5 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeHair hover:bg-surface-subtle hover:text-ink bizcare-focus"
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </button>
@@ -188,7 +188,7 @@ function DocumentRowActionsMenu({
                   setOpen(false);
                   action.onSelect();
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:bg-surface-subtle focus-visible:text-ink"
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus-inset focus-visible:bg-surface-subtle focus-visible:text-ink"
               >
                 <span aria-hidden="true" className="shrink-0 text-ink-mute">
                   {action.icon}
@@ -357,7 +357,7 @@ export function DocumentListView({
           <button
             type="button"
             onClick={onRefresh}
-            className="ml-4 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="ml-4 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 bizcare-focus"
           >
             Thử lại
           </button>
@@ -437,7 +437,7 @@ export function DocumentListView({
                         <button
                           type="button"
                           onClick={() => onSelectDoc(doc.doc_id)}
-                          className="block max-w-xs cursor-pointer truncate rounded text-left font-medium text-accent-ink hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:max-w-md"
+                          className="block max-w-xs cursor-pointer truncate rounded text-left font-medium text-accent-ink hover:underline bizcare-focus sm:max-w-md"
                         >
                           {doc.doc_id}
                         </button>

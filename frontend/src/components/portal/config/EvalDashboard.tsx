@@ -151,7 +151,7 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                   <div key={s.uc} className="overflow-hidden rounded-xl border border-edgeHair bg-surface">
                     <button
                       onClick={() => setOpen({ ...open, [s.uc]: !isOpen })}
-                      className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle bizcare-focus"
                       aria-expanded={isOpen}
                     >
                       <ChevronRight className={`h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${isOpen ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden="true" />

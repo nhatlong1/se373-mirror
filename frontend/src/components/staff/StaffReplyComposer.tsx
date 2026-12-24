@@ -37,7 +37,7 @@ export function StaffReplyComposer({
       {isClosed ? (
         <p className="text-[13px] leading-relaxed text-ink-mute">{STAFF_UI_TEXT.REPLY_CLOSED}</p>
       ) : (
-        <div className="rounded-lg border border-edgeHair bg-surface motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-within:border-accent/80 focus-within:ring-2 focus-within:ring-accent/15">
+        <div className="rounded-lg border border-edgeControl bg-surface motion-safe:transition-colors motion-safe:duration-150 hover:border-ink-soft focus-within:border-accent">
           <label htmlFor="staff-reply-message" className="sr-only">
             {STAFF_UI_TEXT.REPLY_TITLE}
           </label>
@@ -53,7 +53,7 @@ export function StaffReplyComposer({
               }
             }}
             placeholder={STAFF_UI_TEXT.REPLY_PLACEHOLDER}
-            className="w-full resize-y border-0 bg-transparent px-3.5 pb-2 pt-3 text-[13.5px] leading-relaxed text-ink placeholder:text-ink-mute focus:outline-none"
+            className="w-full resize-y rounded-t-lg border-0 bg-transparent px-3.5 pb-2 pt-3 text-[13.5px] leading-relaxed text-ink placeholder:text-ink-mute bizcare-focus-inset"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edgeHair/70 px-3.5 py-2">
@@ -66,7 +66,7 @@ export function StaffReplyComposer({
                 type="checkbox"
                 checked={notifyCustomer}
                 onChange={(event) => setNotifyCustomer(event.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer rounded border-edgeStrong accent-accent focus-visible:ring-2 focus-visible:ring-accent/35"
+                className="h-3.5 w-3.5 cursor-pointer rounded border-edgeStrong accent-accent bizcare-focus"
               />
               {STAFF_UI_TEXT.REPLY_NOTIFY}
             </label>
@@ -75,7 +75,7 @@ export function StaffReplyComposer({
               disabled={!canSend}
               onClick={handleSend}
               className={cn(
-                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                 canSend
                   ? "cursor-pointer bg-accent text-[color:var(--on-accent)] hover:bg-accent-hover"
                   : "cursor-not-allowed bg-surface-subtle text-ink-mute"

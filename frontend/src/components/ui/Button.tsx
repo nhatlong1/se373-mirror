@@ -12,7 +12,7 @@ export interface ButtonStyleOptions {
 const BASE_STYLES =
   "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium cursor-pointer " +
   "motion-safe:transition-[background-color,border-color,color,box-shadow,opacity] motion-safe:duration-150 " +
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface " +
+  "bizcare-focus " +
   "disabled:opacity-40 disabled:cursor-not-allowed disabled:saturate-0";
 
 const VARIANTS: Record<ButtonVariant, string> = {
@@ -21,11 +21,11 @@ const VARIANTS: Record<ButtonVariant, string> = {
   secondary:
     "bg-ink text-surface hover:bg-ink/90",
   outline:
-    "border border-edgeHair bg-surface text-ink hover:border-edgeStrong hover:bg-surface-subtle",
+    "border border-edgeControl bg-surface text-ink hover:border-ink-soft hover:bg-surface-subtle",
   ghost:
     "text-ink-soft hover:bg-surface-subtle hover:text-ink",
   danger:
-    "border border-status-urgent/25 bg-status-urgent/[0.06] text-status-urgent hover:bg-status-urgent/[0.12]",
+    "border border-status-urgent/40 bg-status-urgent/[0.06] text-status-urgent hover:bg-status-urgent/[0.12]",
 };
 
 const SIZES: Record<ButtonSize, string> = {

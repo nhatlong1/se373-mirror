@@ -135,7 +135,7 @@ export function DocumentEditorModal({
         <button
           onClick={onClose}
           aria-label="Đóng"
-          className="absolute top-4 right-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="absolute top-4 right-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus"
         >
           <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
@@ -181,7 +181,7 @@ export function DocumentEditorModal({
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder="Nhập nội dung câu hỏi thường gặp, chính sách doanh nghiệp..."
-                className="bizcare-scroll w-full flex-1 resize-none rounded-lg border border-edgeHair bg-surface p-4 font-mono text-xs leading-relaxed text-ink motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25"
+                className="bizcare-scroll w-full flex-1 resize-none rounded-lg border border-edgeControl bg-surface p-4 font-mono text-xs leading-relaxed text-ink motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus"
                 required
               />
             </div>
