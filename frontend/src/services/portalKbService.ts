@@ -1,5 +1,5 @@
 import { ENV } from "@/config/env";
-import { authService, parseApiError } from "./authService";
+import { buildAuthHeaders, parseApiError } from "./apiClient";
 import { isTerminalOperationStatus } from "@/components/portal/portalStatus";
 import {
   AuditEvent,
@@ -12,21 +12,6 @@ import {
   OperationEvent,
   ReconcileResponse,
 } from "@/types/portal";
-
-function getHeaders(
-  workspaceId: string,
-  extraHeaders?: Record<string, string>
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    "X-Workspace-ID": workspaceId,
-    ...extraHeaders,
-  };
-  const token = authService.getToken();
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-  return headers;
-}
 
 function encodeDocPath(docId: string): string {
   const trimmed = docId.startsWith("/") ? docId.slice(1) : docId;
@@ -106,8 +91,10 @@ async function streamSseEvents(
   try {
     const response = await fetch(url, {
       method: "GET",
-      headers: getHeaders(workspaceId, {
-        Accept: "text/event-stream",
+      headers: buildAuthHeaders(workspaceId, {
+        extraHeaders: {
+          Accept: "text/event-stream",
+        },
       }),
       signal,
       cache: "no-store",
@@ -180,7 +167,7 @@ export const portalKbService = {
   async listDocuments(workspaceId: string): Promise<DirectoryIndex> {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -194,7 +181,7 @@ export const portalKbService = {
     const encodedPath = encodeDocPath(docId);
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -217,7 +204,7 @@ export const portalKbService = {
         : { source_url: payload };
     const response = await fetch(url, {
       method: "PATCH",
-      headers: getHeaders(workspaceId, { "Content-Type": "application/json" }),
+      headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify(body),
     });
 
@@ -234,7 +221,7 @@ export const portalKbService = {
     const encodedPath = encodeDocPath(docId);
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/versions`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -253,7 +240,7 @@ export const portalKbService = {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/audit?limit=${safeLimit}`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -271,7 +258,7 @@ export const portalKbService = {
     const encodedPath = encodeDocPath(docId);
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/versions/${version}/content`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -303,7 +290,7 @@ export const portalKbService = {
 
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
       body: formData,
     });
 
@@ -324,7 +311,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/reconcile${query}`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -344,7 +331,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/index`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -363,9 +350,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/rollback`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId, {
-        "Content-Type": "application/json",
-      }),
+      headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify({ target_version: targetVersion }),
     });
 
@@ -384,7 +369,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/retract`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -402,7 +387,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}`;
     const response = await fetch(url, {
       method: "DELETE",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -419,9 +404,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/query`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId, {
-        "Content-Type": "application/json",
-      }),
+      headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify(payload),
     });
 
@@ -441,7 +424,7 @@ export const portalKbService = {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}/cancel`;
     const response = await fetch(url, {
       method: "POST",
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
@@ -454,7 +437,7 @@ export const portalKbService = {
   async getOperation(workspaceId: string, opId: string): Promise<OperationEvent> {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}`;
     const response = await fetch(url, {
-      headers: getHeaders(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!response.ok) {
