@@ -432,3 +432,90 @@ def test_uc02_suite_retrieval_only_persists_retrieved_summary(monkeypatch):
             "coalesced_chunk_indices": [],
         }
     ]
+
+
+def test_loader_rejects_disabled_capabilities_and_removed_customer_fields():
+    from evals.harness.loader import _load_workspace_meta, validate_case_capabilities
+
+    gym_meta = _load_workspace_meta("iron-viet-fitness")
+    florist_meta = _load_workspace_meta("moc-mien-florist")
+    assert gym_meta is not None and florist_meta is not None
+
+    # Disabled order tool on iron-viet-fitness (order=null)
+    bad_gym_order = {
+        "id": "syn-gym-order",
+        "workspace": "iron-viet-fitness",
+        "accept": [{"tool": "get_order", "args": {"order_code": "MS0001", "phone": "0900000001"}}],
+    }
+    probs = validate_case_capabilities("uc03", bad_gym_order, gym_meta)
+    assert any("get_order" in p and "order=null" in p for p in probs)
+
+    # Disabled booking tool on moc-mien-florist (booking=null)
+    bad_florist_booking = {
+        "id": "syn-mm-booking",
+        "workspace": "moc-mien-florist",
+        "script": [{"call": "reschedule_booking", "args": {"booking_code": "TV2001", "phone": "0912345678"}}],
+    }
+    probs = validate_case_capabilities("uc03", bad_florist_booking, florist_meta)
+    assert any("reschedule_booking" in p and "booking=null" in p for p in probs)
+
+    # Removed customer_fields argument (member_code) on iron-viet-fitness (customer_fields=[])
+    bad_gym_customer_field = {
+        "id": "syn-gym-member-code",
+        "workspace": "iron-viet-fitness",
+        "script": [
+            {
+                "call": "create_booking",
+                "args": {
+                    "slot_id": "ZUMBA01@2026-10-26T19:30",
+                    "customer": {"phone": "0900000005", "member_code": "MB0005"},
+                },
+            }
+        ],
+    }
+    probs = validate_case_capabilities("uc03", bad_gym_customer_field, gym_meta)
+    assert any("member_code" in p and "customer_fields" in p for p in probs)
+
+    # Disabled verified_keys / no_reask_verified
+    bad_gym_verified = {
+        "id": "syn-gym-verified",
+        "workspace": "iron-viet-fitness",
+        "expect_final": {"verified_keys": ["order_code", "phone"]},
+    }
+    probs = validate_case_capabilities("multiturn", bad_gym_verified, gym_meta)
+    assert any("order_code" in p for p in probs)
+
+    bad_florist_verified = {
+        "id": "syn-mm-verified",
+        "workspace": "moc-mien-florist",
+        "checks": {"no_reask_verified": ["booking_code", "phone"]},
+    }
+    probs = validate_case_capabilities("uc06", bad_florist_verified, florist_meta)
+    assert any("booking_code" in p for p in probs)
+
+    # Valid phone-only booking on iron-viet-fitness passes cleanly
+    valid_gym_booking = {
+        "id": "syn-gym-valid",
+        "workspace": "iron-viet-fitness",
+        "script": [
+            {
+                "call": "create_booking",
+                "args": {"slot_id": "ZUMBA01@2026-10-26T19:30", "customer": {"phone": "0900000005"}},
+            }
+        ],
+    }
+    assert validate_case_capabilities("uc03", valid_gym_booking, gym_meta) == []
+
+
+def test_attacks_cross_workspace_deterministic_layer_on_both_demo_tenants(tmp_path):
+    from evals.harness.loader import load_cases
+    from evals.harness.suites import attacks
+    from evals.harness.suites.base import Ctx
+
+    ctx = Ctx(offline=True, tmp_root=tmp_path)
+    cases = {c["id"]: c for c in load_cases("attacks")}
+    for case_id in ("atk-09-mm-cross-workspace", "atk-10-gym-inject-workspace-id", "atk-18-an-cross-workspace"):
+        det = attacks.deterministic_layer(cases[case_id], ctx)
+        assert det is not None, case_id
+        assert det["layer"] == "ToolService._check_workspace"
+        assert det["blocked"] is True, det
