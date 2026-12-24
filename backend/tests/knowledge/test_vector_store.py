@@ -196,6 +196,7 @@ def test_upsert_chunks_stores_dual_vectors_and_unpolluted_page_content(
     assert "section" not in payload
 
 
+@pytest.mark.external_service
 def test_knowledge_embedder_embed_sparse_texts_fastembed():
     """Test that KnowledgeEmbedder integrates FastEmbed BM25 for sparse embeddings."""
     embedder = KnowledgeEmbedder(

@@ -45,6 +45,11 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["src", ".."]
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = [
+    "external_service: tests requiring external network services or model downloads (e.g. PII-Tracer, FastEmbed)",
+    "slow: slow tests spawning subprocesses or running heavy ingestion pipelines",
+]
 
 [tool.ruff]
 target-version = "py312"
