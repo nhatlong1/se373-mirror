@@ -8,7 +8,7 @@ Module hạ tầng quan sát chuẩn hóa cho toàn dự án **Helpdesk Agent Mu
 
 1. **Dual-Tracing (Ghi kép):**
    - **Offline JSONL Tracing:** Tự động ghi nhận chi tiết chu trình vào `traces/{workspace_id}/trace.jsonl`.
-   - **Langfuse SDK v3 Tracing:** Tự động kết nối và xuất trace với `mask=mask_sensitive_data` khi cấu hình các biến môi trường `LANGFUSE_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, và `LANGFUSE_HOST` (mặc định `https://cloud.langfuse.com`).
+   - **Langfuse SDK v3 Tracing:** Tự động kết nối và xuất trace với `mask=make_external_trace_masker()` (đi qua `security.hook.mask_for_trace`) khi cấu hình các biến môi trường `LANGFUSE_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, và `LANGFUSE_HOST` (mặc định `https://cloud.langfuse.com`).
 2. **An toàn thông tin (100% PII & Secret Masking):**
    - Tự động nhận diện và che giấu thông tin nhạy cảm ở cả local và trước khi đẩy lên cloud: CCCD (`[REDACTED_CCCD]`), thẻ ngân hàng (`[REDACTED_CARD]`), OTP (`[REDACTED_OTP]`), Mật khẩu (`[REDACTED_PASSWORD]`), API key / Tokens (`[REDACTED_SECRET]`).
 3. **Cô lập dữ liệu đa doanh nghiệp (Tenant Isolation):**

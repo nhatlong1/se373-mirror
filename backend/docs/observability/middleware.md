@@ -46,6 +46,6 @@ def create_traced_config(
   - `RunnableConfig`: Formatted dictionary containing:
     - `"run_id"`: `uuid.UUID` instance for the turn.
     - `"configurable"`: Dictionary mapping `"thread_id": resolved_thread` and `"workspace_id": workspace_id`.
-    - `"metadata"`: Dictionary containing `workspace_id`, `conversation_id`, `run_id`, `langfuse_session_id`, `langfuse_tags`, and optional `user_id` / `langfuse_user_id`.
+    - `"metadata"`: Dictionary containing `workspace_id`, `conversation_id`, `run_id`, `langfuse_trace_id`, `langfuse_session_id`, `langfuse_tags`, and optional `user_id` / `langfuse_user_id`.
     - `"tags"`: List of strings: `["ws:{workspace_id}", "conv:{conversation_id}"]`.
-    - `"callbacks"`: List containing `HelpdeskTraceCallbackHandler`, optional Langfuse SDK v3 `CallbackHandler` (returned by `create_langfuse_handler()` when `LANGFUSE_ENABLED=true` with `mask=mask_sensitive_data`), and any `extra_callbacks`.
+    - `"callbacks"`: List containing `HelpdeskTraceCallbackHandler`, optional Langfuse SDK v3 `CallbackHandler` (returned by `create_langfuse_handler(trace_id=...)` when `LANGFUSE_ENABLED=true` with `mask=make_external_trace_masker()`), and any `extra_callbacks`.

@@ -133,13 +133,20 @@ def test_external_langfuse_and_local_traces_redact_pii(monkeypatch, tmp_path):
             lf_client = get_langfuse_client()
 
         assert lf_client is not None
-        assert captured_kwargs["mask"] is mask_sensitive_data
+        assert callable(captured_kwargs["mask"])
+        assert captured_kwargs["mask"] is not mask_sensitive_data
 
-        # Langfuse client-side mask redacts secrets before export
-        lf_masked = captured_kwargs["mask"]({"message": sample})
+        # Langfuse client-side mask routes through security.hook.mask_for_trace
+        intercepts_before_lf = hook.total_intercepts
+        lf_masked = captured_kwargs["mask"](data={"message": sample})
+        assert hook.total_intercepts >= intercepts_before_lf + 1
+        assert person_name not in lf_masked["message"]
+        assert street_addr not in lf_masked["message"]
         assert sk_key not in lf_masked["message"]
         assert pk_key not in lf_masked["message"]
-        assert "[REDACTED_SECRET]" in lf_masked["message"]
+        assert REDACTED_PERSON in lf_masked["message"]
+        assert REDACTED_ADDRESS in lf_masked["message"]
+        assert REDACTED_SECRET in lf_masked["message"]
 
         # Shared external trace masker routes through security.hook.mask_for_trace
         masker = make_external_trace_masker(workspace_id="test-ws")

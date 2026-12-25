@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import re
 from typing import Any
 
@@ -48,6 +49,8 @@ from utils.pii_mask import (
     register_pii_cache_clearer,
 )
 from utils.pii_mask import mask_text as pii_tracer_mask_text
+
+logger = logging.getLogger(__name__)
 
 # Legacy placeholders emitted by memory/sanitizer.py and observability/pii_masker.py.
 # Normalizing them on trace persistence unifies every trace file onto the canonical Vietnamese tags
@@ -353,7 +356,7 @@ def mask_text_comprehensive(
                 res = normalize_legacy_placeholders(res)
             return res
         except (ValueError, TypeError):
-            pass
+            logger.debug("JSON payload parse failed during comprehensive PII masking; falling back to text masking")
 
     sanitized = _apply_special_patterns(text)
     sanitized = pii_tracer_mask_text(
@@ -681,5 +684,8 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     elif isinstance(data, list | tuple | set):
         for item in data:
             violations.extend(scan_for_unmasked_sensitive_data(item))
+
+    if violations:
+        logger.warning("Audit scan detected %d unmasked sensitive data violation(s)", len(violations))
 
     return violations

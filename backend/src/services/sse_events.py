@@ -86,18 +86,33 @@ class SseEventHub:
             if sub.queue.full():
                 try:
                     sub.queue.get_nowait()
+                    logger.warning(
+                        "SSE subscriber queue full (maxsize=%d); evicted oldest event before enqueuing event=%s",
+                        self._queue_maxsize,
+                        envelope.event,
+                    )
                 except asyncio.QueueEmpty:
-                    pass
+                    logger.debug("SSE subscriber queue drained before eviction for event=%s", envelope.event)
             try:
                 sub.queue.put_nowait(envelope)
             except asyncio.QueueFull:
-                pass
+                logger.warning(
+                    "SSE subscriber queue full (maxsize=%d); dropped event=%s",
+                    self._queue_maxsize,
+                    envelope.event,
+                )
 
         try:
             if not sub.loop.is_closed():
                 sub.loop.call_soon_threadsafe(_put)
+            else:
+                logger.debug("SSE subscriber event loop already closed; dropped event=%s", envelope.event)
         except RuntimeError:
-            pass
+            logger.debug(
+                "SSE subscriber event loop unavailable; dropped event=%s",
+                envelope.event,
+                exc_info=True,
+            )
 
     # ------------------------------------------------------------------ Staff Review Events
 
@@ -114,6 +129,12 @@ class SseEventHub:
         with self._lock:
             subs = self._staff_subscribers.setdefault(workspace_id, set())
             if len(subs) >= max_staff_ws:
+                logger.warning(
+                    "SSE staff review stream limit exceeded (workspace_id=%s, active=%d, limit=%d)",
+                    workspace_id,
+                    len(subs),
+                    max_staff_ws,
+                )
                 raise StreamLimitExceededError(
                     f"Workspace '{workspace_id}' reached maximum concurrent staff review streams ({max_staff_ws})."
                 )
@@ -159,11 +180,24 @@ class SseEventHub:
         with self._lock:
             ws_count = self._chat_workspace_counts.get(workspace_id, 0)
             if ws_count >= max_chat_ws:
+                logger.warning(
+                    "SSE chat workspace stream limit exceeded (workspace_id=%s, active=%d, limit=%d)",
+                    workspace_id,
+                    ws_count,
+                    max_chat_ws,
+                )
                 raise StreamLimitExceededError(
                     f"Workspace '{workspace_id}' reached maximum concurrent chat streams ({max_chat_ws})."
                 )
             sess_subs = self._chat_subscribers.setdefault(key, set())
             if len(sess_subs) >= max_chat_session:
+                logger.warning(
+                    "SSE chat session stream limit exceeded (workspace_id=%s, session_id=%s, active=%d, limit=%d)",
+                    workspace_id,
+                    session_id,
+                    len(sess_subs),
+                    max_chat_session,
+                )
                 raise StreamLimitExceededError(
                     f"Session '{session_id}' reached maximum concurrent chat streams ({max_chat_session})."
                 )

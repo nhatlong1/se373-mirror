@@ -73,7 +73,7 @@ def mask_string(text: str) -> str:
 ```python
 def mask_sensitive_data(data: Any) -> Any:
     """Recursively sanitize dict, list, tuple, or string data.
-    Designed for use standalone or as mask=mask_sensitive_data in the Langfuse SDK v3 client.
+    Designed for use standalone or as the regex fallback under make_external_trace_masker() in the Langfuse SDK v3 client.
     """
 ```
 

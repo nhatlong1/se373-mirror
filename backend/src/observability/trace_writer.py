@@ -20,6 +20,8 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from typing import Any
 
+from core.logging import with_current_context
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 5.0
@@ -82,10 +84,11 @@ class ManagedTraceWriter:
             except Exception as exc:  # noqa: BLE001 - trace persistence must never crash workers
                 logger.warning("Background trace write failed: %s", exc)
 
+        wrapped_task = with_current_context(_run_safely)
         with self._lock:
             try:
                 executor = self._get_or_create_executor()
-                future = executor.submit(_run_safely)
+                future = executor.submit(wrapped_task)
             except RuntimeError:
                 return False
             self._pending.add(future)
@@ -226,7 +229,7 @@ def _invoke_flush_bounded(client: Any, flush_fn: Callable[..., Any], timeout: fl
             logger.warning("External trace client %s flush failed: %s", type(client).__name__, exc)
 
     worker = threading.Thread(
-        target=_target,
+        target=with_current_context(_target),
         name="bizcare-trace-flush",
         daemon=True,
     )

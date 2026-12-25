@@ -1,0 +1,563 @@
+"""Unit tests verifying correlation context propagation across entrypoints and worker thread pools."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import MemorySaver
+
+from agents.orchestrator.graph import BizCareOrchestrator
+from agents.orchestrator.review_store import ReviewStore
+from agents.orchestrator.uc02 import FaqAnswerer
+from agents.uc01_intent_extraction.schemas import Intent, LLMIntentOutput, Sentiment
+from agents.uc01_intent_extraction.tenant import TenantProfile
+from agents.uc01_intent_extraction.workflow import UC01Workflow
+from api.deps import require_widget_session
+from api.v1.endpoints import chat as chat_ep
+from core.logging import (
+    request_id_var,
+    setup_logging,
+    trace_id_var,
+    workspace_id_var,
+)
+from core.middleware import HEADER_REQUEST_ID, RequestIDMiddleware
+from observability.trace_writer import ManagedTraceWriter
+from services import messenger
+from services.knowledge.document_store import DocumentStore
+from services.knowledge.schemas import (
+    AuditEvent,
+    AuditEventType,
+    DocType,
+    DocumentManifest,
+    DocumentMetadata,
+    DocumentState,
+    KnowledgeQueryResult,
+    QueryStatus,
+)
+from services.knowledge.service import KnowledgeService
+from services.messenger import EventKind, InboundEvent, SendOutcome, SendStatus
+from services.widget_security import WidgetSessionClaims
+
+
+@pytest.fixture
+def capture_json_logs():
+    """Configure root stdlib logging with JsonFormatter writing to an in-memory buffer."""
+    root = logging.getLogger()
+    orig_level = root.level
+    orig_handlers = list(root.handlers)
+    tracked_names = ("uvicorn.access", "httpx", "httpcore", "urllib3", "qdrant_client")
+    orig_levels = {name: logging.getLogger(name).level for name in tracked_names}
+    orig_uvicorn_propagate = logging.getLogger("uvicorn.access").propagate
+
+    buf = io.StringIO()
+    with patch("sys.stdout", buf):
+        setup_logging(level="INFO", log_format="json")
+        try:
+            yield buf
+        finally:
+            root.setLevel(orig_level)
+            root.handlers.clear()
+            for h in orig_handlers:
+                root.addHandler(h)
+            for name, lvl in orig_levels.items():
+                logging.getLogger(name).setLevel(lvl)
+            logging.getLogger("uvicorn.access").propagate = orig_uvicorn_propagate
+
+
+def _parse_json_lines(buf: io.StringIO) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for line in buf.getvalue().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        records.append(json.loads(line))
+    return records
+
+
+# ---------------------------------------------------------------------------
+# 1. Widget chat endpoints (without X-Workspace-ID)
+# ---------------------------------------------------------------------------
+
+
+def test_widget_chat_message_and_stream_emit_non_null_trace_and_workspace_id(
+    capture_json_logs: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(chat_ep.router, prefix="/api")
+
+    claims = WidgetSessionClaims(
+        workspace_id="moc-mien-florist",
+        session_id="sess-widget-01",
+        public_key_hash="a" * 32,
+        issued_at=1700000000,
+        expires_at=9999999999,
+    )
+    app.dependency_overrides[require_widget_session] = lambda: claims
+
+    test_logger = logging.getLogger("bizcare.test.widget_chat")
+
+    class _FakeOrch:
+        def handle(
+            self,
+            message: str,
+            session_id: str,
+            run_id: str | None = None,
+            on_status: Any = None,
+            on_part: Any = None,
+        ) -> Any:
+            test_logger.info("inside widget orchestrator handle")
+            return SimpleNamespace(
+                reply="Xin chào ạ.",
+                run_id=run_id or "run-fallback",
+                handler="fast_reply",
+                intent={"primary_intent": "greeting"},
+                review_status=None,
+                review_id=None,
+                tool_calls_count=0,
+                is_resumed=False,
+                citations=[],
+                awaiting_confirmation=False,
+                confirmation_actions=[],
+            )
+
+    monkeypatch.setattr(chat_ep, "get_orchestrator", lambda _ws: _FakeOrch())
+
+    client = TestClient(app)
+
+    # POST /api/chat/message without X-Workspace-ID header
+    resp = client.post(
+        "/api/chat/message",
+        json={"workspace_id": "moc-mien-florist", "session_id": "sess-widget-01", "message": "Xin chào"},
+        headers={HEADER_REQUEST_ID: "req-widget-msg-01"},
+    )
+    assert resp.status_code == 200
+    msg_run_id = resp.json()["run_id"]
+
+    # ContextVars must be reset after request completes
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert request_id_var.get() is None
+
+    # POST /api/chat/message/stream without X-Workspace-ID header
+    stream_resp = client.post(
+        "/api/chat/message/stream",
+        json={"workspace_id": "moc-mien-florist", "session_id": "sess-widget-01", "message": "Xin chào"},
+        headers={HEADER_REQUEST_ID: "req-widget-stream-01"},
+    )
+    assert stream_resp.status_code == 200
+    assert "event: done" in stream_resp.text
+
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert request_id_var.get() is None
+
+    records = _parse_json_lines(capture_json_logs)
+    msg_logs = [r for r in records if r["request_id"] == "req-widget-msg-01"]
+    assert any(
+        r["message"] == "inside widget orchestrator handle"
+        and r["workspace_id"] == "moc-mien-florist"
+        and r["trace_id"] == msg_run_id
+        for r in msg_logs
+    )
+    assert any(
+        r["message"].startswith("Chat message ws=moc-mien-florist")
+        and r["workspace_id"] == "moc-mien-florist"
+        and r["trace_id"] == msg_run_id
+        for r in msg_logs
+    )
+
+    stream_logs = [r for r in records if r["request_id"] == "req-widget-stream-01"]
+    stream_chat_log = next(r for r in stream_logs if r["message"].startswith("Chat stream ws=moc-mien-florist"))
+    assert stream_chat_log["workspace_id"] == "moc-mien-florist"
+    assert stream_chat_log["trace_id"] is not None
+    assert any(
+        r["message"] == "inside widget orchestrator handle"
+        and r["workspace_id"] == "moc-mien-florist"
+        and r["trace_id"] == stream_chat_log["trace_id"]
+        for r in stream_logs
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Messenger background tasks
+# ---------------------------------------------------------------------------
+
+
+def test_messenger_handle_event_emits_non_null_workspace_and_trace_id_and_resets(
+    capture_json_logs: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    test_logger = logging.getLogger("bizcare.test.messenger_bg")
+    sent_run_ids: list[str | None] = []
+
+    class _FakeOrch:
+        def handle(self, message: str, session_id: str, run_id: str | None = None) -> Any:
+            test_logger.info("inside messenger orchestrator handle")
+            return SimpleNamespace(reply="Dạ shop đã nhận tin nhắn ạ.", run_id=run_id or "run-msg-1")
+
+    monkeypatch.setattr(messenger, "_last_inbound", lambda _ws, _conv: datetime.now(UTC))
+    fake_ticket_svc = MagicMock()
+    monkeypatch.setattr(messenger, "default_ticket_service", lambda: fake_ticket_svc)
+    monkeypatch.setattr(messenger, "typing_on", lambda _ws, _psid: None)
+
+    def _fake_send_text(ws: str, psid: str, text: str, *, kind: Any, run_id: str | None = None) -> SendOutcome:
+        sent_run_ids.append(run_id)
+        return SendOutcome(status=SendStatus.SENT)
+
+    monkeypatch.setattr(messenger, "send_text", _fake_send_text)
+
+    event = InboundEvent(
+        page_id="page-1",
+        psid="psid-123",
+        mid="mid-1",
+        kind=EventKind.TEXT,
+        text="Chào shop",
+    )
+
+    outcome = messenger.handle_event("iron-viet-fitness", event, lambda _ws: _FakeOrch())
+    assert outcome is not None
+    assert outcome.status == SendStatus.SENT
+    assert len(sent_run_ids) == 1
+    assert sent_run_ids[0] is not None
+
+    # ContextVars must be reset after background task finishes
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+
+    records = _parse_json_lines(capture_json_logs)
+    bg_logs = [r for r in records if r["message"] == "inside messenger orchestrator handle"]
+    assert len(bg_logs) == 1
+    assert bg_logs[0]["workspace_id"] == "iron-viet-fitness"
+    assert bg_logs[0]["trace_id"] == sent_run_ids[0]
+    assert bg_logs[0]["trace_id"] is not None
+
+
+# ---------------------------------------------------------------------------
+# 3. BizCareOrchestrator.handle and decide
+# ---------------------------------------------------------------------------
+
+
+def test_orchestrator_handle_and_decide_emit_matching_trace_id_and_workspace_id(
+    capture_json_logs: io.StringIO,
+    tmp_path,
+):
+    test_logger = logging.getLogger("bizcare.test.orchestrator")
+    profile = TenantProfile(workspace_id="moc-mien-florist", name="Mộc Miên Florist", industry="florist")
+    complaint_intent = LLMIntentOutput.model_validate(
+        {
+            "intents": [Intent.COMPLAINT],
+            "primary_intent": Intent.COMPLAINT,
+            "entities": {"order_id": "MM10131", "phone": "0393826437"},
+            "sentiment": Sentiment.NEGATIVE,
+            "confidence": 0.95,
+            "rationale": "customer complaint triggers staff review",
+        }
+    )
+
+    class _StubClassifier:
+        def classify(self, message: str, prof: TenantProfile, *, history=None, config=None, **kwargs: Any):
+            test_logger.info("orchestrator classify step")
+            return complaint_intent
+
+    class _StubFaq:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, question: str, history=None, *, config=None):
+            return {"reply": "ok", "citations": [], "retrieved": [], "evidence": [], "no_info": False}
+
+    class _StubUC03:
+        def run(self, message: str, *, session_id: str, run_id: str | None = None, config: Any = None, **kwargs: Any):
+            test_logger.info("orchestrator uc03 step")
+            return {
+                "reply": "Dạ shop đã ghi nhận khiếu nại đơn MM10131 ạ.",
+                "tool_calls_count": 0,
+                "agent_halted": False,
+            }
+
+    def _trace_writer(ws: str, rec: dict[str, Any]) -> None:
+        test_logger.info("orchestrator write_trace node=%s", rec.get("node", "turn"))
+
+    wf = UC01Workflow(classifier=cast(Any, _StubClassifier()), profile_loader=lambda _ws: profile)
+    orch = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf,
+        uc03_factory=lambda _ws: cast(Any, _StubUC03()),
+        faq=FaqAnswerer(factory=_StubFaq),
+        reviews=ReviewStore(tmp_path / "reviews.db"),
+        checkpointer=MemorySaver(),
+        enable_reviewer=False,
+        trace_writer=_trace_writer,
+    )
+
+    turn = orch.handle("Hoa MM10131 giao tới bị héo, sđt 0393826437", session_id="sess-orch-ctx-1")
+    assert turn.review_status == "pending"
+    assert turn.review_id is not None
+    assert trace_id_var.get() is None
+    assert workspace_id_var.get() is None
+
+    settled = orch.decide(turn.review_id, "approve")
+    assert settled.status == "approved"
+    assert trace_id_var.get() is None
+    assert workspace_id_var.get() is None
+
+    records = _parse_json_lines(capture_json_logs)
+    classify_log = next(r for r in records if r["message"] == "orchestrator classify step")
+    uc03_log = next(r for r in records if r["message"] == "orchestrator uc03 step")
+    decide_trace_log = next(r for r in records if r["message"] == "orchestrator write_trace node=review_decision")
+
+    for rec in (classify_log, uc03_log, decide_trace_log):
+        assert rec["trace_id"] == turn.run_id
+        assert rec["workspace_id"] == "moc-mien-florist"
+
+
+# ---------------------------------------------------------------------------
+# 4. KnowledgeService worker threads preserve context without leaking
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_executors_preserve_context_without_leaking(capture_json_logs: io.StringIO):
+    test_logger = logging.getLogger("bizcare.test.kb_worker")
+    observed_query_ctx: list[tuple[str | None, str | None, str | None]] = []
+    observed_index_ctx: list[tuple[str | None, str | None, str | None]] = []
+
+    fake_doc_store = MagicMock()
+
+    def _fake_get_index(ws: str) -> Any:
+        observed_index_ctx.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+        test_logger.info("kb index worker ws=%s", ws)
+        return SimpleNamespace(workspace_id=ws, documents=[])
+
+    fake_doc_store.get_index.side_effect = _fake_get_index
+
+    fake_pipeline = MagicMock()
+    fake_pipeline.dry_run = False
+    fake_pipeline.document_store = fake_doc_store
+    fake_pipeline.vector_store = MagicMock()
+    fake_pipeline.embedder = MagicMock()
+
+    fake_retriever = MagicMock()
+
+    def _fake_query(**kwargs: Any) -> KnowledgeQueryResult:
+        observed_query_ctx.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+        test_logger.info("kb query worker ws=%s", kwargs["workspace_id"])
+        return KnowledgeQueryResult(
+            workspace_id=kwargs["workspace_id"],
+            status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+            relevance_threshold=0.68,
+            chunks=[],
+        )
+
+    fake_retriever.query.side_effect = _fake_query
+
+    svc = KnowledgeService(
+        pipeline=fake_pipeline,
+        retriever=fake_retriever,
+        max_workers=1,
+        query_max_workers=1,
+    )
+    try:
+        # Job 1 with correlation context bound
+        req_tok = request_id_var.set("req-kb-1")
+        ws_tok = workspace_id_var.set("ws-kb-1")
+        tr_tok = trace_id_var.set("run-kb-1")
+        try:
+            await svc.query("ws-kb-1", "giờ mở cửa")
+            await svc.list_documents("ws-kb-1")
+        finally:
+            trace_id_var.reset(tr_tok)
+            workspace_id_var.reset(ws_tok)
+            request_id_var.reset(req_tok)
+
+        # Job 2 on the same single-worker pools with no correlation context bound -> must not leak
+        await svc.query("ws-kb-2", "giờ đóng cửa")
+        await svc.list_documents("ws-kb-2")
+    finally:
+        await svc.close()
+
+    assert observed_query_ctx == [
+        ("req-kb-1", "ws-kb-1", "run-kb-1"),
+        (None, None, None),
+    ]
+    assert observed_index_ctx == [
+        ("req-kb-1", "ws-kb-1", "run-kb-1"),
+        (None, None, None),
+    ]
+
+    records = _parse_json_lines(capture_json_logs)
+    q1 = next(r for r in records if r["message"] == "kb query worker ws=ws-kb-1")
+    q2 = next(r for r in records if r["message"] == "kb query worker ws=ws-kb-2")
+    assert (q1["request_id"], q1["workspace_id"], q1["trace_id"]) == ("req-kb-1", "ws-kb-1", "run-kb-1")
+    assert (q2["request_id"], q2["workspace_id"], q2["trace_id"]) == (None, None, None)
+
+
+# ---------------------------------------------------------------------------
+# 5. DocumentStore worker threads preserve context across all 3 pools
+# ---------------------------------------------------------------------------
+
+
+def test_document_store_thread_pools_preserve_context_without_leaking():
+    store = DocumentStore.__new__(DocumentStore)
+    store._s3 = MagicMock()
+    store.max_pool_connections = 8
+    now_iso = datetime.now(UTC).isoformat()
+
+    # 5a. list_version_metadata
+    seen_versions: list[tuple[str | None, str | None, str | None]] = []
+
+    def _fake_version_meta(bucket: str, doc_key: str, version: int) -> DocumentMetadata:
+        seen_versions.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+        return DocumentMetadata(
+            doc_id="faq.md",
+            doc_key=doc_key,
+            version=version,
+            filename="faq.md",
+            doc_type=DocType.MARKDOWN,
+            title="FAQ",
+            size_bytes=10,
+            sha256="a" * 64,
+            content_key=f"documents/{doc_key}/versions/{version:06d}/content",
+            created_at=now_iso,
+            created_by="tester",
+        )
+
+    store.get_workspace_bucket = MagicMock(return_value="bucket-ws-ds")  # type: ignore[method-assign]
+    store._get_version_metadata_from_bucket = MagicMock(side_effect=_fake_version_meta)  # type: ignore[method-assign]
+
+    req_tok = request_id_var.set("req-ds-1")
+    ws_tok = workspace_id_var.set("ws-ds")
+    tr_tok = trace_id_var.set("run-ds-1")
+    try:
+        metas = store.list_version_metadata("ws-ds", "dk-1", latest_version=3, check_bucket=False, max_workers=3)
+        assert len(metas) == 3
+
+        # 5b. list_audit_events
+        seen_audit: list[tuple[str | None, str | None, str | None]] = []
+        store.is_bucket_exists = MagicMock(return_value=True)  # type: ignore[method-assign]
+        store._s3.list_objects_v2.return_value = {
+            "Contents": [
+                {"Key": "audit/dk-1/2026-01-01T00:00:00Z-e1.json"},
+                {"Key": "audit/dk-1/2026-01-01T00:00:01Z-e2.json"},
+            ],
+            "IsTruncated": False,
+        }
+
+        def _fake_get_object(*, Bucket: str, Key: str) -> dict[str, Any]:
+            seen_audit.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+            ev = AuditEvent(
+                event_id=Key.rsplit("-", 1)[-1].removesuffix(".json"),
+                at=now_iso,
+                actor="tester",
+                doc_id="faq.md",
+                event=AuditEventType.INGEST,
+                from_state=DocumentState.NONE,
+                to_state=DocumentState.STORED,
+                version=1,
+                sha256="a" * 64,
+            )
+            return {"Body": io.BytesIO(ev.model_dump_json().encode("utf-8"))}
+
+        store._s3.get_object.side_effect = _fake_get_object
+        events = store.list_audit_events("ws-ds", "faq.md", limit=10, max_workers=2)
+        assert len(events) == 2
+
+        # 5c. rebuild_index
+        seen_rebuild: list[tuple[str | None, str | None, str | None]] = []
+        store.ensure_bucket_exists = MagicMock(return_value="bucket-ws-ds")  # type: ignore[method-assign]
+        store._s3.list_objects_v2.return_value = {
+            "CommonPrefixes": [{"Prefix": "documents/dk-1/"}, {"Prefix": "documents/dk-2/"}],
+            "IsTruncated": False,
+        }
+        store._s3.put_object.return_value = {}
+
+        def _fake_get_manifest(bucket: str, dk: str) -> DocumentManifest:
+            seen_rebuild.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+            return DocumentManifest(
+                workspace_id="ws-ds",
+                doc_id=f"{dk}.md",
+                doc_key=dk,
+                doc_type=DocType.MARKDOWN,
+                state=DocumentState.ACTIVE,
+                latest_version=1,
+                latest_sha256="a" * 64,
+                active_version=1,
+                active_sha256="a" * 64,
+                created_at=now_iso,
+                updated_at=now_iso,
+            )
+
+        store._get_manifest_from_bucket = MagicMock(side_effect=_fake_get_manifest)  # type: ignore[method-assign]
+        idx = store.rebuild_index("ws-ds", max_workers=2)
+        assert len(idx.documents) == 2
+    finally:
+        trace_id_var.reset(tr_tok)
+        workspace_id_var.reset(ws_tok)
+        request_id_var.reset(req_tok)
+
+    expected = ("req-ds-1", "ws-ds", "run-ds-1")
+    assert seen_versions == [expected, expected, expected]
+    assert seen_audit == [expected, expected]
+    assert seen_rebuild == [expected, expected]
+
+
+# ---------------------------------------------------------------------------
+# 6. ManagedTraceWriter worker threads preserve context without leaking
+# ---------------------------------------------------------------------------
+
+
+def test_managed_trace_writer_preserves_context_without_leaking(capture_json_logs: io.StringIO):
+    test_logger = logging.getLogger("bizcare.test.trace_writer")
+    writer = ManagedTraceWriter(max_workers=1, thread_name_prefix="test-trace-ctx")
+    writer.set_sync_mode(False)
+
+    observed: list[tuple[str | None, str | None, str | None]] = []
+
+    def _job(label: str) -> None:
+        observed.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+        test_logger.info("trace writer job=%s", label)
+
+    try:
+        req_tok = request_id_var.set("req-tw-1")
+        ws_tok = workspace_id_var.set("ws-tw-1")
+        tr_tok = trace_id_var.set("run-tw-1")
+        try:
+            assert writer.submit(_job, "first") is True
+        finally:
+            trace_id_var.reset(tr_tok)
+            workspace_id_var.reset(ws_tok)
+            request_id_var.reset(req_tok)
+
+        assert writer.flush(timeout=5.0) is True
+
+        # Second job on the same single worker thread with no context set -> must not leak
+        assert writer.submit(_job, "second") is True
+        assert writer.flush(timeout=5.0) is True
+    finally:
+        writer.shutdown(timeout=5.0)
+
+    assert observed == [
+        ("req-tw-1", "ws-tw-1", "run-tw-1"),
+        (None, None, None),
+    ]
+
+    records = _parse_json_lines(capture_json_logs)
+    first_log = next(r for r in records if r["message"] == "trace writer job=first")
+    second_log = next(r for r in records if r["message"] == "trace writer job=second")
+    assert (first_log["request_id"], first_log["workspace_id"], first_log["trace_id"]) == (
+        "req-tw-1",
+        "ws-tw-1",
+        "run-tw-1",
+    )
+    assert (second_log["request_id"], second_log["workspace_id"], second_log["trace_id"]) == (None, None, None)

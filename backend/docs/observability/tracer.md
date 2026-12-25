@@ -4,7 +4,7 @@ This document specifies the local callback handler and external Langfuse SDK v3 
 
 ## Module overview
 
-The `observability.tracer` module implements local execution observability for multi-tenant conversational flows via `HelpdeskTraceCallbackHandler`, an event-driven telemetry accumulator. External cloud/self-hosted tracing is provided by `observability.langfuse_client` via `create_langfuse_handler()` with client-side PII masking (`mask=mask_sensitive_data`).
+The `observability.tracer` module implements local execution observability for multi-tenant conversational flows via `HelpdeskTraceCallbackHandler`, an event-driven telemetry accumulator. External cloud/self-hosted tracing is provided by `observability.langfuse_client` via `create_langfuse_handler()` with client-side PII masking (`mask=make_external_trace_masker()`, routed through `security.hook.mask_for_trace` with `mask_sensitive_data` fallback).
 
 - Source path: [src/observability/tracer.py](../../src/observability/tracer.py)
 - Dependencies: `time`, `uuid`, `datetime.UTC`, `datetime.datetime`, `langchain_core.callbacks.base.BaseCallbackHandler`, `langchain_core.documents.Document`, `langchain_core.outputs.LLMResult`, [src/observability/cost_calculator.py](../../src/observability/cost_calculator.py), [src/observability/pii_masker.py](../../src/observability/pii_masker.py), [src/observability/storage.py](../../src/observability/storage.py)
@@ -191,7 +191,10 @@ def _finalize_and_save(
 External tracing is handled by [src/observability/langfuse_client.py](../../src/observability/langfuse_client.py), which manages a process-wide singleton `Langfuse` client and exposes fail-open helpers:
 
 ```python
-def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+def create_langfuse_handler(
+    config: AgentConfig | None = None,
+    trace_id: str | None = None,
+) -> Any | None:
     """Create a Langfuse SDK v3 LangChain CallbackHandler backed by the singleton client.
     Returns None silently when Langfuse is disabled or unconfigured, and fails open on errors.
     """
@@ -202,7 +205,7 @@ def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
   - `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`: Required project credentials when enabled.
   - `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`): Langfuse host URL (default: `https://cloud.langfuse.com`).
 - Client-side sanitization:
-  - `get_langfuse_client()` initializes `Langfuse(..., mask=mask_sensitive_data)` so PII and secrets are redacted before leaving the backend.
+  - `get_langfuse_client()` initializes `Langfuse(..., mask=make_external_trace_masker())` (routed through `security.hook.mask_for_trace` with `mask_sensitive_data` fallback) so PII and secrets are redacted before leaving the backend.
 - Application lifecycle hooks ([src/main.py](../../src/main.py)):
   - Startup: FastAPI `lifespan()` calls `verify_langfuse_auth()` (bounded to 3 seconds, fail-open) to verify Langfuse connectivity without blocking application boot.
   - Shutdown: FastAPI `lifespan()` calls `flush_and_shutdown()` to flush pending telemetry batches and shut down background Langfuse workers cleanly.

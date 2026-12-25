@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 from langchain_core.outputs import LLMResult
 
 from core.config import load_agent_config
+from core.logging import workspace_id_var
 from observability.cost_calculator import calculate_cost
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import save_run_trace
@@ -34,11 +35,12 @@ def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> 
         return mask_sensitive_data(payload)
 
 
-def make_external_trace_masker(workspace_id: str | None = None) -> Callable[[Any], Any]:
+def make_external_trace_masker(workspace_id: str | None = None) -> Callable[..., Any]:
     """Build a reusable masking callback for external trace clients (e.g., Langfuse)."""
 
-    def _mask(payload: Any) -> Any:
-        return sanitize_trace_payload(payload, workspace_id=workspace_id)
+    def _mask(data: Any = None, **_: Any) -> Any:
+        resolved_workspace_id = workspace_id if workspace_id is not None else workspace_id_var.get()
+        return sanitize_trace_payload(data, workspace_id=resolved_workspace_id)
 
     return _mask
 

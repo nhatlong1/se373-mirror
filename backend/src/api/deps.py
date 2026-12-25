@@ -10,6 +10,7 @@ from fastapi import Depends, Header, Request
 from api.v1.ports import KnowledgeServiceProtocol
 from core.config import WORKSPACE_ID_RE, platform_admin_usernames
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
+from core.logging import workspace_id_var
 from schemas.auth import User, UserRole
 from schemas.common import TenantContext
 from schemas.ticket import Channel, conversation_channel
@@ -113,6 +114,9 @@ def resolve_widget_session_scope(
         validate_widget_session_id(clean_sid)
         if clean_sid != widget_session.session_id:
             raise ForbiddenError(detail="Widget session token không khớp với session_id được yêu cầu.")
+
+    if not workspace_id_var.get():
+        workspace_id_var.set(widget_session.workspace_id)
 
     return widget_session.workspace_id, widget_session.session_id
 
