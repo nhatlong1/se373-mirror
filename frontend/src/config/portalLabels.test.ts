@@ -8,6 +8,7 @@ import {
   REVIEW_INTENT_LABELS,
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
+  RUN_STATUS_META,
   TOOL_RESULT_STATUS_LABELS,
   USE_CASE_LABELS,
   USER_ROLE_LABELS,
@@ -21,6 +22,7 @@ import {
   getReviewReasonLabel,
   getReviewStatusLabel,
   getReviewVerdictLabel,
+  getRunStatusMeta,
   getToolResultStatusLabel,
   getUseCaseLabel,
   getUserRoleLabel,
@@ -80,8 +82,20 @@ describe("portalLabels", () => {
     for (const [key, label] of Object.entries(TOOL_RESULT_STATUS_LABELS)) {
       expect(getToolResultStatusLabel(key)).toBe(label);
     }
+    expect(getToolResultStatusLabel("sent")).toBe("Đã gửi");
     expect(getToolResultStatusLabel("weird_code", true)).toBe("Lỗi");
     expect(getToolResultStatusLabel("weird_code", false)).toBe("Đã xử lý");
+  });
+
+  it("maps all five RunStatus values with Vietnamese labels and tones", () => {
+    expect(getRunStatusMeta("success")).toEqual({ label: "Thành công", tone: "ok" });
+    expect(getRunStatusMeta("error")).toEqual({ label: "Lỗi", tone: "fail" });
+    expect(getRunStatusMeta("flagged")).toEqual({ label: "Cần kiểm tra", tone: "warn" });
+    expect(getRunStatusMeta("degraded")).toEqual({ label: "Suy giảm", tone: "warn" });
+    expect(getRunStatusMeta("pending_review")).toEqual({ label: "Chờ nhân viên duyệt", tone: "warn" });
+    expect(Object.keys(RUN_STATUS_META)).toHaveLength(5);
+    expect(getRunStatusMeta("UNKNOWN")).toEqual(RUN_STATUS_META.pending_review);
+    expect(getRunStatusMeta(null)).toEqual(RUN_STATUS_META.pending_review);
   });
 
   it("maps review intents, reasons, statuses, and verdicts with safe fallbacks", () => {

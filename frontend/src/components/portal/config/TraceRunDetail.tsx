@@ -2,16 +2,25 @@
 
 import React, { useState } from "react";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
-import { TraceFlag, TraceNode, TraceRouting, TraceRunDetail as Detail, TraceToolCall } from "@/types/portalConfig";
-import { StatusPill, formatDateTime, formatNumber, formatUsd } from "./shared";
 import { TRACE_FLAG_LABELS } from "@/config/labels";
 import {
+  TraceFastPath,
+  TraceFlag,
+  TraceNode,
+  TraceRouting,
+  TraceRunDetail as Detail,
+  TraceToolCall,
+} from "@/types/portalConfig";
+import { Notice, StatusPill, formatDateTime, formatNumber, formatUsd } from "./shared";
+import {
+  REVIEW_INTENT_LABELS,
   REVIEW_RULE_LABELS,
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
   SEND_REASON_LABELS,
   SEVERITY_LABELS,
   getReviewIntentLabel,
+  getRunStatusMeta,
   getToolResultStatusLabel,
   skillLabel,
   toolLabel,
@@ -85,7 +94,51 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 // Tool result statuses that mean the tool did its job (backend: tools/result.py)
-const OK_TOOL_STATUSES = new Set(["ok", "done", "confirmation_required", "pending_approval"]);
+const OK_TOOL_STATUSES = new Set(["ok", "done", "sent", "confirmation_required", "pending_approval"]);
+
+const FAST_PATH_KIND_LABELS: Record<string, string> = {
+  unsupported: "Chưa hỗ trợ",
+  meta_down: "Hệ thống tạm lỗi",
+};
+
+function formatFastPathBadge(fastPath?: TraceFastPath | null): { text: string; title: string } | null {
+  if (!fastPath) return null;
+  if (fastPath.used === false && !fastPath.kind && !fastPath.tool) return null;
+
+  const parts: string[] = [];
+  if (fastPath.kind) {
+    const normalized = fastPath.kind.trim().toLowerCase();
+    const kindLabel = FAST_PATH_KIND_LABELS[normalized] ?? REVIEW_INTENT_LABELS[normalized] ?? fastPath.kind;
+    parts.push(kindLabel);
+  }
+  if (fastPath.tool) {
+    parts.push(toolLabel(fastPath.tool));
+  }
+  if (fastPath.intent) {
+    const intentLabel = getReviewIntentLabel(fastPath.intent);
+    if (!parts.includes(intentLabel)) {
+      parts.push(intentLabel);
+    }
+  }
+  if (typeof fastPath.confidence === "number" && !Number.isNaN(fastPath.confidence)) {
+    const pct = fastPath.confidence <= 1 ? Math.round(fastPath.confidence * 100) : Math.round(fastPath.confidence);
+    parts.push(`${pct}%`);
+  }
+  if (Array.isArray(fastPath.skipped) && fastPath.skipped.length > 0) {
+    const skippedLabels = fastPath.skipped.map((step) => NODE_LABELS[step] ?? step).join(", ");
+    parts.push(`bỏ qua ${skippedLabels}`);
+  }
+
+  if (parts.length === 0 && !fastPath.used) return null;
+
+  const text = parts.length > 0 ? `Trả lời nhanh: ${parts.join(" · ")}` : "Trả lời nhanh";
+  return { text, title: JSON.stringify(fastPath) };
+}
+
+function formatCallLatency(ms?: number | null): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return "—";
+  return `${formatNumber(Math.round(ms))} ms`;
+}
 
 export { TRACE_FLAG_LABELS };
 
@@ -344,16 +397,38 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
   const reviewerChanged = Boolean(firstDraft && finalReply && firstDraft !== finalReply);
   const docs = retrieval?.documents ?? [];
   const hasSparse = docs.some((d) => d.sparse_score !== undefined && d.sparse_score !== null);
+  const runStatusMeta = getRunStatusMeta(s.status);
+  const fastPathBadge = formatFastPathBadge(detail.fast_path);
+  const embeddingCalls = detail.embedding_calls ?? [];
+  const llmCalls = detail.llm_calls ?? [];
+  const llmErrors = detail.llm_errors ?? [];
+  const hasEmbeddingCostRow =
+    (detail.tokens.embedding_tokens !== undefined && detail.tokens.embedding_tokens > 0) ||
+    (detail.tokens.embedding_cost_usd !== undefined && detail.tokens.embedding_cost_usd > 0);
+  const unpricedModels = detail.tokens.unpriced_models ?? [];
+  const hasLlmDiagnostics = llmErrors.length > 0 || llmCalls.length > 0 || embeddingCalls.length > 0;
+  const diagnosticBadgeParts: string[] = [];
+  if (llmErrors.length > 0) diagnosticBadgeParts.push(`${llmErrors.length} lỗi LLM`);
+  if (llmCalls.length > 0) diagnosticBadgeParts.push(`${llmCalls.length} LLM`);
+  if (embeddingCalls.length > 0) diagnosticBadgeParts.push(`${embeddingCalls.length} embedding`);
+  const diagnosticDisclosureParts: string[] = [];
+  if (llmCalls.length > 0) diagnosticDisclosureParts.push(`${llmCalls.length} lượt gọi LLM`);
+  if (embeddingCalls.length > 0) diagnosticDisclosureParts.push(`${embeddingCalls.length} lượt gọi embedding`);
 
   return (
     <div className="space-y-4 text-sm">
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-ink" title={s.run_id}>Lượt xử lý</span>
-          <StatusPill
-            state={s.status === "success" ? "ok" : s.status === "error" ? "fail" : "warn"}
-            label={s.status === "success" ? "Thành công" : s.status === "error" ? "Lỗi" : "Chờ nhân viên duyệt"}
-          />
+          <StatusPill state={runStatusMeta.tone} label={runStatusMeta.label} />
+          {fastPathBadge && (
+            <span
+              title={fastPathBadge.title}
+              className="inline-flex items-center rounded-md border border-accent/30 bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-ink"
+            >
+              {fastPathBadge.text}
+            </span>
+          )}
           {s.use_cases.map((uc) => (
             <span key={uc} className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-edgeHair bg-surface-subtle text-ink-soft">
               {getUseCaseLabel(uc)}
@@ -625,40 +700,242 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       </Section>
 
       <Section title="Lượng xử lý & chi phí">
-        <table className="w-full text-xs">
-          <caption className="sr-only">Lượng xử lý và chi phí theo nguồn</caption>
-          <thead className="text-ink-mute text-left">
-            <tr>
-              <th scope="col" className="py-1 font-semibold">Nguồn xử lý</th>
-              <th scope="col" className="py-1 font-semibold text-right">Đầu vào</th>
-              <th scope="col" className="py-1 font-semibold text-right">Đầu ra</th>
-              <th scope="col" className="py-1 font-semibold text-right">Tổng</th>
-              <th scope="col" className="py-1 font-semibold text-right">Chi phí</th>
-            </tr>
-          </thead>
-          <tbody className="tabular-nums">
-            {detail.tokens.sources.map((src, i) => (
-              <tr key={i} className="border-t border-edgeHair text-ink-soft">
-                <td className="py-1">
-                  {src.source}
-                  {src.llm_calls ? <span className="text-ink-mute"> · {src.llm_calls} lượt gọi AI</span> : null}
-                </td>
-                <td className="py-1 text-right">{formatNumber(src.prompt_tokens)}</td>
-                <td className="py-1 text-right">{formatNumber(src.completion_tokens)}</td>
-                <td className="py-1 text-right">{formatNumber(src.total_tokens)}</td>
-                <td className="py-1 text-right">{formatUsd(src.estimated_cost_usd)}</td>
-              </tr>
-            ))}
-            <tr className="border-t border-edgeStrong font-semibold text-ink">
-              <td className="py-1">Cả lượt</td>
-              <td className="py-1 text-right">{formatNumber(detail.tokens.prompt_tokens)}</td>
-              <td className="py-1 text-right">{formatNumber(detail.tokens.completion_tokens)}</td>
-              <td className="py-1 text-right">{formatNumber(detail.tokens.total_tokens)}</td>
-              <td className="py-1 text-right">{formatUsd(detail.tokens.estimated_cost_usd)}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div className="space-y-2.5">
+          {detail.tokens.has_unpriced_model && (
+            <Notice kind="warning">
+              {unpricedModels.length > 0 ? (
+                <>
+                  Chi phí ước tính chưa đầy đủ vì thiếu bảng giá cho mô hình:{" "}
+                  <span className="inline-flex flex-wrap gap-1 align-middle">
+                    {unpricedModels.map((model) => (
+                      <code
+                        key={model}
+                        className="rounded border border-status-high/35 bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink"
+                      >
+                        {model}
+                      </code>
+                    ))}
+                  </span>
+                </>
+              ) : (
+                "Chi phí ước tính chưa đầy đủ vì có mô hình chưa được cấu hình bảng giá."
+              )}
+            </Notice>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <caption className="sr-only">Lượng xử lý và chi phí theo nguồn</caption>
+              <thead className="text-ink-mute text-left">
+                <tr>
+                  <th scope="col" className="py-1 font-semibold">Nguồn xử lý</th>
+                  <th scope="col" className="py-1 font-semibold text-right">Đầu vào</th>
+                  <th scope="col" className="py-1 font-semibold text-right">Đầu ra</th>
+                  <th scope="col" className="py-1 font-semibold text-right">Tổng</th>
+                  <th scope="col" className="py-1 font-semibold text-right">Chi phí</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {detail.tokens.sources.map((src, i) => (
+                  <tr key={i} className="border-t border-edgeHair text-ink-soft">
+                    <td className="py-1">
+                      {src.source}
+                      {src.llm_calls ? <span className="text-ink-mute"> · {src.llm_calls} lượt gọi AI</span> : null}
+                    </td>
+                    <td className="py-1 text-right">{formatNumber(src.prompt_tokens)}</td>
+                    <td className="py-1 text-right">{formatNumber(src.completion_tokens)}</td>
+                    <td className="py-1 text-right">{formatNumber(src.total_tokens)}</td>
+                    <td className="py-1 text-right">{formatUsd(src.estimated_cost_usd)}</td>
+                  </tr>
+                ))}
+                {hasEmbeddingCostRow && (
+                  <tr className="border-t border-edgeHair text-ink-soft">
+                    <td className="py-1">
+                      Embedding
+                      {embeddingCalls.length > 0 ? (
+                        <span className="text-ink-mute"> · {embeddingCalls.length} lượt gọi</span>
+                      ) : null}
+                    </td>
+                    <td className="py-1 text-right">{formatNumber(detail.tokens.embedding_tokens)}</td>
+                    <td className="py-1 text-right">—</td>
+                    <td className="py-1 text-right">{formatNumber(detail.tokens.embedding_tokens)}</td>
+                    <td className="py-1 text-right">{formatUsd(detail.tokens.embedding_cost_usd)}</td>
+                  </tr>
+                )}
+                <tr className="border-t border-edgeStrong font-semibold text-ink">
+                  <td className="py-1">Cả lượt</td>
+                  <td className="py-1 text-right">{formatNumber(detail.tokens.prompt_tokens)}</td>
+                  <td className="py-1 text-right">{formatNumber(detail.tokens.completion_tokens)}</td>
+                  <td className="py-1 text-right">{formatNumber(detail.tokens.total_tokens)}</td>
+                  <td className="py-1 text-right">{formatUsd(detail.tokens.estimated_cost_usd)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </Section>
+
+      {hasLlmDiagnostics && (
+        <Section title="Chẩn đoán LLM & Embedding" badge={diagnosticBadgeParts.join(" · ") || undefined}>
+          <div className="space-y-3">
+            {llmErrors.length > 0 && (
+              <Notice kind="error">
+                <div className="space-y-2">
+                  <div className="font-semibold">Lỗi gọi mô hình AI ({llmErrors.length})</div>
+                  <ul className="space-y-1.5">
+                    {llmErrors.map((err, i) => (
+                      <li
+                        key={i}
+                        className="rounded-md border border-status-urgent/25 bg-surface/80 px-2.5 py-1.5 text-xs text-ink"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusPill state="fail" label="Lỗi" />
+                          <code className="font-mono text-[11px] font-semibold text-ink">
+                            {err.model_name || "Không rõ mô hình"}
+                          </code>
+                          <span className="ml-auto tabular-nums text-[11px] text-ink-mute">
+                            {formatCallLatency(err.latency_ms)}
+                          </span>
+                        </div>
+                        {err.error && (
+                          <div className="mt-1 font-mono text-[11px] text-status-urgent break-words whitespace-pre-wrap">
+                            {err.error}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </Notice>
+            )}
+
+            {(llmCalls.length > 0 || embeddingCalls.length > 0) && (
+              <TechnicalDetailsDisclosure
+                label={`Chi tiết kỹ thuật (${diagnosticDisclosureParts.join(", ")})`}
+              >
+                <div className="space-y-4">
+                  {llmCalls.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-ink">
+                        Các lượt gọi LLM ({llmCalls.length})
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <caption className="sr-only">Chi tiết các lượt gọi LLM</caption>
+                          <thead className="text-ink-mute text-left">
+                            <tr>
+                              <th scope="col" className="py-1 pr-2 font-semibold">Mô hình</th>
+                              <th scope="col" className="py-1 pr-2 font-semibold">Trạng thái</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Đầu vào</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Đầu ra</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Tổng</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Độ trễ</th>
+                              <th scope="col" className="py-1 pl-2 font-semibold">Lỗi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="tabular-nums">
+                            {llmCalls.map((call, i) => {
+                              const isError = call.status === "error" || Boolean(call.error);
+                              return (
+                                <tr key={i} className="border-t border-edgeHair text-ink-soft">
+                                  <td className="py-1.5 pr-2 font-mono text-[11px] text-ink">
+                                    {call.model_name || "—"}
+                                    {call.unpriced_model && (
+                                      <span className="ml-1.5 font-sans text-[10px] text-status-high">
+                                        (chưa có giá)
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 pr-2">
+                                    <StatusPill
+                                      state={isError ? "fail" : "ok"}
+                                      label={getToolResultStatusLabel(call.status, isError)}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">{formatNumber(call.prompt_tokens)}</td>
+                                  <td className="py-1.5 px-2 text-right">{formatNumber(call.completion_tokens)}</td>
+                                  <td className="py-1.5 px-2 text-right">{formatNumber(call.total_tokens)}</td>
+                                  <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                                    {formatCallLatency(call.latency_ms)}
+                                  </td>
+                                  <td className="py-1.5 pl-2 font-mono text-[11px] text-status-urgent break-words">
+                                    {call.error || "—"}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {embeddingCalls.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-ink">
+                        Các lượt gọi Embedding ({embeddingCalls.length})
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <caption className="sr-only">Chi tiết các lượt gọi embedding</caption>
+                          <thead className="text-ink-mute text-left">
+                            <tr>
+                              <th scope="col" className="py-1 pr-2 font-semibold">Mô hình</th>
+                              <th scope="col" className="py-1 pr-2 font-semibold">Thao tác</th>
+                              <th scope="col" className="py-1 pr-2 font-semibold">Trạng thái</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Token</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Chi phí</th>
+                              <th scope="col" className="py-1 px-2 font-semibold text-right">Độ trễ</th>
+                              <th scope="col" className="py-1 pl-2 font-semibold">Lỗi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="tabular-nums">
+                            {embeddingCalls.map((call, i) => {
+                              const isError = call.status === "error" || Boolean(call.error);
+                              const tokens = call.total_tokens ?? call.prompt_tokens;
+                              return (
+                                <tr key={i} className="border-t border-edgeHair text-ink-soft">
+                                  <td className="py-1.5 pr-2 font-mono text-[11px] text-ink">
+                                    {call.model_name || "—"}
+                                    {call.unpriced_model && (
+                                      <span className="ml-1.5 font-sans text-[10px] text-status-high">
+                                        (chưa có giá)
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 pr-2 text-ink-soft">
+                                    <span className="font-mono text-[11px]">{call.operation || "—"}</span>
+                                    {typeof call.batch_size === "number" && (
+                                      <span className="text-ink-mute"> · {call.batch_size} mục</span>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 pr-2">
+                                    <StatusPill
+                                      state={isError ? "fail" : "ok"}
+                                      label={getToolResultStatusLabel(call.status, isError)}
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">{formatNumber(tokens)}</td>
+                                  <td className="py-1.5 px-2 text-right">{formatUsd(call.estimated_cost_usd)}</td>
+                                  <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                                    {formatCallLatency(call.latency_ms)}
+                                  </td>
+                                  <td className="py-1.5 pl-2 font-mono text-[11px] text-status-urgent break-words">
+                                    {call.error || "—"}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </TechnicalDetailsDisclosure>
+            )}
+          </div>
+        </Section>
+      )}
 
       {(detail.memory || detail.compaction || detail.ticket_branch.length > 0 || detail.money_guard || detail.confirmations.length > 0) && (
         <Section title="Bộ nhớ, ticket, xác nhận">
