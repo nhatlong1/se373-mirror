@@ -32,6 +32,9 @@ jobs:
       - name: Validate pre-commit config
         run: pre-commit validate-config
 
+      - name: Lint GitHub Actions workflows
+        run: actionlint
+
       - name: Ruff lint
         run: ruff check .
 
