@@ -73,6 +73,9 @@ python backend/scripts/check_skills.py
 # Logging guardrail: all backend/src module loggers must use logging.getLogger(__name__)
 python backend/scripts/check_logger_names.py
 
+# Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
+python tools/check_workflow_action_pins.py
+
 # Secret scan against .secrets.baseline
 git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files '.*\.lock$' \

@@ -33,6 +33,13 @@ repos:
         language: python
         files: ^(backend/src/.*\.py|backend/scripts/check_logger_names\.py)$
         pass_filenames: false
+      - id: check-workflow-action-pins
+        name: Check GitHub Actions SHA pinning
+        entry: python tools/check_workflow_action_pins.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.5]
+        files: ^(\.github/workflows/.*\.ya?ml|tools/check_workflow_action_pins\.py)$
+        pass_filenames: false
       - id: ty
         name: ty type check
         entry: uv run --directory backend ty check --baseline ty-baseline.json
