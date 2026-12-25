@@ -1085,6 +1085,7 @@ class KnowledgeService:
                 logger.warning(
                     "Startup knowledge reconciliation pass skipped or failed: %s",
                     exc,
+                    exc_info=True,
                 )
 
     async def reconcile(

@@ -45,7 +45,7 @@ def _resolve_config(config: AgentConfig | None = None) -> AgentConfig | None:
     try:
         return load_agent_config()
     except Exception as exc:  # noqa: BLE001 - telemetry config errors must never break requests
-        logger.warning("Failed to load agent config for Langfuse: %s", type(exc).__name__)
+        logger.warning("Failed to load agent config for Langfuse: %s", type(exc).__name__, exc_info=True)
         return None
 
 
@@ -95,6 +95,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             logger.warning(
                 "Langfuse client initialization failed; falling back to local tracing only: %s",
                 type(exc).__name__,
+                exc_info=True,
             )
             return None
 
@@ -128,6 +129,7 @@ def create_langfuse_handler(
         logger.warning(
             "Langfuse CallbackHandler creation failed; continuing without Langfuse callback: %s",
             type(exc).__name__,
+            exc_info=True,
         )
         return None
 
@@ -152,7 +154,11 @@ def verify_langfuse_auth(config: AgentConfig | None = None) -> bool:
             logger.warning("Langfuse auth_check returned False; traces may not be exported")
         return ok
     except Exception as exc:  # noqa: BLE001 - startup must never fail on telemetry check
-        logger.warning("Langfuse startup auth_check failed (continuing fail-open): %s", type(exc).__name__)
+        logger.warning(
+            "Langfuse startup auth_check failed (continuing fail-open): %s",
+            type(exc).__name__,
+            exc_info=True,
+        )
         return False
 
 
@@ -173,14 +179,14 @@ def flush_and_shutdown() -> None:
         if callable(flush_fn):
             flush_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry flush errors
-        logger.warning("Langfuse flush failed during shutdown: %s", type(exc).__name__)
+        logger.warning("Langfuse flush failed during shutdown: %s", type(exc).__name__, exc_info=True)
 
     try:
         shutdown_fn = getattr(client, "shutdown", None)
         if callable(shutdown_fn):
             shutdown_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry shutdown errors
-        logger.warning("Langfuse shutdown failed during shutdown: %s", type(exc).__name__)
+        logger.warning("Langfuse shutdown failed during shutdown: %s", type(exc).__name__, exc_info=True)
 
 
 def reset_langfuse_client() -> None:

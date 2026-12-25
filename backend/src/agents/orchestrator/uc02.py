@@ -125,7 +125,7 @@ class FaqAnswerer:
             else:
                 out = agent.answer(question, history)
         except Exception as exc:  # noqa: BLE001 - lỗi kho tri thức không được làm hỏng lượt chat
-            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
+            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc, exc_info=True)
             return FaqAnswer(
                 NO_INFO_REPLY,
                 available=True,
