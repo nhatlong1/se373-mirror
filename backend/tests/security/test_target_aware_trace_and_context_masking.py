@@ -364,7 +364,7 @@ def test_pii_redaction_filter_fails_closed_on_exception_json_and_text():
 
     raw_phone = "0912345678"
     raw_email = "secret.customer@example.com"
-    raw_exc_secret = "boom-cccd-079201012345"
+    raw_exc_secret = "boom-cccd-079201012345"  # pragma: allowlist secret
     raw_extra_secret = "sk-proj-1234567890abcdefghijk"  # pragma: allowlist secret
 
     try:
