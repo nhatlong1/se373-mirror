@@ -98,7 +98,6 @@ def test_upload_empty_file_rejected_with_400(portal_client):
         "/api/v1/kb/documents/ingest",
         headers={"X-Workspace-ID": "moc-mien-florist"},
         files={"file": ("empty.md", empty_file, "text/markdown")},
-        data={"actor": "owner_mocmien"},
     )
     assert res.status_code == 400
     assert "rỗng (0 bytes)" in res.json()["error"]["detail"]
@@ -146,7 +145,6 @@ def test_upload_unsupported_format_rejected_with_400(portal_client):
         "/api/v1/kb/documents/ingest",
         headers={"X-Workspace-ID": "moc-mien-florist"},
         files={"file": ("malware.exe", fake_exe, "application/octet-stream")},
-        data={"actor": "owner_mocmien"},
     )
     assert res.status_code == 400
     detail = res.json()["error"]["detail"]
@@ -180,7 +178,7 @@ def test_upload_duplicate_file_returns_202_without_sync_manifest_precheck(portal
         "/api/v1/kb/documents/ingest",
         headers={"X-Workspace-ID": "moc-mien-florist"},
         files={"file": ("policy.md", file_obj, "text/markdown")},
-        data={"actor": "owner_mocmien", "doc_id": "policy.md"},
+        data={"doc_id": "policy.md"},
     )
     try:
         assert res.status_code == 202
@@ -422,7 +420,7 @@ def test_upload_supported_four_format_groups(portal_client, mock_knowledge_servi
             "/api/v1/kb/documents/ingest",
             headers={"X-Workspace-ID": "moc-mien-florist"},
             files={"file": (filename, file_obj, mime)},
-            data={"actor": "owner_mocmien", "doc_id": filename},
+            data={"doc_id": filename},
         )
         try:
             assert res.status_code == 202, f"Failed for {filename}: {res.text}"
@@ -441,7 +439,7 @@ def test_edit_faq_empty_content_rejected(portal_client):
     res = portal_client.post(
         "/api/v1/kb/documents/faq_membership.md/edit",
         headers={"X-Workspace-ID": "moc-mien-florist"},
-        json={"content": "   ", "actor": "owner_mocmien"},
+        json={"content": "   "},
     )
     assert res.status_code in (400, 422)
 
@@ -486,7 +484,7 @@ async def test_edit_faq_unchanged_content_terminates_unchanged_via_admission_gat
             res2 = await client.post(
                 "/api/v1/kb/documents/faq_membership.md/edit",
                 headers=headers,
-                json={"content": existing_text, "actor": "owner_mocmien"},
+                json={"content": existing_text},
             )
             assert res2.status_code == 202
             op2 = res2.json()["op_id"]
@@ -541,7 +539,7 @@ def test_edit_faq_succeeds_and_triggers_reindex(portal_client, mock_knowledge_se
     res = portal_client.post(
         "/api/v1/kb/documents/faq_membership.md/edit",
         headers={"X-Workspace-ID": "moc-mien-florist"},
-        json={"content": new_text, "actor": "owner_mocmien"},
+        json={"content": new_text},
     )
     try:
         assert res.status_code == 202
@@ -1315,3 +1313,42 @@ def test_real_service_invalid_doc_id_returns_400_across_routes():
     finally:
         test_app.dependency_overrides.clear()
         asyncio.run(service.close())
+
+
+def test_openapi_marks_mutating_kb_actor_deprecated_and_keeps_reconcile_active():
+    """OpenAPI schema marks deprecated=true on all 7 mutating KB actor inputs and leaves reconcile active."""
+    schema = create_app().openapi()
+    components = schema["components"]["schemas"]
+    paths = schema["paths"]
+
+    # 3 JSON request body schemas
+    for model_name in ("IngestDirectoryRequest", "RollbackRequest", "EditDocumentRequest"):
+        actor_prop = components[model_name]["properties"]["actor"]
+        assert actor_prop.get("deprecated") is True, f"{model_name}.actor should be deprecated in OpenAPI"
+
+    # 1 multipart form parameter (ingest_document)
+    ingest_body_schema = paths["/api/v1/kb/documents/ingest"]["post"]["requestBody"]["content"]["multipart/form-data"][
+        "schema"
+    ]
+    if "$ref" in ingest_body_schema:
+        ref_name = ingest_body_schema["$ref"].rsplit("/", 1)[-1]
+        ingest_body_schema = components[ref_name]
+    assert ingest_body_schema["properties"]["actor"].get("deprecated") is True
+
+    # 3 query parameters (reindex_document, retract_document, delete_document)
+    deprecated_query_endpoints = [
+        ("/api/v1/kb/documents/{doc_id}/index", "post"),
+        ("/api/v1/kb/documents/{doc_id}/retract", "post"),
+        ("/api/v1/kb/documents/{doc_id}", "delete"),
+    ]
+    for path, method in deprecated_query_endpoints:
+        params = paths[path][method]["parameters"]
+        actor_params = [p for p in params if p["name"] == "actor" and p["in"] == "query"]
+        assert len(actor_params) == 1, f"Expected query param 'actor' on {method.upper()} {path}"
+        assert actor_params[0].get("deprecated") is True, f"{method.upper()} {path} actor should be deprecated"
+
+    # reconcile_workspace keeps actor active and non-deprecated
+    reconcile_params = paths["/api/v1/kb/reconcile"]["post"]["parameters"]
+    reconcile_actor = [p for p in reconcile_params if p["name"] == "actor" and p["in"] == "query"]
+    assert len(reconcile_actor) == 1
+    assert reconcile_actor[0].get("deprecated") is not True

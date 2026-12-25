@@ -88,6 +88,7 @@ class IngestDirectoryRequest(BaseSchema):
     )
     actor: str | None = Field(
         default=None,
+        deprecated=True,
         description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
@@ -102,6 +103,7 @@ class RollbackRequest(BaseSchema):
     )
     actor: str | None = Field(
         default=None,
+        deprecated=True,
         description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
@@ -116,6 +118,7 @@ class EditDocumentRequest(BaseSchema):
     )
     actor: str | None = Field(
         default=None,
+        deprecated=True,
         description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
