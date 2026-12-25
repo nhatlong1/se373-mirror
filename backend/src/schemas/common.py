@@ -1,7 +1,7 @@
 """Common and shared Pydantic models for API responses and context."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -14,6 +14,36 @@ class HealthResponse(BaseSchema):
     status: str = Field(default="ok", description="Service health status.")
     version: str = Field(..., description="Application version.")
     timestamp: datetime = Field(..., description="Timestamp in UTC.")
+
+
+class LangfuseTelemetryStatus(BaseSchema):
+    """Sanitized Langfuse telemetry health snapshot (never contains secrets, PII, or stack traces)."""
+
+    enabled: bool = Field(..., description="Whether Langfuse tracing is enabled and configured with credentials.")
+    auth_verified: bool | None = Field(
+        default=None,
+        description="Boolean result of startup Langfuse auth_check(), or None if not yet evaluated.",
+    )
+    error_count: int = Field(default=0, ge=0, description="Total runtime Langfuse telemetry errors recorded.")
+    last_error: str | None = Field(
+        default=None,
+        description="Sanitized summary of the most recent telemetry error (category and exception type only).",
+    )
+
+
+class ReadinessResponse(BaseSchema):
+    """Payload schema for the /health/ready readiness probe."""
+
+    status: Literal["ok", "degraded"] = Field(
+        default="ok",
+        description="Readiness status ('ok' when healthy, 'degraded' when telemetry exports are failing).",
+    )
+    version: str = Field(..., description="Application version.")
+    timestamp: datetime = Field(..., description="Timestamp in UTC.")
+    telemetry: LangfuseTelemetryStatus = Field(
+        ...,
+        description="Structured Langfuse telemetry health snapshot.",
+    )
 
 
 class RFC9457Error(BaseSchema):

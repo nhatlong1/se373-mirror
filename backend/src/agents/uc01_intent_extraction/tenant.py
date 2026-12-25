@@ -8,6 +8,7 @@ UC-01 contains no business-specific hardcoded logic. The business name, industry
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -17,6 +18,8 @@ from tools.workspace import load_workspace
 from utils.clock import DEFAULT_TIMEZONE
 
 from .schemas import Intent
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -130,4 +133,12 @@ ProfileLoader = Callable[[str], TenantProfile]
 
 def load_profile(workspace_id: str) -> TenantProfile:
     """Default: read the business's /meta (cached in tools.workspace)."""
-    return TenantProfile.from_meta(load_workspace(workspace_id).meta)
+    profile = TenantProfile.from_meta(load_workspace(workspace_id).meta)
+    logger.debug(
+        "Loaded tenant profile workspace_id=%s has_order=%s has_booking=%s has_stock=%s",
+        workspace_id,
+        profile.has_order,
+        profile.has_booking,
+        profile.has_stock,
+    )
+    return profile

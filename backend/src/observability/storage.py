@@ -87,7 +87,12 @@ def _maybe_schedule_retention_prune(workspace_id: str, ws_dir: Path) -> None:
         try:
             _prune_workspace_traces_db(workspace_id, ws_dir, reclaim_space=True)
         except Exception as exc:  # noqa: BLE001 - background retention must never fail callers
-            logger.warning("Background trace retention prune failed for workspace_id=%s: %s", workspace_id, exc)
+            logger.warning(
+                "Background trace retention prune failed for workspace_id=%s: %s",
+                workspace_id,
+                exc,
+                exc_info=True,
+            )
 
     submit_trace_task(_run_prune)
 

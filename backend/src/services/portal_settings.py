@@ -96,6 +96,7 @@ def read_widget_file(workspace_id: str) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
+        logger.warning("Corrupt %s for workspace_id=%s: %s", WIDGET_FILE, workspace_id, exc)
         raise BadRequestError(detail=f"{WIDGET_FILE} của workspace bị hỏng: {exc}") from exc
     return data if isinstance(data, dict) else {"workspace_id": workspace_id}
 
@@ -106,6 +107,7 @@ def write_widget_file(workspace_id: str, data: dict[str, Any]) -> None:
         _path(workspace_id, WIDGET_FILE),
         json.dumps(data, ensure_ascii=False, indent=2) + "\n",
     )
+    logger.info("Updated %s for workspace_id=%s", WIDGET_FILE, workspace_id)
 
 
 def new_public_key(workspace_id: str) -> str:

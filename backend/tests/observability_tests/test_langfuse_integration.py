@@ -1610,3 +1610,304 @@ async def test_langfuse_disabled_and_outage_fail_open_across_kb_and_embeddings(
                 assert pipeline.ingest(doc_file, "moc-mien-florist", "admin", doc_root).status == IngestionStatus.ACTIVE
     finally:
         await service.close()
+
+
+# ---------------------------------------------------------------------------
+# 8. Rate-limited WARNING logs, telemetry status tracker, readiness, shutdown
+#    ordering & guard, retract/delete spans, and _after_context propagation
+# ---------------------------------------------------------------------------
+
+
+def test_runtime_langfuse_failures_increment_status_and_emit_rate_limited_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    import logging
+
+    import observability.langfuse_client as lf_mod
+    from observability.langfuse_client import (
+        get_langfuse_status,
+        has_active_langfuse_trace,
+        langfuse_observation,
+        run_with_otel_context,
+        set_langfuse_warning_cooldown,
+        update_langfuse_observation,
+        update_langfuse_trace,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    set_langfuse_warning_cooldown(60.0)
+
+    clock = [1000.0]
+    monkeypatch.setattr(lf_mod.time, "monotonic", lambda: clock[0])
+
+    caplog.set_level(logging.DEBUG, logger="observability.langfuse_client")
+
+    # 1. update_langfuse_observation failure (repeated twice within cooldown -> 1 WARNING, 2 errors)
+    broken_obs = MagicMock()
+    broken_obs.update.side_effect = RuntimeError("obs update failed")
+    update_langfuse_observation(broken_obs, output={"ok": True})
+    update_langfuse_observation(broken_obs, output={"ok": True})
+
+    obs_warnings = [
+        r for r in caplog.records if r.levelno == logging.WARNING and "category=observation_update" in r.getMessage()
+    ]
+    obs_debugs = [
+        r for r in caplog.records if r.levelno == logging.DEBUG and "category=observation_update" in r.getMessage()
+    ]
+    assert len(obs_warnings) == 1
+    assert len(obs_debugs) == 2
+    assert obs_debugs[0].exc_info is not None
+
+    # After cooldown expires, another WARNING is emitted
+    clock[0] += 61.0
+    update_langfuse_observation(broken_obs, output={"ok": True})
+    obs_warnings_after = [
+        r for r in caplog.records if r.levelno == logging.WARNING and "category=observation_update" in r.getMessage()
+    ]
+    assert len(obs_warnings_after) == 2
+
+    # 2. update_langfuse_trace failure
+    broken_obs.update_trace.side_effect = ValueError("trace update failed")
+    update_langfuse_trace(broken_obs, name="test-trace")
+    assert any(r.levelno == logging.WARNING and "category=trace_update" in r.getMessage() for r in caplog.records)
+
+    # 3. has_active_langfuse_trace failure
+    broken_trace_client = MagicMock()
+    broken_trace_client.get_current_trace_id.side_effect = RuntimeError("otel broken")
+    assert has_active_langfuse_trace(broken_trace_client) is False
+    assert any(r.levelno == logging.WARNING and "category=active_trace_check" in r.getMessage() for r in caplog.records)
+
+    # 4. langfuse_observation start & exit failures
+    with patch("langfuse.Langfuse", return_value=_RecordingLangfuseClient(fail_on_start=True)):
+        with langfuse_observation("test.start_fail") as obs:
+            assert obs is None
+    assert any(r.levelno == logging.WARNING and "category=observation_start" in r.getMessage() for r in caplog.records)
+
+    # Reset singleton only (keep status check separate) for exit failure test
+    with lf_mod._lock:
+        lf_mod._client = None
+    with patch("langfuse.Langfuse", return_value=_RecordingLangfuseClient(fail_on_exit=True)):
+        with langfuse_observation("test.exit_fail") as obs:
+            assert obs is not None
+    assert any(r.levelno == logging.WARNING and "category=observation_exit" in r.getMessage() for r in caplog.records)
+
+    # 5. run_with_otel_context detach failure
+    from opentelemetry import context as otel_context
+
+    with patch.object(otel_context, "detach", side_effect=RuntimeError("detach boom")):
+        wrapped = run_with_otel_context(lambda x: x + 1, 41)
+        assert wrapped() == 42
+    assert any(
+        r.levelno == logging.WARNING and "category=otel_context_detach" in r.getMessage() for r in caplog.records
+    )
+
+    # 6. create_traced_config handler failure (middleware.py)
+    with patch("observability.middleware.create_langfuse_handler", side_effect=RuntimeError("handler boom")):
+        cfg = create_traced_config(workspace_id="moc-mien-florist", conversation_id="conv-warn", run_id="run-warn")
+    assert get_trace_handler(cfg) is not None
+    assert any(
+        r.levelno == logging.WARNING and "category=traced_config_handler" in r.getMessage() for r in caplog.records
+    )
+
+    status = get_langfuse_status()
+    assert status["enabled"] is True
+    assert status["error_count"] == 9
+    assert status["last_error"] == "traced_config_handler: RuntimeError"
+
+
+def test_fastapi_lifespan_stores_auth_status_orders_shutdown_and_blocks_post_shutdown_client(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _enable_langfuse_env(monkeypatch)
+    events: list[str] = []
+
+    class _ShutdownFakeLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            events.append("langfuse_init")
+
+        def auth_check(self) -> bool:
+            events.append("auth_check")
+            return True
+
+        def flush(self) -> None:
+            events.append("langfuse_flush")
+
+        def shutdown(self) -> None:
+            events.append("langfuse_shutdown")
+
+    def _fake_shutdown_trace_writer() -> None:
+        events.append("shutdown_trace_writer")
+
+    def _fake_flush_external_trace_clients() -> None:
+        events.append("flush_external_trace_clients")
+
+    async def _fake_kb_close() -> None:
+        events.append("knowledge_service.close")
+
+    monkeypatch.setattr("main.shutdown_trace_writer", _fake_shutdown_trace_writer)
+    monkeypatch.setattr("main.flush_external_trace_clients", _fake_flush_external_trace_clients)
+
+    fake_kb = MagicMock()
+    fake_kb.startup = AsyncMock()
+    fake_kb.close = AsyncMock(side_effect=_fake_kb_close)
+
+    app = create_app()
+    app.state.knowledge_service = fake_kb
+
+    with patch("langfuse.Langfuse", _ShutdownFakeLangfuse):
+        with TestClient(app) as client:
+            ready_resp = client.get("/health/ready")
+            assert ready_resp.status_code == 200
+            ready_data = ready_resp.json()
+            assert ready_data["status"] == "ok"
+            assert ready_data["telemetry"] == {
+                "enabled": True,
+                "auth_verified": True,
+                "error_count": 0,
+                "last_error": None,
+            }
+
+            health_resp = client.get("/health")
+            assert health_resp.status_code == 200
+            assert set(health_resp.json().keys()) == {"status", "version", "timestamp"}
+
+        # After shutdown: get_langfuse_client() must return None and NOT instantiate a new client
+        assert get_langfuse_client() is None
+
+    # Verify strict teardown order:
+    # knowledge_service.close -> shutdown_trace_writer -> langfuse flush/shutdown -> external flush
+    assert events.index("knowledge_service.close") < events.index("shutdown_trace_writer")
+    assert events.index("shutdown_trace_writer") < events.index("langfuse_flush")
+    assert events.index("langfuse_flush") < events.index("langfuse_shutdown")
+    assert events.index("langfuse_shutdown") < events.index("flush_external_trace_clients")
+    assert events.count("langfuse_init") == 1
+
+    # reset_langfuse_client() clears the shutdown guard so tests can re-init cleanly
+    reset_langfuse_client()
+    with patch("langfuse.Langfuse", _ShutdownFakeLangfuse):
+        assert get_langfuse_client() is not None
+
+
+def test_pipeline_retract_and_delete_emit_langfuse_observations_on_success_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from services.knowledge.pipeline import IngestionPipeline
+    from services.knowledge.schemas import DocumentState, IngestionStatus
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    active_manifest = MagicMock(state=DocumentState.ACTIVE, active_version=2)
+    retracted_manifest = MagicMock(state=DocumentState.RETRACTED, active_version=2)
+    deleted_manifest = MagicMock(state=DocumentState.DELETED, active_version=2)
+
+    mock_doc_store = MagicMock()
+    mock_doc_store.get_manifest.return_value = active_manifest
+    mock_doc_store.retract.return_value = retracted_manifest
+    mock_doc_store.delete_document.return_value = deleted_manifest
+
+    mock_vs = MagicMock()
+    pipeline = IngestionPipeline(document_store=mock_doc_store, vector_store=mock_vs, embedder=MagicMock())
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        # 1. retract success
+        res_retract_ok = pipeline.retract("moc-mien-florist", "policy.md", actor="admin-1", reason="outdated")
+        assert res_retract_ok.status == IngestionStatus.RETRACTED
+
+        # 2. retract failure (vector store raises)
+        mock_vs.delete_document_chunks.side_effect = RuntimeError("qdrant unavailable")
+        res_retract_fail = pipeline.retract("moc-mien-florist", "policy.md", actor="admin-1")
+        assert res_retract_fail.status == IngestionStatus.FAILED
+        mock_vs.delete_document_chunks.side_effect = None
+
+        # 3. delete success (manifest in RETRACTED state)
+        mock_doc_store.get_manifest.return_value = retracted_manifest
+        res_delete_ok = pipeline.delete("moc-mien-florist", "policy.md", actor="admin-1", reason="purge")
+        assert res_delete_ok.status == IngestionStatus.DELETED
+
+        # 4. delete failure (STATE_CONFLICT when manifest is ACTIVE)
+        mock_doc_store.get_manifest.return_value = active_manifest
+        res_delete_fail = pipeline.delete("moc-mien-florist", "policy.md", actor="admin-1")
+        assert res_delete_fail.status == IngestionStatus.FAILED
+
+    retract_obs = [o for o in lf_client.observations if o["name"] == "kb.retract_document"]
+    delete_obs = [o for o in lf_client.observations if o["name"] == "kb.delete_document"]
+    assert len(retract_obs) == 2
+    assert len(delete_obs) == 2
+
+    # Retract success span
+    assert retract_obs[0]["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert retract_obs[0]["metadata"]["doc_id"] == "policy.md"
+    assert retract_obs[0]["metadata"]["status"] == IngestionStatus.RETRACTED.value
+    assert retract_obs[0]["level"] is None
+
+    # Retract failure span
+    assert retract_obs[1]["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert retract_obs[1]["metadata"]["doc_id"] == "policy.md"
+    assert retract_obs[1]["metadata"]["status"] == IngestionStatus.FAILED.value
+    assert retract_obs[1]["level"] == "ERROR"
+    assert retract_obs[1]["status_message"]
+
+    # Delete success span
+    assert delete_obs[0]["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert delete_obs[0]["metadata"]["doc_id"] == "policy.md"
+    assert delete_obs[0]["metadata"]["status"] == IngestionStatus.DELETED.value
+    assert delete_obs[0]["level"] is None
+
+    # Delete failure span
+    assert delete_obs[1]["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert delete_obs[1]["metadata"]["doc_id"] == "policy.md"
+    assert delete_obs[1]["metadata"]["status"] == IngestionStatus.FAILED.value
+    assert delete_obs[1]["level"] == "ERROR"
+    assert "RETRACTED" in (delete_obs[1]["status_message"] or "")
+
+
+def test_orchestrator_after_context_propagates_config_callbacks_to_pending_write(tmp_path):
+    orch = _build_review_orchestrator(tmp_path)
+    seen_configs: list[Any] = []
+
+    def _spy_pending_write(state: Any, *, config: Any = None):
+        seen_configs.append(config)
+        return None
+
+    ext_cb = _FakeLangfuseCallbackHandler(public_key="pk-lf-after-ctx")
+    traced_cfg = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="sess-pending-1",
+        run_id="run-pending-1",
+        base_dir=str(tmp_path),
+        extra_callbacks=[ext_cb],
+    )
+
+    state: dict[str, Any] = {
+        "session_id": "sess-pending-1",
+        "run_id": "run-pending-1",
+        "awaiting_confirmation": True,
+        "message_masked": "ok em",
+    }
+
+    with patch.object(orch, "_pending_write", side_effect=_spy_pending_write):
+        route = orch._after_context(cast(Any, state), config=traced_cfg)
+
+    assert route == "uc03"
+    assert len(seen_configs) == 1
+    assert seen_configs[0] is traced_cfg
+    assert ext_cb in extract_callbacks(seen_configs[0])
+
+    # Also verify LangGraph compiled StateGraph injects RunnableConfig into _after_context
+    seen_configs.clear()
+    orch.memory.save_state(
+        conversation_id="sess-pending-graph",
+        state=orch.memory.load_state("sess-pending-graph").model_copy(
+            update={"next_step": "awaiting_confirmation:create_order"}
+        ),
+        messages=[],
+        run_id="run-pending-graph",
+    )
+    with patch.object(orch, "_pending_write", side_effect=_spy_pending_write):
+        with patch("observability.middleware.create_langfuse_handler", return_value=ext_cb):
+            orch.handle("ok em", session_id="sess-pending-graph")
+
+    assert len(seen_configs) >= 1
+    assert any(ext_cb in extract_callbacks(c) for c in seen_configs if c is not None)

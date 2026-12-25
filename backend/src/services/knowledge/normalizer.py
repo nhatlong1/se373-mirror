@@ -6,12 +6,15 @@ uniform text representations for downstream chunking.
 
 import csv
 import io
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import openpyxl
 import pymupdf4llm
 from markitdown import MarkItDown
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from openpyxl.workbook import Workbook
@@ -47,7 +50,8 @@ def _normalize_csv_text(raw_content: str) -> str:
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
         delimiter = dialect.delimiter
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("CSV delimiter sniffing failed (%s); defaulting to comma", type(exc).__name__)
         delimiter = ","
 
     reader = csv.reader(io.StringIO(clean_content), delimiter=delimiter)

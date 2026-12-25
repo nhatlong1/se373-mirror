@@ -30,7 +30,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import Any, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -275,7 +275,7 @@ def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> Non
     try:
         default_trace_writer(workspace_id, record)
     except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
-        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
 
 def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
@@ -1156,7 +1156,7 @@ class BizCareOrchestrator:
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
-            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
     def take_updates(self, session_id: str) -> list[Review]:
         """Staff-approved replies that the customer's widget has not received yet."""
@@ -1450,9 +1450,17 @@ class BizCareOrchestrator:
         )
         return f"{reply.rstrip()}\n\n{reminder}" if reply.strip() else reminder
 
-    def _after_context(self, state: TurnState) -> str:
+    def _after_context(
+        self,
+        state: TurnState,
+        config: Optional[RunnableConfig] = None,  # noqa: UP007, UP045 - LangGraph inspects stringified annotations
+    ) -> str:
         if state.get("awaiting_confirmation"):
-            pending = self._pending_write(state)
+            pending = (
+                self._pending_write(state, config=config)
+                if config is not None and supports_kwarg(self._pending_write, "config", allow_var_keyword=True)
+                else self._pending_write(state)
+            )
             action = pending.action.tool_name if pending is not None else ""
             verdict = classify_confirmation(self._input(state)["message"], action)
             if verdict in ("confirm", "reject"):

@@ -53,6 +53,10 @@ jobs:
       - name: Standard logger names
         run: python backend/scripts/check_logger_names.py
 
+      # Logging guardrail: runtime module coverage >= 80% and stack traces in broad exception handlers
+      - name: Logging coverage and exception guardrails
+        run: python backend/scripts/check_logging_guardrails.py
+
       # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
       - name: Workflow action SHA pinning
         run: python tools/check_workflow_action_pins.py

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -17,6 +18,8 @@ from langchain_core.messages import (
 from memory.state import ConversationState
 from observability.pii_masker import mask_sensitive_data
 from utils.pii_mask import _overlaps_business_code
+
+logger = logging.getLogger(__name__)
 
 # Comprehensive regex patterns for string sanitization
 EXTRA_PATTERNS = [
@@ -157,8 +160,11 @@ def sanitize_text(text: str) -> str:
             masked = mask_sensitive_data(parsed)
             res = json.dumps(masked, ensure_ascii=False)
             return _apply_extra_patterns(res)
-        except (json.JSONDecodeError, TypeError, ValueError):
-            pass
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.debug(
+                "JSON payload parse failed during checkpoint sanitization (%s); falling back to regex patterns",
+                type(exc).__name__,
+            )
 
     return _apply_extra_patterns(text)
 
@@ -293,4 +299,11 @@ def scan_for_unmasked_pii(data: Any) -> list[str]:
                 _recurse(item)
 
     _recurse(data)
+    if violations:
+        categories = sorted({v.split(":", 1)[0] for v in violations})
+        logger.warning(
+            "Checkpoint PII audit detected %d unmasked violation(s) across categories=%s",
+            len(violations),
+            categories,
+        )
     return violations

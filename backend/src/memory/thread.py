@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def build_thread_id(workspace_id: str, conversation_id: str) -> str:
     """Build a deterministic, tenant-isolated thread_id for LangGraph checkpointers.
@@ -54,6 +58,11 @@ def assert_tenant_access(thread_id: str, requester_workspace_id: str) -> None:
 
     owner_workspace, _ = parse_thread_id(thread_id)
     if owner_workspace != requester_workspace_id.strip():
+        logger.warning(
+            "Cross-workspace memory thread access denied: requester=%s owner=%s",
+            requester_workspace_id.strip(),
+            owner_workspace,
+        )
         raise PermissionError(
             f"Access Denied: Cross-workspace state access is strictly forbidden. "
             f"Requester '{requester_workspace_id}' cannot access thread of workspace '{owner_workspace}'."

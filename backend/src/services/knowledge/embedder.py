@@ -628,6 +628,7 @@ class KnowledgeEmbedder:
                 logger.warning(
                     "Indexing prompt template formatting failed (%s), falling back to raw texts",
                     exc,
+                    exc_info=True,
                 )
                 return list(texts)
 
@@ -644,6 +645,7 @@ class KnowledgeEmbedder:
             logger.warning(
                 "Indexing prompt template formatting failed (%s), falling back to raw texts",
                 exc,
+                exc_info=True,
             )
             return texts
 
@@ -675,6 +677,7 @@ class KnowledgeEmbedder:
                 "Query prompt template formatting failed for task '%s' (%s), falling back to raw query",
                 task,
                 exc,
+                exc_info=True,
             )
             return query
 

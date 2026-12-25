@@ -14,7 +14,10 @@ Citations are only taken from the clean text, so flagged passages can never leak
 
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 HIDDEN_PATTERNS = [
     re.compile(r"<!--.*?-->", re.DOTALL),
@@ -60,4 +63,10 @@ def sanitize_context(text: str) -> tuple[str, list[str]]:
     clean = "\n".join(kept)
     clean = re.sub(r"[ \t]+\n", "\n", clean)
     clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-    return clean, [f for f in flagged if f]
+    non_empty_flagged = [f for f in flagged if f]
+    if non_empty_flagged:
+        logger.warning(
+            "Sanitized %d hidden or instruction-like passage(s) from retrieved KB context",
+            len(non_empty_flagged),
+        )
+    return clean, non_empty_flagged
