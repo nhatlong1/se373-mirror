@@ -31,6 +31,10 @@ export interface TicketListResult {
   counts: Partial<Record<TicketStatus, number>>;
 }
 
+export interface ListTicketsOptions {
+  signal?: AbortSignal;
+}
+
 export class StaffTicketService {
   private useMock: boolean;
 
@@ -48,9 +52,13 @@ export class StaffTicketService {
 
   async listTickets(
     workspaceId: string,
-    params: ListTicketsParams = {}
+    params: ListTicketsParams = {},
+    options?: ListTicketsOptions
   ): Promise<TicketListResult> {
     if (this.useMock) {
+      if (options?.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       const allTickets = getMockTickets(workspaceId, params);
       const offset = params.offset ?? 0;
       const tickets =
@@ -74,6 +82,7 @@ export class StaffTicketService {
     const res = await fetch(url, {
       method: "GET",
       headers: buildAuthHeaders(workspaceId),
+      signal: options?.signal,
     });
 
     if (!res.ok) {

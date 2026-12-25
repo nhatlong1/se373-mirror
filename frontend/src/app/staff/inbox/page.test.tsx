@@ -912,13 +912,17 @@ describe("StaffInboxPage offset pagination", () => {
         render(<StaffInboxPage />);
 
         expect(await screen.findByText("Hàng đợi Ticket (51)")).toBeInTheDocument();
-        expect(mockListTickets).toHaveBeenCalledWith("moc-mien-florist", {
-            status: null,
-            priority: null,
-            search: "",
-            limit: 50,
-            offset: 0,
-        });
+        expect(mockListTickets).toHaveBeenCalledWith(
+            "moc-mien-florist",
+            {
+                status: null,
+                priority: null,
+                search: "",
+                limit: 50,
+                offset: 0,
+            },
+            { signal: expect.any(AbortSignal) }
+        );
 
         const nav = screen.getByRole("navigation", { name: "Phân trang hàng đợi ticket" });
         expect(within(nav).getByText("1–50 / 51")).toBeInTheDocument();
@@ -928,13 +932,17 @@ describe("StaffInboxPage offset pagination", () => {
 
         expect(await screen.findByText("Chi tiết cho TK-201")).toBeInTheDocument();
         expect(mockListTickets).toHaveBeenCalledTimes(callsBeforeNext + 1);
-        expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
-            status: null,
-            priority: null,
-            search: "",
-            limit: 50,
-            offset: 50,
-        });
+        expect(mockListTickets).toHaveBeenLastCalledWith(
+            "moc-mien-florist",
+            {
+                status: null,
+                priority: null,
+                search: "",
+                limit: 50,
+                offset: 50,
+            },
+            { signal: expect.any(AbortSignal) }
+        );
         expect(within(nav).getByText("51–51 / 51")).toBeInTheDocument();
 
         // Changing status filter resets offset to 0
@@ -942,13 +950,17 @@ describe("StaffInboxPage offset pagination", () => {
         fireEvent.click(within(statusGroup).getByRole("button", { name: /^Mới/ }));
 
         await waitFor(() => {
-            expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
-                status: "open",
-                priority: null,
-                search: "",
-                limit: 50,
-                offset: 0,
-            });
+            expect(mockListTickets).toHaveBeenLastCalledWith(
+                "moc-mien-florist",
+                {
+                    status: "open",
+                    priority: null,
+                    search: "",
+                    limit: 50,
+                    offset: 0,
+                },
+                { signal: expect.any(AbortSignal) }
+            );
         });
     });
 
@@ -1002,18 +1014,330 @@ describe("StaffInboxPage offset pagination", () => {
 
         // Offset clamps back to 0 and loads page 1
         await waitFor(() => {
-            expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
-                status: null,
-                priority: null,
-                search: "",
-                limit: 50,
-                offset: 0,
-            });
+            expect(mockListTickets).toHaveBeenLastCalledWith(
+                "moc-mien-florist",
+                {
+                    status: null,
+                    priority: null,
+                    search: "",
+                    limit: 50,
+                    offset: 0,
+                },
+                { signal: expect.any(AbortSignal) }
+            );
             expect(screen.getByText("Hàng đợi Ticket (50)")).toBeInTheDocument();
         });
         expect(await screen.findByText("Chi tiết cho TK-101")).toBeInTheDocument();
         expect(
             screen.queryByRole("navigation", { name: "Phân trang hàng đợi ticket" })
         ).not.toBeInTheDocument();
+    });
+});
+
+describe("StaffInboxPage search debounce, request cancellation, and overlap-guarded polling", () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        window.history.replaceState(null, "", "/staff/inbox");
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+        setupMatchMedia(true);
+        mockGetCurrentUser.mockReturnValue({
+            id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nhân viên CSKH",
+            email: "staff@example.com",
+            role: "staff",
+        });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+            { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
+        mockListTickets.mockResolvedValue({
+            tickets: SAMPLE_TICKETS,
+            total: SAMPLE_TICKETS.length,
+            counts: { open: 1, in_progress: 1 },
+        });
+        mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+            const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+            return Promise.resolve(makeDetail(found));
+        });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+    });
+
+    it("debounces multi-character search typing into a single listTickets request and cancels pending debounce on clear", async () => {
+        render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+
+        const searchInput = screen.getByLabelText("Tìm kiếm ticket") as HTMLInputElement;
+        const callsAfterMount = mockListTickets.mock.calls.length;
+
+        // Type an 8-character query one character at a time (50ms apart)
+        const query = "hoa hong";
+        for (let i = 1; i <= query.length; i++) {
+            fireEvent.change(searchInput, { target: { value: query.slice(0, i) } });
+            expect(searchInput.value).toBe(query.slice(0, i));
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(50);
+            });
+        }
+
+        // Still within 300ms of last keystroke -> no search request fired yet
+        expect(mockListTickets).toHaveBeenCalledTimes(callsAfterMount);
+
+        // Advance past the 300ms debounce window -> exactly 1 request for full query
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(250);
+        });
+
+        expect(mockListTickets).toHaveBeenCalledTimes(callsAfterMount + 1);
+        expect(mockListTickets).toHaveBeenLastCalledWith(
+            "moc-mien-florist",
+            {
+                status: null,
+                priority: null,
+                search: "hoa hong",
+                limit: 50,
+                offset: 0,
+            },
+            { signal: expect.any(AbortSignal) }
+        );
+
+        // Clearing immediately refetches search="" without waiting 300ms
+        fireEvent.click(screen.getByRole("button", { name: "Xoá từ khoá tìm kiếm" }));
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(searchInput.value).toBe("");
+        expect(mockListTickets).toHaveBeenCalledTimes(callsAfterMount + 2);
+        expect(mockListTickets).toHaveBeenLastCalledWith(
+            "moc-mien-florist",
+            {
+                status: null,
+                priority: null,
+                search: "",
+                limit: 50,
+                offset: 0,
+            },
+            { signal: expect.any(AbortSignal) }
+        );
+
+        // Typing then clearing before 300ms cancels the pending timer with no stale query
+        const callsAfterClear = mockListTickets.mock.calls.length;
+        fireEvent.change(searchInput, { target: { value: "stale" } });
+        fireEvent.change(searchInput, { target: { value: "" } });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsAfterClear);
+    });
+
+    it("cancels pending search debounce and resets search term on workspace switch", async () => {
+        render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+
+        const searchInput = screen.getByLabelText("Tìm kiếm ticket") as HTMLInputElement;
+        fireEvent.change(searchInput, { target: { value: "pending-query" } });
+
+        // Switch workspace before the 300ms debounce settles
+        const workspaceSelect = screen.getByLabelText("Chọn không gian làm việc");
+        fireEvent.change(workspaceSelect, { target: { value: "iron-viet-fitness" } });
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+        });
+
+        expect(searchInput.value).toBe("");
+        const ironCalls = mockListTickets.mock.calls.filter(
+            (call) => call[0] === "iron-viet-fitness"
+        );
+        expect(ironCalls).toHaveLength(1);
+        expect(ironCalls[0][1]).toMatchObject({ search: "", offset: 0 });
+    });
+
+    it("aborts superseded in-flight listTickets requests without surfacing AbortError", async () => {
+        const signals: AbortSignal[] = [];
+        let rejectPendingSearch: ((err: unknown) => void) | undefined;
+
+        mockListTickets
+            .mockResolvedValueOnce({
+                tickets: SAMPLE_TICKETS,
+                total: 2,
+                counts: { open: 1, in_progress: 1 },
+            })
+            .mockImplementationOnce((_ws, _params, options?: { signal?: AbortSignal }) => {
+                if (options?.signal) signals.push(options.signal);
+                return new Promise((_resolve, reject) => {
+                    rejectPendingSearch = reject;
+                });
+            })
+            .mockImplementationOnce((_ws, _params, options?: { signal?: AbortSignal }) => {
+                if (options?.signal) signals.push(options.signal);
+                return Promise.resolve({
+                    tickets: [SAMPLE_TICKETS[1]],
+                    total: 1,
+                    counts: { in_progress: 1 },
+                });
+            });
+
+        const { unmount } = render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        // Trigger filter 1 (stays in flight)
+        const statusGroup = screen.getByRole("group", { name: "Lọc theo trạng thái" });
+        fireEvent.click(within(statusGroup).getByRole("button", { name: /^Mới/ }));
+
+        await waitFor(() => {
+            expect(signals).toHaveLength(1);
+        });
+        expect(signals[0].aborted).toBe(false);
+
+        // Supersede with filter 2 -> aborts request 1
+        fireEvent.click(within(statusGroup).getByRole("button", { name: /^Đang xử lý/ }));
+
+        await waitFor(() => {
+            expect(signals).toHaveLength(2);
+        });
+        expect(signals[0].aborted).toBe(true);
+        expect(signals[1].aborted).toBe(false);
+
+        // Rejecting the aborted request with AbortError must not set listError or error toast
+        await act(async () => {
+            rejectPendingSearch?.(new DOMException("The operation was aborted.", "AbortError"));
+            await Promise.resolve();
+        });
+
+        const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
+        expect(within(queue).queryByRole("alert")).not.toBeInTheDocument();
+        expect(within(queue).getByText("Đổi giờ giao hoa")).toBeInTheDocument();
+
+        // Unmounting while a request is in flight aborts its signal
+        let unmountSignal: AbortSignal | undefined;
+        mockListTickets.mockImplementationOnce((_ws, _params, options?: { signal?: AbortSignal }) => {
+            unmountSignal = options?.signal;
+            return new Promise(() => {});
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Làm mới danh sách ticket" }));
+        await waitFor(() => {
+            expect(unmountSignal).toBeDefined();
+        });
+        expect(unmountSignal?.aborted).toBe(false);
+        unmount();
+        expect(unmountSignal?.aborted).toBe(true);
+    });
+
+    it("guards 15s polling against overlapping polls, active user searches, and filter resets", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+        render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        // 1. Overlap guard: slow silent poll still pending across the next 15s tick
+        let resolveSlowPoll: ((val: unknown) => void) | undefined;
+        mockListTickets.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSlowPoll = resolve;
+                })
+        );
+
+        const callsBeforePoll = mockListTickets.mock.calls.length;
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforePoll + 1);
+
+        // Another 15s passes while first poll is still in flight -> skipped!
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforePoll + 1);
+
+        // Resolve the slow poll -> next 15s tick resumes normally
+        await act(async () => {
+            resolveSlowPoll?.({
+                tickets: SAMPLE_TICKETS,
+                total: 2,
+                counts: { open: 1, in_progress: 1 },
+            });
+            await Promise.resolve();
+        });
+
+        // 2. Active user fetch is never aborted by a polling tick and isLoadingList is not stranded
+        let activeUserSignal: AbortSignal | undefined;
+        let resolveUserFetch: ((val: unknown) => void) | undefined;
+        mockListTickets.mockImplementationOnce((_ws, _params, options?: { signal?: AbortSignal }) => {
+            activeUserSignal = options?.signal;
+            return new Promise((resolve) => {
+                resolveUserFetch = resolve;
+            });
+        });
+
+        const statusGroup = screen.getByRole("group", { name: "Lọc theo trạng thái" });
+        fireEvent.click(within(statusGroup).getByRole("button", { name: /^Mới/ }));
+        const callsAfterFilter = mockListTickets.mock.calls.length;
+        expect(activeUserSignal?.aborted).toBe(false);
+
+        // Advance 15s while user filter fetch is still in flight -> poll skips, signal stays intact
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsAfterFilter);
+        expect(activeUserSignal?.aborted).toBe(false);
+
+        // Complete user filter fetch -> loading clears cleanly
+        await act(async () => {
+            resolveUserFetch?.({
+                tickets: [SAMPLE_TICKETS[0]],
+                total: 1,
+                counts: { open: 1 },
+            });
+            await Promise.resolve();
+        });
+        expect(screen.queryByLabelText("Đang tải danh sách ticket...")).not.toBeInTheDocument();
+
+        // 3. Stable interval: changing filter at t=10s does NOT reset the 15s poll timer
+        const callsBeforeStableCheck = mockListTickets.mock.calls.length;
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforeStableCheck);
+
+        // Change filter at t=10s -> 1 immediate filter fetch
+        fireEvent.click(within(statusGroup).getByRole("button", { name: /^Tất cả/ }));
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforeStableCheck + 1);
+
+        // Only 5s more (total 15s since last tick) -> silent poll fires without timer reset
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(5000);
+        });
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforeStableCheck + 2);
     });
 });
