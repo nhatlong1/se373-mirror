@@ -11,6 +11,7 @@ then check every piece of information in the reply. Statuses are compared using 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable
@@ -21,6 +22,8 @@ from typing import Any
 from business_api.contract import OrderStatus, PaymentStatus, RequestStatus
 from tools.money import money, unit_from_header
 from utils.text import contains_phrase, fold, words
+
+logger = logging.getLogger(__name__)
 
 # Ba mẫu duy nhất: số tiền có đơn vị, ngày dd/mm(/yyyy), giờ hh:mm / hhhmm / "lúc 9h".
 MONEY = re.compile(r"(\d[\d.,]*)\s*(triệu|tr|nghìn|ngàn|k|đồng|đ|vnd)(?!\w)", re.IGNORECASE)
@@ -241,6 +244,11 @@ def _configured_staff_hours(workspace_id: str | None) -> str | None:
         hours = load_agent_config(workspace_id).staff_hours
         return str(hours) if hours else None
     except Exception:  # noqa: BLE001 - grounding must still work offline / in tests
+        logger.debug(
+            "Failed to load configured staff hours for workspace_id=%s",
+            workspace_id,
+            exc_info=True,
+        )
         return None
 
 

@@ -1161,6 +1161,11 @@ class BizCareOrchestrator:
         try:
             return public_profile(self.workspace_id)
         except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
+            logger.debug(
+                "Failed to load public profile for workspace_id=%s; using empty fallback",
+                self.workspace_id,
+                exc_info=True,
+            )
             return {}
 
     def _build_fast_reply(self, primary_intent: str) -> str:
@@ -1279,6 +1284,11 @@ class BizCareOrchestrator:
                 return gate.pending(ctx, callbacks=callbacks)
             return gate.pending(ctx)
         except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
+            logger.debug(
+                "Failed to inspect pending write gate for workspace_id=%s",
+                self.workspace_id,
+                exc_info=True,
+            )
             return None
 
     def _disarm_pending_confirmation(
