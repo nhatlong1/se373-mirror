@@ -19,6 +19,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError
@@ -111,6 +112,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_user_ws_user ON user_workspaces(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_ws_workspace ON user_workspaces(workspace_id);
 """
@@ -171,6 +173,9 @@ class AuthService:
         self.db_path = str(db_path)
         self._seed_fixtures = seed_fixtures
         self._lock = threading.Lock()
+        self._read_conns_lock = threading.Lock()
+        self._read_local = threading.local()
+        self._read_connections: set[sqlite3.Connection] = set()
         self._memory_conn: sqlite3.Connection | None = self._open_connection() if self.db_path == ":memory:" else None
         self._session_cache = session_cache if session_cache is not None else self._build_default_session_cache()
         self._ensure_db()
@@ -196,9 +201,18 @@ class AuthService:
             return self._seed_fixtures
         return ENABLE_DEV_AUTH_FIXTURES
 
-    def _open_connection(self) -> sqlite3.Connection:
+    def _open_connection(
+        self,
+        *,
+        isolation_level: Literal["DEFERRED", "EXCLUSIVE", "IMMEDIATE"] | None = "DEFERRED",
+    ) -> sqlite3.Connection:
         """Open a SQLite connection configured with row factory and busy timeout."""
-        conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=5.0,
+            check_same_thread=False,
+            isolation_level=isolation_level,
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
@@ -208,6 +222,35 @@ class AuthService:
         if self._memory_conn is not None:
             return self._memory_conn
         return self._open_connection()
+
+    def _get_thread_read_connection(self) -> sqlite3.Connection:
+        """Return a persistent per-thread SQLite read connection for file-backed WAL databases."""
+        local = self._read_local
+        conn: sqlite3.Connection | None = getattr(local, "conn", None)
+        if conn is not None:
+            return conn
+
+        conn = self._open_connection(isolation_level=None)
+        with self._read_conns_lock:
+            self._read_connections.add(conn)
+            self._read_local.conn = conn
+        return conn
+
+    def _discard_thread_read_connection(self, conn: sqlite3.Connection) -> None:
+        """Roll back, untrack, and close a broken thread-local read connection."""
+        with self._read_conns_lock:
+            if getattr(self._read_local, "conn", None) is conn:
+                self._read_local.conn = None
+            self._read_connections.discard(conn)
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        except sqlite3.Error:
+            logger.debug("Ignoring sqlite3 error while rolling back discarded read connection", exc_info=True)
+        try:
+            conn.close()
+        except sqlite3.Error:
+            logger.debug("Ignoring sqlite3 error while closing discarded read connection", exc_info=True)
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -226,14 +269,51 @@ class AuthService:
 
     @contextmanager
     def _read_connection(self) -> Generator[sqlite3.Connection]:
-        """Yield a read connection: lock-free for WAL file DBs, serialized for shared :memory: DBs."""
+        """Yield a read connection: thread-local reused for WAL file DBs, serialized for :memory: DBs."""
         if self._memory_conn is not None:
             with self._lock, self._connect() as conn:
                 yield conn
             return
 
-        with self._connect() as conn:
+        conn = self._get_thread_read_connection()
+        try:
             yield conn
+        except (sqlite3.OperationalError, sqlite3.DatabaseError):
+            self._discard_thread_read_connection(conn)
+            raise
+        finally:
+            if getattr(self._read_local, "conn", None) is conn:
+                try:
+                    if conn.in_transaction:
+                        conn.rollback()
+                except sqlite3.Error:
+                    self._discard_thread_read_connection(conn)
+
+    def close(self) -> None:
+        """Close all cached thread-local read connections and any shared in-memory connection."""
+        with self._read_conns_lock:
+            read_conns = list(self._read_connections)
+            self._read_connections.clear()
+            self._read_local = threading.local()
+
+        for conn in read_conns:
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                logger.debug("Ignoring sqlite3 error while rolling back auth read connection", exc_info=True)
+            try:
+                conn.close()
+            except sqlite3.Error:
+                logger.debug("Ignoring sqlite3 error while closing auth read connection", exc_info=True)
+
+        with self._lock:
+            if self._memory_conn is not None:
+                try:
+                    self._memory_conn.close()
+                except sqlite3.Error:
+                    logger.debug("Ignoring sqlite3 error while closing in-memory auth connection", exc_info=True)
+                self._memory_conn = None
 
     def _ensure_db(self) -> None:
         """Initialize database schema and conditionally seed default dev fixtures."""
@@ -654,11 +734,11 @@ class AuthService:
         """Delete expired sessions and return the removed (token, user_id) pairs."""
         now_iso = now.isoformat()
         # Expiry is compared as text: UTC ISO-8601 strings sort lexicographically by instant.
-        cursor.execute("SELECT token, user_id FROM sessions WHERE expires_at < ?", (now_iso,))
-        expired = [(str(r["token"]), str(r["user_id"])) for r in cursor.fetchall()]
-        if expired:
-            cursor.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso,))
-        return expired
+        cursor.execute(
+            "DELETE FROM sessions WHERE expires_at < ? RETURNING token, user_id",
+            (now_iso,),
+        )
+        return [(str(r["token"]), str(r["user_id"])) for r in cursor.fetchall()]
 
     def _purge_expired_sessions(self, cursor: sqlite3.Cursor, now: datetime) -> int:
         """Delete sessions whose expiry has elapsed and return the number removed.
@@ -1159,3 +1239,12 @@ def get_auth_service() -> AuthService:
     if _auth_service_instance is None:
         _auth_service_instance = AuthService()
     return _auth_service_instance
+
+
+def close_auth_service() -> None:
+    """Close and clear the shared AuthService instance if initialized."""
+    global _auth_service_instance
+    instance = _auth_service_instance
+    _auth_service_instance = None
+    if instance is not None:
+        instance.close()
