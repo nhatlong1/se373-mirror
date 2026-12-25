@@ -146,3 +146,156 @@ def test_uc03_agent_finalizes_trace_on_final_llm_invoke_exception():
     saved = err_traces[0]
     assert saved["status"] == "error"
     assert "final reply LLM crash" in (saved.get("error") or "")
+
+
+def test_uc03_agent_coalesces_returning_customer_profile_io(tmp_path):
+    """Returning-customer turn must execute at most 1 get_profile and 1 save_profile while refreshing all fields."""
+    import datetime
+
+    from memory.customer_profile import CustomerProfile, CustomerProfileStore
+    from tools.ticket_service import TicketService
+    from tools.ticket_store import TicketStore
+
+    store = CustomerProfileStore(tmp_path / "profiles.db")
+    ticket_store = TicketStore(":memory:")
+    ticket_service = TicketService(ticket_store)
+    phone = "0909123456"
+    old_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=5)).isoformat()
+    store.save_profile(
+        CustomerProfile(
+            workspace_id="moc-mien-florist",
+            customer_id=phone,
+            full_name=None,
+            last_interaction_at=old_ts,
+            ticket_history=[],
+        )
+    )
+
+    counts = {"get": 0, "save": 0, "update": 0}
+    real_get = store.get_profile
+    real_save = store.save_profile
+    real_update = store.update_interaction
+
+    def spy_get(*args, **kwargs):
+        counts["get"] += 1
+        return real_get(*args, **kwargs)
+
+    def spy_save(*args, **kwargs):
+        counts["save"] += 1
+        return real_save(*args, **kwargs)
+
+    def spy_update(*args, **kwargs):
+        counts["update"] += 1
+        return real_update(*args, **kwargs)
+
+    store.get_profile = spy_get  # type: ignore[method-assign]
+    store.save_profile = spy_save  # type: ignore[method-assign]
+    store.update_interaction = spy_update  # type: ignore[method-assign]
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+    mock_bound.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "create_ticket",
+                    "args": {
+                        "phone": phone,
+                        "customer_name": "Nguyễn Văn An",
+                        "category": "other",
+                        "priority": "normal",
+                        "priority_reason": "Yêu cầu hỗ trợ thông thường.",
+                        "summary": "Khách hỏi về giao hàng đơn hoa trong ngày",
+                        "details": "Khách nhờ kiểm tra lại thông tin giao hàng hôm nay.",
+                    },
+                    "id": "call_tkt_1",
+                }
+            ],
+        ),
+        AIMessage(content="Dạ em đã tạo phiếu hỗ trợ cho anh Nguyễn Văn An ạ.", tool_calls=[]),
+    ]
+
+    agent = UC03Agent(
+        workspace_id="moc-mien-florist",
+        llm=mock_llm,
+        profile_store=store,
+        ticket_service=ticket_service,
+    )
+    state = agent.memory.load_state("sess-coalesce")
+    state.verified_info["phone"] = phone
+    state.verified_info["customer_name"] = "Nguyễn Văn An"
+    agent.memory.save_state("sess-coalesce", state, [], run_id="seed")
+
+    result = agent.run("Nhờ shop kiểm tra giúp anh", session_id="sess-coalesce")
+    assert result["tool_calls_count"] == 1
+    assert counts["get"] == 1
+    assert counts["save"] == 1
+    assert counts["update"] == 0
+
+    persisted = real_get("moc-mien-florist", phone)
+    assert persisted is not None
+    assert persisted.last_interaction_at > old_ts
+    assert persisted.full_name == "Nguyễn Văn An"
+    assert len(persisted.ticket_history) == 1
+
+    agent.close()
+    ticket_store.close()
+    store.close()
+
+
+def test_uc03_agent_cross_phone_verified_update_persists_new_phone(tmp_path):
+    """When verified phone at turn end differs from the phone loaded at turn start, persist the verified phone."""
+    from memory.customer_profile import CustomerProfile, CustomerProfileStore
+    from tools.ticket_service import TicketService
+    from tools.ticket_store import TicketStore
+
+    store = CustomerProfileStore(tmp_path / "profiles_cross.db")
+    ticket_store = TicketStore(":memory:")
+    ticket_service = TicketService(ticket_store)
+    start_phone = "0901111111"
+    verified_phone = "0902222222"
+    store.save_profile(CustomerProfile(workspace_id="moc-mien-florist", customer_id=start_phone, full_name="Khách Cũ"))
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+    mock_bound.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "create_ticket",
+                    "args": {
+                        "phone": verified_phone,
+                        "customer_name": "Khách Mới",
+                        "category": "other",
+                        "priority": "normal",
+                        "priority_reason": "Yêu cầu hỗ trợ thông thường.",
+                        "summary": "Khách cần hỗ trợ đơn mới bằng số điện thoại khác",
+                        "details": "Khách đổi sang số điện thoại mới để nhận hỗ trợ.",
+                    },
+                    "id": "call_tkt_2",
+                }
+            ],
+        ),
+        AIMessage(content="Dạ em đã ghi nhận phiếu hỗ trợ cho số mới ạ.", tool_calls=[]),
+    ]
+
+    agent = UC03Agent(
+        workspace_id="moc-mien-florist",
+        llm=mock_llm,
+        profile_store=store,
+        ticket_service=ticket_service,
+    )
+    agent.run(f"Số cũ của anh là {start_phone}, nhờ tạo ticket", session_id="sess-cross")
+
+    new_prof = store.get_profile("moc-mien-florist", verified_phone)
+    assert new_prof is not None
+    assert new_prof.customer_id == verified_phone
+    assert len(new_prof.ticket_history) == 1
+
+    agent.close()
+    ticket_store.close()
+    store.close()

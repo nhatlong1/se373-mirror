@@ -139,7 +139,12 @@ class CustomerProfileStore:
         self._lock = threading.Lock()
         self._in_memory = self.db_path == ":memory:"
         self._shared_mem_conn: sqlite3.Connection | None = None
+        self._local = threading.local()
+        self._connections: set[sqlite3.Connection] = set()
         self._ensure_schema()
+
+    def _busy_timeout_ms(self) -> int:
+        return max(0, int(self.timeout * 1000))
 
     def _get_connection(self) -> sqlite3.Connection:
         if self._in_memory:
@@ -152,13 +157,30 @@ class CustomerProfileStore:
                 self._shared_mem_conn.row_factory = sqlite3.Row
             return self._shared_mem_conn
 
-        conn = sqlite3.connect(self.db_path, timeout=self.timeout)
+        local = self._local
+        conn: sqlite3.Connection | None = getattr(local, "conn", None)
+        if conn is not None:
+            return conn
+
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=self.timeout,
+            check_same_thread=False,
+        )
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms()};")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        with self._lock:
+            self._connections.add(conn)
+        local.conn = conn
         return conn
 
     def _ensure_schema(self) -> None:
-        def _init(conn: sqlite3.Connection):
+        def _init(conn: sqlite3.Connection) -> None:
+            if not self._in_memory:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms()};")
+                conn.execute("PRAGMA synchronous=NORMAL;")
             conn.executescript(CUSTOMER_PROFILES_SCHEMA)
 
         self._execute_with_retry(_init)
@@ -167,36 +189,31 @@ class CustomerProfileStore:
         attempts = 0
         last_error: Exception | None = None
 
-        with self._lock:
-            conn = self._get_connection()
-            while attempts <= self.max_retries:
-                try:
+        while attempts <= self.max_retries:
+            try:
+                if self._in_memory:
+                    with self._lock:
+                        conn = self._get_connection()
+                        with conn:
+                            return operation(conn)
+                else:
+                    conn = self._get_connection()
                     with conn:
-                        res = operation(conn)
-                    if not self._in_memory:
-                        conn.close()
-                    return res
-                except sqlite3.OperationalError as exc:
-                    last_error = exc
-                    msg = str(exc).lower()
-                    if "locked" in msg or "busy" in msg:
-                        attempts += 1
-                        if attempts <= self.max_retries:
-                            self._sleep(self.backoff_seconds * (2 ** (attempts - 1)))
-                            continue
-                    if not self._in_memory:
-                        conn.close()
-                    raise
-                except Exception as exc:
-                    if not self._in_memory:
-                        conn.close()
-                    raise exc
+                        return operation(conn)
+            except sqlite3.OperationalError as exc:
+                last_error = exc
+                msg = str(exc).lower()
+                if "locked" in msg or "busy" in msg:
+                    attempts += 1
+                    if attempts <= self.max_retries:
+                        self._sleep(self.backoff_seconds * (2 ** (attempts - 1)))
+                        continue
+                    break
+                raise
 
-            if not self._in_memory:
-                conn.close()
-            raise CustomerProfileStoreUnavailable(
-                f"Customer profiles database unavailable after {self.max_retries} retries"
-            ) from last_error
+        raise CustomerProfileStoreUnavailable(
+            f"Customer profiles database unavailable after {self.max_retries} retries"
+        ) from last_error
 
     def get_profile(
         self,
@@ -419,10 +436,19 @@ class CustomerProfileStore:
         return purged
 
     def close(self) -> None:
-        """Close database connection."""
-        if self._in_memory and self._shared_mem_conn is not None:
-            self._shared_mem_conn.close()
-            self._shared_mem_conn = None
+        """Close all database connections tracked by this store."""
+        with self._lock:
+            if self._shared_mem_conn is not None:
+                self._shared_mem_conn.close()
+                self._shared_mem_conn = None
+            conns = list(self._connections)
+            self._connections.clear()
+            self._local = threading.local()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                logger.debug("Ignoring sqlite3 error while closing pooled profile connection", exc_info=True)
 
 
 _global_profile_store: CustomerProfileStore | None = None
@@ -436,6 +462,16 @@ def default_profile_store(db_path: str | Path | None = None) -> CustomerProfileS
         if _global_profile_store is None or db_path is not None:
             _global_profile_store = CustomerProfileStore(db_path=db_path)
         return _global_profile_store
+
+
+def close_default_profile_store() -> None:
+    """Close and clear the singleton default CustomerProfileStore if initialized."""
+    global _global_profile_store
+    with _store_lock:
+        store = _global_profile_store
+        _global_profile_store = None
+    if store is not None:
+        store.close()
 
 
 # Re-exports for backward compatibility

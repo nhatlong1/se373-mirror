@@ -246,3 +246,63 @@ def test_uc03_intent_hint_drops_already_verified_phone():
     assert "missing_fields" not in hint
     assert "route=clarify" not in hint
     assert "route=action" in hint
+
+
+def test_orchestrator_caches_default_uc03_agent_and_pending_action_store(monkeypatch):
+    """A turn hitting _pending_write and _uc03 must reuse one UC03Agent and one PendingActionStore per workspace."""
+    from typing import Any, cast
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage
+    from orch_fakes import FakeClassifier
+
+    from agents.orchestrator import graph as orch_graph
+    from agents.uc01_intent_extraction.workflow import UC01Workflow
+    from agents.uc03_agent import agent as uc03_mod
+
+    created_agents: list[Any] = []
+    created_stores: list[Any] = []
+
+    real_uc03_cls = orch_graph.UC03Agent
+    real_store_cls = uc03_mod.PendingActionStore
+
+    class SpyPendingActionStore(real_store_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_stores.append(self)
+
+    class SpyUC03Agent(real_uc03_cls):
+        def __init__(self, *args, **kwargs):
+            mock_llm = MagicMock()
+            mock_bound = MagicMock()
+            mock_llm.bind_tools.return_value = mock_bound
+            mock_bound.invoke.return_value = AIMessage(content="Dạ em đã kiểm tra đơn hàng ạ.", tool_calls=[])
+            kwargs.setdefault("llm", mock_llm)
+            super().__init__(*args, **kwargs)
+            created_agents.append(self)
+
+    monkeypatch.setattr(uc03_mod, "PendingActionStore", SpyPendingActionStore)
+    monkeypatch.setattr(orch_graph, "UC03Agent", SpyUC03Agent)
+
+    clf = FakeClassifier(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
+    )
+    orch = orch_graph.BizCareOrchestrator(
+        WS,
+        enable_reviewer=False,
+        uc01=UC01Workflow(classifier=cast(Any, clf)),
+        trace_writer=lambda *args, **kwargs: None,
+    )
+
+    try:
+        r1 = orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s-cache-1")
+        r2 = orch.handle("Kiểm tra lại đơn MM10131 giúp mình", "s-cache-1")
+
+        assert r1.handler == "uc03"
+        assert r2.handler == "uc03"
+        assert len(created_agents) == 1
+        assert len(created_stores) == 1
+        assert created_agents[0].memory is orch.memory
+    finally:
+        orch.close()

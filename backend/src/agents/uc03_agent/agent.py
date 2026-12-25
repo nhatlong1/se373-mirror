@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_context, build_uc03_system_prompt
@@ -187,7 +189,7 @@ class UC03Agent:
         confirmation_gate: ConfirmationGate | None = None,
         identity_guard: IdentityGuard | None = None,
         memory_manager: ConversationMemoryManager | None = None,
-        checkpointer: SqliteSaver | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
         ticket_service: TicketService | None = None,
         compaction_threshold: int | None = None,
         profile_store: CustomerProfileStore | None = None,
@@ -226,17 +228,24 @@ class UC03Agent:
 
         self._memory = memory_manager or ConversationMemoryManager(
             workspace_id=self.workspace_id,
-            checkpointer=checkpointer,
+            checkpointer=checkpointer if isinstance(checkpointer, SqliteSaver) else None,
         )
 
         if service is None:
-            # chat.py builds a new agent per request, so everything the gate holds between two
-            # customer messages has to live on disk, not in this object.
+            # Reuse the workspace PendingActionStore and ConfirmationGate when UC03Agent is cached.
             gate = confirmation_gate or ConfirmationGate(
                 PendingActionStore(get_checkpoint_dir(workspace_id) / "pending_actions.db"),
-                checkpointer=self._memory.checkpointer,
+                checkpointer=checkpointer or self._memory.checkpointer,
             )
             self.service = ToolService(self.workspace, gate, self._guard)
+
+    def close(self) -> None:
+        """Release SQLite handles owned by this agent's confirmation gate."""
+        service = getattr(self, "service", None)
+        gate = getattr(service, "gate", None)
+        store = getattr(gate, "store", None)
+        if store is not None and hasattr(store, "close"):
+            store.close()
 
     @property
     def llm(self) -> BaseChatModel:
@@ -617,15 +626,19 @@ class UC03Agent:
                 active_phone = m_phone.group(0)
 
         customer_profile: CustomerProfile | None = None
+        loaded_profile_phone: str | None = None
+        checked_profile_phone: str | None = None
         if active_phone:
+            checked_profile_phone = active_phone.strip()
             customer_profile = self._profile_store.get_profile(
                 workspace_id=self.workspace_id,
                 customer_id=active_phone,
                 check_retention=True,
             )
             if customer_profile:
-                # Refresh interaction date (extends 30-day retention window)
-                self._profile_store.update_interaction(self.workspace_id, active_phone)
+                loaded_profile_phone = checked_profile_phone
+                # Refresh interaction date in memory (extends retention window; persisted once at turn end)
+                customer_profile.last_interaction_at = datetime.datetime.now(datetime.UTC).isoformat()
 
         # 5. Check for unmasked sensitive credentials (CCCD, card/bank account, OTP, password, secret)
         detected_sensitive = detect_sensitive_pii(message, workspace_id=self.workspace_id)
@@ -909,31 +922,50 @@ class UC03Agent:
             run_id=run_id,
         )
 
-        # 5. Automatically record/update verified identity into CustomerProfileStore
+        # 5. Automatically record/update verified identity into CustomerProfileStore (coalesced single write)
         verified_phone = saved_state.verified_info.get("phone")
         if verified_phone:
             try:
-                prof = self._profile_store.get_profile(self.workspace_id, verified_phone, check_retention=False)
-                if not prof:
+                clean_verified_phone = verified_phone.strip()
+                if customer_profile is not None and clean_verified_phone == loaded_profile_phone:
+                    prof = customer_profile
+                elif customer_profile is None and clean_verified_phone == checked_profile_phone:
                     prof = CustomerProfile(
                         workspace_id=self.workspace_id,
                         customer_id=verified_phone,
                         full_name=saved_state.verified_info.get("customer_name"),
                     )
                 else:
-                    if saved_state.verified_info.get("customer_name") and not prof.full_name:
-                        prof.full_name = saved_state.verified_info.get("customer_name")
+                    prof = self._profile_store.get_profile(self.workspace_id, verified_phone, check_retention=False)
+                    if not prof:
+                        prof = CustomerProfile(
+                            workspace_id=self.workspace_id,
+                            customer_id=verified_phone,
+                            full_name=saved_state.verified_info.get("customer_name"),
+                        )
+
+                if saved_state.verified_info.get("customer_name") and not prof.full_name:
+                    prof.full_name = saved_state.verified_info.get("customer_name")
 
                 # If tickets were generated in this turn, record to profile ticket history
                 for t_out in tool_outputs:
                     t_data = t_out.get("data") if isinstance(t_out.get("data"), dict) else t_out
-                    t_id = t_data.get("ticket_id") if isinstance(t_data, dict) else None
+                    t_id: str | None = None
+                    if isinstance(t_data, dict):
+                        t_id = t_data.get("ticket_id")
+                        if not t_id and isinstance(t_data.get("ticket"), dict):
+                            t_id = t_data["ticket"].get("ticket_id")
                     if t_id and t_id not in prof.ticket_history:
                         prof.ticket_history.append(t_id)
 
                 self._profile_store.save_profile(prof)
             except Exception as prof_err:  # noqa: BLE001
                 logger.warning("Failed to auto-update customer profile: %s", prof_err, exc_info=True)
+        elif customer_profile is not None:
+            try:
+                self._profile_store.save_profile(customer_profile)
+            except Exception as prof_err:  # noqa: BLE001
+                logger.warning("Failed to persist refreshed customer profile: %s", prof_err, exc_info=True)
 
         # Finalize and persist trace only when this agent owns the tracer lifecycle
         if owns_tracer:

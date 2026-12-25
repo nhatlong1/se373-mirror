@@ -201,6 +201,16 @@ def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
         return orchestrator
 
 
+def close_all_orchestrators() -> None:
+    """Close and clear all cached workspace orchestrators on shutdown."""
+    with _registry_lock:
+        orchestrators = list(_orchestrators.values())
+        _orchestrators.clear()
+    for orch in orchestrators:
+        if hasattr(orch, "close"):
+            orch.close()
+
+
 def _to_chat_citations(raw: list[dict[str, Any]] | None) -> list[ChatCitation]:
     out: list[ChatCitation] = []
     for idx, item in enumerate(raw or [], 1):
