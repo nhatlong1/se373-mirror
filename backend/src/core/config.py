@@ -413,6 +413,59 @@ class Settings(BaseSchema):
         description="Socket connect and read timeout in seconds for Valkey session cache operations.",
     )
 
+    # Messenger Async Queue (Valkey Streams with bounded in-process worker pool fallback)
+    messenger_queue_stream_key: str = Field(
+        default="messenger:jobs",
+        min_length=1,
+        description="Valkey Stream key for durable Messenger webhook and review delivery jobs.",
+    )
+    messenger_queue_dlq_stream_key: str = Field(
+        default="messenger:jobs:dlq",
+        min_length=1,
+        description="Valkey Stream key for dead-lettered Messenger jobs that exceeded max retries.",
+    )
+    messenger_queue_group_name: str = Field(
+        default="messenger-workers",
+        min_length=1,
+        description="Valkey Stream consumer group name for Messenger job workers.",
+    )
+    messenger_queue_worker_concurrency: int = Field(
+        default=8,
+        ge=1,
+        le=64,
+        description="Maximum concurrent Messenger conversation worker threads per backend process.",
+    )
+    messenger_queue_max_in_process_jobs: int = Field(
+        default=256,
+        ge=1,
+        le=4096,
+        description="Maximum queued jobs in the fallback in-process worker pool when Valkey is unavailable.",
+    )
+    messenger_queue_max_retries: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description="Maximum delivery attempts for a Messenger queue job before dead-lettering.",
+    )
+    messenger_queue_claim_idle_ms: int = Field(
+        default=60_000,
+        ge=100,
+        le=3_600_000,
+        description="Minimum idle time in milliseconds before reclaiming pending Valkey entries after a restart.",
+    )
+    messenger_queue_block_ms: int = Field(
+        default=500,
+        ge=50,
+        le=10_000,
+        description="Blocking timeout in milliseconds for Valkey XREADGROUP consumer polls.",
+    )
+    messenger_queue_drain_timeout_seconds: float = Field(
+        default=10.0,
+        gt=0.0,
+        le=120.0,
+        description="Maximum seconds to wait for in-flight Messenger jobs to drain during graceful shutdown.",
+    )
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _validate_log_level(cls, value: object) -> object:
@@ -674,6 +727,15 @@ def load_settings() -> Settings:
         "valkey_url": _env("VALKEY_URL", allow_empty=True),
         "auth_session_cache_ttl_seconds": _env("AUTH_SESSION_CACHE_TTL_SECONDS", allow_empty=True),
         "valkey_socket_timeout_seconds": _env("VALKEY_SOCKET_TIMEOUT_SECONDS", allow_empty=True),
+        "messenger_queue_stream_key": _env("MESSENGER_QUEUE_STREAM_KEY", allow_empty=True),
+        "messenger_queue_dlq_stream_key": _env("MESSENGER_QUEUE_DLQ_STREAM_KEY", allow_empty=True),
+        "messenger_queue_group_name": _env("MESSENGER_QUEUE_GROUP_NAME", allow_empty=True),
+        "messenger_queue_worker_concurrency": _env("MESSENGER_QUEUE_WORKER_CONCURRENCY", allow_empty=True),
+        "messenger_queue_max_in_process_jobs": _env("MESSENGER_QUEUE_MAX_IN_PROCESS_JOBS", allow_empty=True),
+        "messenger_queue_max_retries": _env("MESSENGER_QUEUE_MAX_RETRIES", allow_empty=True),
+        "messenger_queue_claim_idle_ms": _env("MESSENGER_QUEUE_CLAIM_IDLE_MS", allow_empty=True),
+        "messenger_queue_block_ms": _env("MESSENGER_QUEUE_BLOCK_MS", allow_empty=True),
+        "messenger_queue_drain_timeout_seconds": _env("MESSENGER_QUEUE_DRAIN_TIMEOUT_SECONDS", allow_empty=True),
     }
     return Settings(**{key: value for key, value in values.items() if value is not None})
 
