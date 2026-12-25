@@ -321,7 +321,8 @@ def test_uc02_faq_agent_propagates_config_to_llm_fallback_and_retriever():
 
     res = agent.answer("Shop mở cửa mấy giờ?", config=cfg)
     assert res["no_info"] is False
-    assert recorded_trace_callbacks[-1] is handler
+    assert get_trace_handler(recorded_trace_callbacks[-1]) is handler
+    assert ext in extract_callbacks(recorded_trace_callbacks[-1])
     assert ext in extract_callbacks(spy_llm.structured_spy.configs[-1])
 
     # Fallback raw _llm.invoke path when structured output raises ValidationError

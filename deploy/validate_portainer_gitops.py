@@ -18,6 +18,7 @@ COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
 HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
 ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
 GITOPS_DOC_FILE = REPO_ROOT / "deploy" / "PORTAINER_GITOPS.md"
+DOCKERIGNORE_FILE = REPO_ROOT / ".dockerignore"
 PRODUCTION_DOCKERFILES = (
     REPO_ROOT / "deploy" / "Dockerfile.backend",
     REPO_ROOT / "deploy" / "Dockerfile.frontend",
@@ -29,6 +30,20 @@ EXPECTED_GITOPS_REF = "refs/heads/main"
 DISALLOWED_GITOPS_REF = "refs/heads/staging"
 EXPECTED_SERVICES = ("api", "mock-moc", "mock-gym", "web", "demo")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DOCKERIGNORE_ENV_NEGATION_RE = re.compile(r"(^|[/*])\.env")
+REQUIRED_DOCKERIGNORE_DB_PATTERNS = (
+    "**/*.db",
+    "**/*.db-shm",
+    "**/*.db-wal",
+    "**/*.sqlite",
+    "**/*.sqlite3",
+)
+REQUIRED_DOCKERIGNORE_LOG_PATTERNS = ("**/*.log",)
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+SUPPORTED_RUNTIME_TAG_PREFIXES: dict[str, str] = {
+    "python": "3.12.",
+    "node": "22.",
+}
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -192,11 +207,45 @@ def _is_root_user(user_spec: str) -> bool:
     return user_part.isdigit() and int(user_part) == 0
 
 
+def _parse_from_instruction(arg: str) -> tuple[str, str | None]:
+    """Extract (image_ref, stage_alias) from a Dockerfile FROM argument string."""
+    tokens = arg.split()
+    idx = 0
+    while idx < len(tokens) and tokens[idx].startswith("--"):
+        idx += 1
+    if idx >= len(tokens):
+        return "", None
+
+    image_ref = tokens[idx]
+    stage_alias: str | None = None
+    if idx + 2 < len(tokens) and tokens[idx + 1].upper() == "AS":
+        stage_alias = tokens[idx + 2]
+    return image_ref, stage_alias
+
+
+def _split_image_repo_and_tag(image_without_digest: str) -> tuple[str, str]:
+    """Split an image reference (without @digest) into (repository, tag)."""
+    last_slash = image_without_digest.rfind("/")
+    last_colon = image_without_digest.rfind(":")
+    if last_colon > last_slash:
+        return image_without_digest[:last_colon], image_without_digest[last_colon + 1 :]
+    return image_without_digest, ""
+
+
+def _matched_runtime(repo: str) -> str | None:
+    """Return the supported runtime key ('python' or 'node') if repo refers to its official image."""
+    repo_lower = repo.lower()
+    for runtime in SUPPORTED_RUNTIME_TAG_PREFIXES:
+        if repo_lower in {runtime, f"library/{runtime}"} or repo_lower.endswith(f"/library/{runtime}"):
+            return runtime
+    return None
+
+
 def validate_dockerfiles(
     errors: list[str],
     dockerfiles: tuple[Path, ...] = PRODUCTION_DOCKERFILES,
 ) -> None:
-    """Ensure every production Dockerfile ends its final build stage with a non-root USER."""
+    """Validate production Dockerfiles for @sha256: digests, supported runtimes, and non-root final USER."""
     for path in dockerfiles:
         try:
             rel = path.relative_to(REPO_ROOT)
@@ -210,11 +259,47 @@ def validate_dockerfiles(
         instructions = _iter_dockerfile_instructions(path.read_text(encoding="utf-8"))
         seen_from = False
         final_stage_user: str | None = None
+        stage_aliases: set[str] = set()
 
         for opcode, arg in instructions:
             if opcode == "FROM":
                 seen_from = True
                 final_stage_user = None
+                image_ref, stage_alias = _parse_from_instruction(arg)
+                if not image_ref:
+                    errors.append(f"{rel}: `FROM` instruction is missing a base image reference")
+                    continue
+
+                is_stage_alias = image_ref.lower() in stage_aliases
+                if stage_alias:
+                    stage_aliases.add(stage_alias.lower())
+
+                if is_stage_alias:
+                    continue
+
+                if "@" in image_ref:
+                    image_without_digest, digest = image_ref.split("@", 1)
+                    if not SHA256_DIGEST_RE.match(digest):
+                        errors.append(
+                            f"{rel}: `FROM {image_ref}` has a malformed `@sha256:` digest "
+                            "(expected 64 lowercase hexadecimal characters)"
+                        )
+                else:
+                    image_without_digest = image_ref
+                    errors.append(
+                        f"{rel}: `FROM {image_ref}` must pin an explicit `@sha256:` digest "
+                        "(64 lowercase hexadecimal characters)"
+                    )
+
+                repo, tag = _split_image_repo_and_tag(image_without_digest)
+                runtime = _matched_runtime(repo)
+                if runtime is not None:
+                    expected_prefix = SUPPORTED_RUNTIME_TAG_PREFIXES[runtime]
+                    if not tag.startswith(expected_prefix):
+                        errors.append(
+                            f"{rel}: `FROM {image_ref}` uses unsupported {runtime} runtime tag "
+                            f"(expected tag prefix `{expected_prefix}`)"
+                        )
             elif opcode == "USER":
                 final_stage_user = arg
 
@@ -228,6 +313,47 @@ def validate_dockerfiles(
 
         if _is_root_user(final_stage_user):
             errors.append(f"{rel}: final build stage `USER {final_stage_user}` must be non-root")
+
+
+def validate_dockerignore(
+    errors: list[str],
+    path: Path = DOCKERIGNORE_FILE,
+) -> None:
+    """Ensure .dockerignore recursively excludes .env* secrets, local databases, and logs."""
+    try:
+        rel = path.relative_to(REPO_ROOT)
+    except ValueError:
+        rel = path
+
+    if not path.is_file():
+        errors.append(f"{rel}: .dockerignore file not found")
+        return
+
+    rules = [
+        stripped
+        for raw_line in path.read_text(encoding="utf-8").splitlines()
+        if (stripped := raw_line.strip()) and not stripped.startswith("#")
+    ]
+    positive_rules = {rule for rule in rules if not rule.startswith("!")}
+    negation_rules = [rule for rule in rules if rule.startswith("!")]
+
+    if "**/.env*" not in positive_rules:
+        errors.append(
+            f"{rel}: must include recursive `**/.env*` exclusion (root-only `.env*` does not exclude nested env files)"
+        )
+
+    for rule in negation_rules:
+        negated = rule[1:].strip()
+        if DOCKERIGNORE_ENV_NEGATION_RE.search(negated) or negated in {"*", "**", "**/*", "/**"}:
+            errors.append(f"{rel}: unsafe negation rule `{rule}` must not re-expose `.env` files")
+
+    for pattern in REQUIRED_DOCKERIGNORE_DB_PATTERNS:
+        if pattern not in positive_rules:
+            errors.append(f"{rel}: missing recursive local database exclusion `{pattern}`")
+
+    for pattern in REQUIRED_DOCKERIGNORE_LOG_PATTERNS:
+        if pattern not in positive_rules:
+            errors.append(f"{rel}: missing recursive local log exclusion `{pattern}`")
 
 
 def validate_gitops_branch_refs(errors: list[str]) -> None:
@@ -333,6 +459,7 @@ def main() -> int:
     compose_data = load_yaml(COMPOSE_FILE)
     validate_raw_compose(compose_data, errors)
     validate_dockerfiles(errors)
+    validate_dockerignore(errors)
     validate_env_example(ENV_EXAMPLE_FILE, errors)
     validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)

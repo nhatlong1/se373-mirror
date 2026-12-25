@@ -1157,16 +1157,17 @@ class FaqAgent:
     ) -> tuple[_EvidencePool, Exception | None]:
         """Run conditional Round-1 pre-seed and the bounded retrieval tool-calling loop."""
         pool = _EvidencePool()
+        effective_trace_callback = trace_callback if trace_callback is not None else config
         cfg = load_agent_config(self.workspace_id)
         enabled_tools = cfg.enabled_uc02_tools
         single_call_submit = bool(cfg.uc02_single_call_submit_enabled and enabled_tools)
 
         if not enabled_tools:
-            self._preseed_round1(question, pool, record_round=True, trace_callback=trace_callback)
+            self._preseed_round1(question, pool, record_round=True, trace_callback=effective_trace_callback)
             return pool, None
 
         if not history and len(question.strip().split()) >= 4:
-            self._preseed_round1(question, pool, record_round=False, trace_callback=trace_callback)
+            self._preseed_round1(question, pool, record_round=False, trace_callback=effective_trace_callback)
 
         tools = self._build_retrieval_tools(enabled_tools, single_call_submit=single_call_submit)
         try:
@@ -1218,7 +1219,7 @@ class FaqAgent:
                         call.get("args"),
                         pool,
                         enabled_tools=enabled_tools,
-                        trace_callback=trace_callback,
+                        trace_callback=effective_trace_callback,
                     )
                 if not outcome.budget_skipped:
                     all_budget_skipped = False
@@ -1387,7 +1388,7 @@ class FaqAgent:
             history,
             resolved_date,
             config=child_config,
-            trace_callback=trace_handler,
+            trace_callback=child_config if child_config is not None else trace_handler,
         )
         retrieved = [_chunk_to_eval_dict(h, clean) for h, clean in pool.all_hits]
 

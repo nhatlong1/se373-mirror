@@ -63,6 +63,7 @@ from observability.middleware import create_traced_config, propagate_config, sup
 from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
+from observability.tracer import sanitize_trace_payload
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.confirmation import (
@@ -934,6 +935,7 @@ class BizCareOrchestrator:
         *,
         extra_callbacks: list[Any] | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        phase: str = "turn",
     ) -> RunnableConfig:
         thread = f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
         return create_traced_config(
@@ -943,6 +945,7 @@ class BizCareOrchestrator:
             thread_id=thread,
             extra_callbacks=extra_callbacks,
             extra_metadata=extra_metadata,
+            phase=phase,
         )
 
     # ------------------------------------------------------------------ public API
@@ -960,13 +963,14 @@ class BizCareOrchestrator:
         try:
             started = time.perf_counter()
             tokens = TokenUsageCounter()
-            config = self._traced_config(session_id, run_id, extra_callbacks=[tokens])
+            config = self._traced_config(session_id, run_id, extra_callbacks=[tokens], phase="turn")
             is_resumed = self.memory.has_state(session_id)
             self._inputs[run_id] = {"message": message, "history": []}
             if on_status is not None:
                 self._progress_callbacks[run_id] = on_status
             if on_part is not None:
                 self._part_callbacks[run_id] = on_part
+            invoke_error: Exception | None = None
             try:
                 state: TurnState = self.graph.invoke(
                     {
@@ -978,6 +982,9 @@ class BizCareOrchestrator:
                     config,
                     durability="sync",
                 )
+            except Exception as exc:
+                invoke_error = exc
+                raise
             finally:
                 self._progress_callbacks.pop(run_id, None)
                 self._part_callbacks.pop(run_id, None)
@@ -985,6 +992,26 @@ class BizCareOrchestrator:
                 history_turns = len(run_inputs.get("history") or [])
                 routing = list(run_inputs.get("routing") or [])
                 nodes = self._node_log.pop(run_id, [])
+                if invoke_error is not None:
+                    raw_err = str(invoke_error) or type(invoke_error).__name__
+                    masked_err = sanitize_trace_payload(raw_err, workspace_id=self.workspace_id)
+                    self._write_trace(
+                        workflow_trace(
+                            self.workspace_id,
+                            session_id,
+                            run_id,
+                            message,
+                            {},
+                            paused=False,
+                            reply="",
+                            latency_ms=round((time.perf_counter() - started) * 1000),
+                            nodes=nodes,
+                            token_usage=tokens.as_dict(),
+                            history_turns=history_turns,
+                            routing=routing,
+                            error=masked_err if isinstance(masked_err, str) else str(masked_err),
+                        )
+                    )
             paused = self._is_paused(config)
             details = state.get("details") or {}
             reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
@@ -1046,24 +1073,41 @@ class BizCareOrchestrator:
                 review.run_id,
                 extra_callbacks=[tokens],
                 extra_metadata={"review_id": review_id, "decision": decision},
+                phase="review_resume",
             )
             if not self._is_paused(config):
                 raise ValueError(f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt")
+            resumed_state: dict[str, Any] = {}
             try:
-                self.graph.invoke(
-                    Command(
-                        resume={
-                            "decision": decision,
-                            "reply": (reply or "").strip(),
-                            "note": note,
-                        }
-                    ),
-                    config,
-                    durability="sync",
+                resumed_state = (
+                    self.graph.invoke(
+                        Command(
+                            resume={
+                                "decision": decision,
+                                "reply": (reply or "").strip(),
+                                "note": note,
+                            }
+                        ),
+                        config,
+                        durability="sync",
+                    )
+                    or {}
                 )
             finally:
                 nodes = self._node_log.pop(review.run_id, [])
                 routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
+            settled = self.reviews.get(review_id) or review
+            trimmed_reply = (reply or "").strip()
+            fallback_reply = (
+                review.draft_reply
+                if decision == "approve"
+                else trimmed_reply
+                if decision == "edit"
+                else trimmed_reply or REJECTED_REPLY
+            )
+            final_response = (
+                (settled.final_reply or "").strip() or str(resumed_state.get("reply") or "").strip() or fallback_reply
+            )
             self._write_trace(
                 {
                     "run_id": review.run_id,
@@ -1080,10 +1124,11 @@ class BizCareOrchestrator:
                     "nodes": nodes,
                     **({"routing": routing} if routing else {}),
                     "tool_calls": [],
-                    "final_response": (reply or "").strip() if decision == "edit" else None,
+                    "token_usage": tokens.as_dict(),
+                    "final_response": final_response,
                 }
             )
-            return self.reviews.get(review_id) or review
+            return settled
         finally:
             workspace_id_var.reset(ws_token)
             trace_id_var.reset(trace_token)
@@ -1663,7 +1708,10 @@ class BizCareOrchestrator:
             no_info=no_info,
         )
         try:
-            review = self.reviewer.review_context(ctx)
+            if config is not None and supports_kwarg(self.reviewer.review_context, "config"):
+                review = self.reviewer.review_context(ctx, config=config)
+            else:
+                review = self.reviewer.review_context(ctx)
         except Exception:  # noqa: BLE001 - fail closed so unreviewed text is never streamed
             logger.debug("Branch-scoped UC-08 partial check failed", exc_info=True)
             return False

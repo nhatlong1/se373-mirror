@@ -26,6 +26,7 @@ from langchain_openai import OpenAIEmbeddings
 from pyvi import ViTokenizer
 
 from core.config import get_settings
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import get_trace_handler
 from observability.pii_masker import mask_sensitive_data
 from services.knowledge.schemas import SparseVector
@@ -43,6 +44,32 @@ SLOW_SLOT_WAIT_WARNING_SECONDS = 30.0
 _HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
 
 
+def _build_embedding_lf_metadata(
+    *,
+    operation: str,
+    batch_size: int,
+    latency_ms: float,
+    status: str,
+    model_name: str | None = None,
+    error: BaseException | str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build bounded, PII-masked metadata for Langfuse embedding observations."""
+    lf_meta: dict[str, Any] = {
+        "operation": operation,
+        "batch_size": batch_size,
+        "latency_ms": round(latency_ms, 2),
+        "status": status,
+    }
+    if model_name:
+        lf_meta["model_name"] = model_name
+    if error is not None:
+        lf_meta["error"] = mask_sensitive_data(str(error))
+    if metadata:
+        lf_meta.update(mask_sensitive_data(metadata))
+    return lf_meta
+
+
 def _emit_embedding_trace(
     trace_callback: Any,
     *,
@@ -53,8 +80,36 @@ def _emit_embedding_trace(
     model_name: str | None = None,
     error: BaseException | str | None = None,
     metadata: dict[str, Any] | None = None,
+    _emit_langfuse: bool = True,
 ) -> None:
-    """Emit structured embedding telemetry to a HelpdeskTraceCallbackHandler, RunnableConfig, or callable hook."""
+    """Emit structured embedding telemetry to Langfuse, HelpdeskTraceCallbackHandler,
+    RunnableConfig, or a callable hook.
+    """
+    if _emit_langfuse:
+        lf_meta = _build_embedding_lf_metadata(
+            operation=operation,
+            batch_size=batch_size,
+            latency_ms=latency_ms,
+            status=status,
+            model_name=model_name,
+            error=error,
+            metadata=metadata,
+        )
+        with langfuse_observation(
+            f"kb.embedding.{operation}",
+            as_type="embedding",
+            model=model_name,
+            metadata=lf_meta,
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": status, "batch_size": batch_size},
+                metadata=lf_meta,
+                level="ERROR" if status == "error" or error is not None else None,
+                status_message=str(error) if error is not None else None,
+            )
+
     if trace_callback is None:
         return
     try:
@@ -560,42 +615,82 @@ class KnowledgeEmbedder:
         for i in range(0, len(formatted_texts), self.batch_size):
             batch = formatted_texts[i : i + self.batch_size]
             t0 = time.perf_counter()
-            try:
-                with self.slot_gate.batch_slot():
-                    batch_vectors = self._retry_embed_call(
-                        "embed_texts",
-                        lambda current_batch=batch: self._client.embed_documents(current_batch),
+            with langfuse_observation(
+                "kb.embedding.embed_texts",
+                as_type="embedding",
+                model=self.model_name,
+                metadata={
+                    "operation": "embed_texts",
+                    "model_name": self.model_name,
+                    "batch_size": len(batch),
+                },
+                trace_callback=trace_callback,
+            ) as lf_obs:
+                try:
+                    with self.slot_gate.batch_slot():
+                        batch_vectors = self._retry_embed_call(
+                            "embed_texts",
+                            lambda current_batch=batch: self._client.embed_documents(current_batch),
+                        )
+                    for vec in batch_vectors:
+                        if len(vec) != TARGET_VECTOR_DIMENSION:
+                            logger.error(
+                                "Embedding dimension mismatch: expected %d, got %d",
+                                TARGET_VECTOR_DIMENSION,
+                                len(vec),
+                            )
+                            raise ValueError(
+                                f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
+                            )
+                except Exception as exc:
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    update_langfuse_observation(
+                        lf_obs,
+                        output={"status": "error", "batch_size": len(batch)},
+                        metadata=_build_embedding_lf_metadata(
+                            operation="embed_texts",
+                            batch_size=len(batch),
+                            latency_ms=elapsed_ms,
+                            status="error",
+                            model_name=self.model_name,
+                            error=exc,
+                        ),
+                        level="ERROR",
+                        status_message=str(exc),
                     )
-                for vec in batch_vectors:
-                    if len(vec) != TARGET_VECTOR_DIMENSION:
-                        logger.error(
-                            "Embedding dimension mismatch: expected %d, got %d",
-                            TARGET_VECTOR_DIMENSION,
-                            len(vec),
-                        )
-                        raise ValueError(
-                            f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
-                        )
-            except Exception as exc:
+                    _emit_embedding_trace(
+                        trace_callback,
+                        operation="embed_texts",
+                        batch_size=len(batch),
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        model_name=self.model_name,
+                        error=exc,
+                        _emit_langfuse=False,
+                    )
+                    raise
+                elapsed = time.perf_counter() - t0
+                elapsed_ms = elapsed * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "success", "batch_size": len(batch)},
+                    metadata=_build_embedding_lf_metadata(
+                        operation="embed_texts",
+                        batch_size=len(batch),
+                        latency_ms=elapsed_ms,
+                        status="success",
+                        model_name=self.model_name,
+                    ),
+                )
                 _emit_embedding_trace(
                     trace_callback,
                     operation="embed_texts",
                     batch_size=len(batch),
-                    latency_ms=(time.perf_counter() - t0) * 1000.0,
-                    status="error",
+                    latency_ms=elapsed_ms,
+                    status="success",
                     model_name=self.model_name,
-                    error=exc,
+                    _emit_langfuse=False,
                 )
-                raise
-            elapsed = time.perf_counter() - t0
-            _emit_embedding_trace(
-                trace_callback,
-                operation="embed_texts",
-                batch_size=len(batch),
-                latency_ms=elapsed * 1000.0,
-                status="success",
-                model_name=self.model_name,
-            )
             if elapsed > 5.0:
                 logger.warning(
                     "Slow embedding batch (op=embed_texts, target=%s, batch_size=%d, elapsed_s=%.2f)",
@@ -606,6 +701,11 @@ class KnowledgeEmbedder:
             all_embeddings.extend(batch_vectors)
 
         return all_embeddings
+
+    def _sparse_model_name(self) -> str:
+        """Return the active sparse embedding model identifier."""
+        raw = getattr(self._sparse_client, "model_name", None)
+        return str(raw) if raw else "sparse_bm25"
 
     @staticmethod
     def _to_sparse_vector(item: Any) -> "SparseVector":
@@ -624,11 +724,17 @@ class KnowledgeEmbedder:
             values=[float(val) for val in values],
         )
 
-    def embed_sparse_texts(self, texts: "Sequence[str]") -> "list[SparseVector]":
+    def embed_sparse_texts(
+        self,
+        texts: "Sequence[str]",
+        *,
+        trace_callback: Any = None,
+    ) -> "list[SparseVector]":
         """Generate sparse BM25 vectors for chunk texts in batches.
 
         Args:
             texts: List of chunk text strings.
+            trace_callback: Optional HelpdeskTraceCallbackHandler, RunnableConfig, or callable span hook.
 
         Returns:
             List of SparseVector objects with indices and values.
@@ -636,20 +742,153 @@ class KnowledgeEmbedder:
         if not texts:
             return []
 
-        prepared_texts = [prepare_sparse_text(t) for t in texts]
-        return [self._to_sparse_vector(item) for item in list(self._sparse_client.embed(prepared_texts))]
+        sparse_model = self._sparse_model_name()
+        batch_size = len(texts)
+        t0 = time.perf_counter()
+        with langfuse_observation(
+            "kb.embedding.embed_sparse_texts",
+            as_type="embedding",
+            model=sparse_model,
+            metadata={
+                "operation": "embed_sparse_texts",
+                "model_name": sparse_model,
+                "batch_size": batch_size,
+            },
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            try:
+                prepared_texts = [prepare_sparse_text(t) for t in texts]
+                vectors = [self._to_sparse_vector(item) for item in list(self._sparse_client.embed(prepared_texts))]
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "batch_size": batch_size},
+                    metadata=_build_embedding_lf_metadata(
+                        operation="embed_sparse_texts",
+                        batch_size=batch_size,
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        model_name=sparse_model,
+                        error=exc,
+                    ),
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                _emit_embedding_trace(
+                    trace_callback,
+                    operation="embed_sparse_texts",
+                    batch_size=batch_size,
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    model_name=sparse_model,
+                    error=exc,
+                    _emit_langfuse=False,
+                )
+                raise
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": "success", "batch_size": batch_size},
+                metadata=_build_embedding_lf_metadata(
+                    operation="embed_sparse_texts",
+                    batch_size=batch_size,
+                    latency_ms=elapsed_ms,
+                    status="success",
+                    model_name=sparse_model,
+                ),
+            )
+            _emit_embedding_trace(
+                trace_callback,
+                operation="embed_sparse_texts",
+                batch_size=batch_size,
+                latency_ms=elapsed_ms,
+                status="success",
+                model_name=sparse_model,
+                _emit_langfuse=False,
+            )
+            return vectors
 
-    def embed_sparse_query(self, query: str) -> "SparseVector":
+    def embed_sparse_query(
+        self,
+        query: str,
+        *,
+        trace_callback: Any = None,
+    ) -> "SparseVector":
         """Generate sparse BM25 vector for a single query string.
 
         Args:
             query: User query text string.
+            trace_callback: Optional HelpdeskTraceCallbackHandler, RunnableConfig, or callable span hook.
 
         Returns:
             SparseVector with unit weights per distinct token.
         """
-        results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(prepare_sparse_text(query))
-        return self._to_sparse_vector(results.__iter__().__next__())
+        sparse_model = self._sparse_model_name()
+        t0 = time.perf_counter()
+        with langfuse_observation(
+            "kb.embedding.embed_sparse_query",
+            as_type="embedding",
+            model=sparse_model,
+            metadata={
+                "operation": "embed_sparse_query",
+                "model_name": sparse_model,
+                "batch_size": 1,
+            },
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            try:
+                results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(prepare_sparse_text(query))
+                vector = self._to_sparse_vector(results.__iter__().__next__())
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "batch_size": 1},
+                    metadata=_build_embedding_lf_metadata(
+                        operation="embed_sparse_query",
+                        batch_size=1,
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        model_name=sparse_model,
+                        error=exc,
+                    ),
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                _emit_embedding_trace(
+                    trace_callback,
+                    operation="embed_sparse_query",
+                    batch_size=1,
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    model_name=sparse_model,
+                    error=exc,
+                    _emit_langfuse=False,
+                )
+                raise
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": "success", "batch_size": 1},
+                metadata=_build_embedding_lf_metadata(
+                    operation="embed_sparse_query",
+                    batch_size=1,
+                    latency_ms=elapsed_ms,
+                    status="success",
+                    model_name=sparse_model,
+                ),
+            )
+            _emit_embedding_trace(
+                trace_callback,
+                operation="embed_sparse_query",
+                batch_size=1,
+                latency_ms=elapsed_ms,
+                status="success",
+                model_name=sparse_model,
+                _emit_langfuse=False,
+            )
+            return vector
 
     def embed_query(
         self,
@@ -670,34 +909,77 @@ class KnowledgeEmbedder:
         """
         formatted_query = self._format_query_text(query, task=task)
         t0 = time.perf_counter()
-        try:
-            with self.slot_gate.query_slot():
-                vec = self._retry_embed_call(
-                    "embed_query",
-                    lambda: self._client.embed_query(formatted_query),
+        with langfuse_observation(
+            "kb.embedding.embed_query",
+            as_type="embedding",
+            model=self.model_name,
+            metadata={
+                "operation": "embed_query",
+                "model_name": self.model_name,
+                "batch_size": 1,
+                "task": task,
+            },
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            try:
+                with self.slot_gate.query_slot():
+                    vec = self._retry_embed_call(
+                        "embed_query",
+                        lambda: self._client.embed_query(formatted_query),
+                    )
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "batch_size": 1},
+                    metadata=_build_embedding_lf_metadata(
+                        operation="embed_query",
+                        batch_size=1,
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        model_name=self.model_name,
+                        error=exc,
+                        metadata={"task": task},
+                    ),
+                    level="ERROR",
+                    status_message=str(exc),
                 )
-        except Exception as exc:
+                _emit_embedding_trace(
+                    trace_callback,
+                    operation="embed_query",
+                    batch_size=1,
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    model_name=self.model_name,
+                    error=exc,
+                    metadata={"task": task},
+                    _emit_langfuse=False,
+                )
+                raise
+            elapsed = time.perf_counter() - t0
+            elapsed_ms = elapsed * 1000.0
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": "success", "batch_size": 1},
+                metadata=_build_embedding_lf_metadata(
+                    operation="embed_query",
+                    batch_size=1,
+                    latency_ms=elapsed_ms,
+                    status="success",
+                    model_name=self.model_name,
+                    metadata={"task": task},
+                ),
+            )
             _emit_embedding_trace(
                 trace_callback,
                 operation="embed_query",
                 batch_size=1,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
-                status="error",
+                latency_ms=elapsed_ms,
+                status="success",
                 model_name=self.model_name,
-                error=exc,
                 metadata={"task": task},
+                _emit_langfuse=False,
             )
-            raise
-        elapsed = time.perf_counter() - t0
-        _emit_embedding_trace(
-            trace_callback,
-            operation="embed_query",
-            batch_size=1,
-            latency_ms=elapsed * 1000.0,
-            status="success",
-            model_name=self.model_name,
-            metadata={"task": task},
-        )
         if elapsed > 5.0:
             logger.warning(
                 "Slow embedding query (op=embed_query, target=%s, task=%s, elapsed_s=%.2f)",

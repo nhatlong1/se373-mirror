@@ -636,3 +636,946 @@ def test_legacy_langsmith_removed_and_env_vars_ignored(monkeypatch: pytest.Monke
     cbs = extract_callbacks(run_cfg)
     assert len(cbs) == 1
     assert isinstance(cbs[0], HelpdeskTraceCallbackHandler)
+
+
+# ---------------------------------------------------------------------------
+# 7. Native Langfuse SDK v3 observations: embeddings, retrieval, FAQ,
+#    IngestionPipeline, KnowledgeService.query, partial review gate, fail-open
+# ---------------------------------------------------------------------------
+
+
+class _RecordingSpan:
+    """In-memory Langfuse SDK v3 observation bound to real OpenTelemetry context for nesting assertions."""
+
+    def __init__(self, record: dict[str, Any], *, fail_on_update: bool = False, fail_on_exit: bool = False) -> None:
+        self.record = record
+        self._fail_on_update = fail_on_update
+        self._fail_on_exit = fail_on_exit
+
+    def update(self, **kwargs: Any) -> _RecordingSpan:
+        if self._fail_on_update:
+            raise RuntimeError("langfuse update outage")
+        self.record["updates"].append(kwargs)
+        for key, value in kwargs.items():
+            self.record[key] = value
+        return self
+
+    def update_trace(self, **kwargs: Any) -> _RecordingSpan:
+        if self._fail_on_update:
+            raise RuntimeError("langfuse update_trace outage")
+        self.record["trace_updates"].append(kwargs)
+        return self
+
+
+class _RecordingLangfuseClient:
+    """Fake Langfuse SDK v3 client using real opentelemetry.context to verify parent-child span nesting."""
+
+    _OTEL_KEY = "test.recording_langfuse.active_span_id"
+    _OTEL_TRACE_KEY = "test.recording_langfuse.active_trace_id"
+
+    def __init__(
+        self,
+        *,
+        fail_on_start: bool = False,
+        fail_on_update: bool = False,
+        fail_on_exit: bool = False,
+    ) -> None:
+        self.observations: list[dict[str, Any]] = []
+        self._counter = 0
+        self._fail_on_start = fail_on_start
+        self._fail_on_update = fail_on_update
+        self._fail_on_exit = fail_on_exit
+
+    def get_current_trace_id(self) -> str | None:
+        from opentelemetry import context as otel_context
+
+        val = otel_context.get_value(self._OTEL_TRACE_KEY)
+        return val if isinstance(val, str) else None
+
+    def start_as_current_observation(
+        self,
+        *,
+        name: str,
+        as_type: str = "span",
+        input: Any = None,
+        metadata: Any = None,
+        model: str | None = None,
+        trace_context: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ):
+        from contextlib import contextmanager
+
+        from opentelemetry import context as otel_context
+
+        if self._fail_on_start:
+            raise RuntimeError("langfuse start outage")
+
+        @contextmanager
+        def _cm():
+            self._counter += 1
+            span_id = f"span-{self._counter}"
+            parent_id = otel_context.get_value(self._OTEL_KEY)
+            active_trace_id = otel_context.get_value(self._OTEL_TRACE_KEY)
+            if isinstance(active_trace_id, str):
+                trace_id = active_trace_id
+            elif trace_context and isinstance(trace_context.get("trace_id"), str):
+                trace_id = trace_context["trace_id"]
+            else:
+                trace_id = f"trace-{self._counter}"
+
+            record: dict[str, Any] = {
+                "id": span_id,
+                "parent_id": parent_id,
+                "trace_id": trace_id,
+                "name": name,
+                "as_type": as_type,
+                "model": model,
+                "input": input,
+                "output": None,
+                "metadata": metadata,
+                "level": None,
+                "status_message": None,
+                "trace_context": trace_context,
+                "updates": [],
+                "trace_updates": [],
+            }
+            self.observations.append(record)
+            ctx = otel_context.set_value(self._OTEL_KEY, span_id)
+            ctx = otel_context.set_value(self._OTEL_TRACE_KEY, trace_id, context=ctx)
+            token = otel_context.attach(ctx)
+            span = _RecordingSpan(
+                record,
+                fail_on_update=self._fail_on_update,
+                fail_on_exit=self._fail_on_exit,
+            )
+            try:
+                yield span
+            finally:
+                otel_context.detach(token)
+                if self._fail_on_exit:
+                    raise RuntimeError("langfuse exit outage")
+
+        return _cm()
+
+    def flush(self) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+
+def _enable_langfuse_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-obs-12345678")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-obs-87654321")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+
+
+def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from services.knowledge.embedder import KnowledgeEmbedder, _emit_embedding_trace
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeSparseResult:
+        def __init__(self) -> None:
+            self.indices = [1, 2]
+            self.values = [0.5, 1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def embed(self, texts: list[str]):
+            return [_FakeSparseResult() for _ in texts]
+
+        def query_embed(self, query: str):
+            return iter([_FakeSparseResult()])
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        batch_size=2,
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_documents.return_value = [[0.1] * 768, [0.2] * 768]
+    embedder._client.embed_query.return_value = [0.3] * 768
+
+    local_handler = HelpdeskTraceCallbackHandler(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-emb",
+        run_id="run-emb",
+        base_dir=str(tmp_path),
+    )
+    callable_events: list[dict[str, Any]] = []
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        embedder.embed_texts(["Chunk body secret 0901234567", "Chunk 2"], trace_callback=local_handler)
+        embedder.embed_query("Gọi 0901234567 để đặt hoa", trace_callback=callable_events.append)
+        embedder.embed_sparse_texts(["Chunk A", "Chunk B"], trace_callback=local_handler)
+        embedder.embed_sparse_query("hoa hồng", trace_callback=callable_events.append)
+
+        # Error path masks PII/secrets in Langfuse observation
+        embedder._client.embed_query.side_effect = RuntimeError(
+            "Upstream failed for 0901234567 with sk-lf-secretkey12345678"  # pragma: allowlist secret
+        )
+        with pytest.raises(RuntimeError):
+            embedder.embed_query("test error", trace_callback=callable_events.append)
+
+        # Direct _emit_embedding_trace without trace_callback still emits Langfuse observation
+        _emit_embedding_trace(
+            None,
+            operation="custom_embed",
+            batch_size=3,
+            latency_ms=12.5,
+            status="success",
+            model_name="test-dense-embed",
+        )
+
+    assert len(lf_client.observations) == 6
+    by_name = [obs["name"] for obs in lf_client.observations]
+    assert by_name == [
+        "kb.embedding.embed_texts",
+        "kb.embedding.embed_query",
+        "kb.embedding.embed_sparse_texts",
+        "kb.embedding.embed_sparse_query",
+        "kb.embedding.embed_query",
+        "kb.embedding.custom_embed",
+    ]
+    assert all(obs["as_type"] == "embedding" for obs in lf_client.observations)
+
+    # Raw chunk body must not appear in Langfuse embedding span attributes
+    dense_batch_obs = lf_client.observations[0]
+    assert "Chunk body secret" not in str(dense_batch_obs)
+    assert dense_batch_obs["model"] == "test-dense-embed"
+    assert dense_batch_obs["metadata"]["batch_size"] == 2
+    assert dense_batch_obs["metadata"]["status"] == "success"
+
+    sparse_batch_obs = lf_client.observations[2]
+    assert sparse_batch_obs["model"] == "test-bm25"
+    assert sparse_batch_obs["metadata"]["batch_size"] == 2
+
+    # Masked error in Langfuse observation
+    err_obs = lf_client.observations[4]
+    assert err_obs["level"] == "ERROR"
+    assert "0901234567" not in (err_obs["status_message"] or "")
+    assert "sk-lf-secretkey12345678" not in (err_obs["status_message"] or "")  # pragma: allowlist secret
+    assert REDACTED_PHONE in (err_obs["status_message"] or "")
+    assert REDACTED_SECRET in (err_obs["status_message"] or "")
+
+    # Backward-compatible callable hook & local JSONL handler both received events
+    assert [ev["operation"] for ev in callable_events] == ["embed_query", "embed_sparse_query", "embed_query"]
+    assert any(ev.get("operation") == "embed_texts" for ev in local_handler.embedding_calls)
+    assert any(ev.get("operation") == "embed_sparse_texts" for ev in local_handler.embedding_calls)
+
+
+def test_retriever_emits_nested_langfuse_spans_for_query_and_read_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from services.knowledge.embedder import KnowledgeEmbedder
+    from services.knowledge.retriever import KnowledgeRetriever
+    from services.knowledge.schemas import ChunkMetadata, DocType
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeSparseResult:
+        indices = [1]
+        values = [1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def embed(self, texts: list[str]):
+            return [_FakeSparseResult() for _ in texts]
+
+        def query_embed(self, query: str):
+            return iter([_FakeSparseResult()])
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+
+    meta = ChunkMetadata(
+        doc_id="faq/shipping.md",
+        content_sha256="a" * 64,
+        version=1,
+        title="Chính sách giao hàng",
+        doc_type=DocType.MARKDOWN,
+        location="Giao hàng",
+        heading_path=["Giao hàng"],
+        chunk_index=0,
+        chunk_count=1,
+        embedding_model="test-dense-embed",
+        indexed_at="2026-01-01T00:00:00Z",
+        page_content="RAW_CHUNK_BODY_SHOULD_STAY_OUT_OF_LANGFUSE",
+    )
+    scored_point = MagicMock()
+    scored_point.id = "pt-1"
+    scored_point.payload = meta.model_dump()
+    scored_point.vector = {"dense": [1.0] + [0.0] * 767}
+
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = [scored_point]
+    mock_vs.scroll_document_chunks.return_value = [MagicMock(id="pt-1", payload=meta.model_dump())]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=embedder)
+    local_handler = HelpdeskTraceCallbackHandler(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-ret",
+        run_id="run-ret",
+        base_dir=str(tmp_path),
+    )
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        res = retriever.query(
+            workspace_id="moc-mien-florist",
+            query_text="Phí ship cho số 0901234567 là bao nhiêu?",
+            top_k=3,
+            relevance_threshold=0.5,
+            trace_callback=local_handler,
+        )
+        read_res = retriever.read_chunks(
+            workspace_id="moc-mien-florist",
+            doc_id="faq/shipping.md",
+            start_chunk=0,
+            limit=2,
+            trace_callback=local_handler,
+        )
+
+    assert len(res.chunks) == 1
+    assert len(read_res.chunks) == 1
+
+    obs_by_name = {obs["name"]: obs for obs in lf_client.observations}
+    assert "kb.retrieve" in obs_by_name
+    assert "kb.embedding.embed_query" in obs_by_name
+    assert "kb.embedding.embed_sparse_query" in obs_by_name
+    assert "kb.read_chunks" in obs_by_name
+
+    ret_obs = obs_by_name["kb.retrieve"]
+    assert ret_obs["as_type"] == "retriever"
+    assert "0901234567" not in str(ret_obs["input"])
+    assert REDACTED_PHONE in str(ret_obs["input"])
+    assert ret_obs["output"]["documents_count"] == 1
+    assert ret_obs["metadata"]["scores"] == [1.0]
+    assert "RAW_CHUNK_BODY_SHOULD_STAY_OUT_OF_LANGFUSE" not in str(ret_obs)
+
+    # Dense and sparse query embedding spans must nest directly under kb.retrieve
+    assert obs_by_name["kb.embedding.embed_query"]["parent_id"] == ret_obs["id"]
+    assert obs_by_name["kb.embedding.embed_sparse_query"]["parent_id"] == ret_obs["id"]
+    assert obs_by_name["kb.embedding.embed_query"]["trace_id"] == ret_obs["trace_id"]
+
+    # Local JSONL handler still recorded both retrieval and embedding events
+    assert local_handler.rag_retrieval is not None
+    assert local_handler.rag_retrieval["documents_count"] == 1
+    assert any(ev.get("operation") == "embed_query" for ev in local_handler.embedding_calls)
+    assert any(ev.get("operation") == "embed_sparse_query" for ev in local_handler.embedding_calls)
+
+
+def test_faq_agent_propagates_child_config_and_nests_retrieval_under_turn_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from langchain_core.messages import AIMessage
+
+    from agents.uc02_faq.agent import FaqAgent
+    from services.knowledge.embedder import KnowledgeEmbedder
+    from services.knowledge.retriever import KnowledgeRetriever
+    from services.knowledge.schemas import ChunkMetadata, DocType
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeSparseResult:
+        indices = [1]
+        values = [1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def query_embed(self, query: str):
+            return iter([_FakeSparseResult()])
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+
+    meta = ChunkMetadata(
+        doc_id="faq/hours.md",
+        content_sha256="b" * 64,
+        version=1,
+        title="Giờ mở cửa",
+        doc_type=DocType.MARKDOWN,
+        location="Giờ mở cửa",
+        heading_path=["Giờ mở cửa"],
+        chunk_index=0,
+        chunk_count=1,
+        embedding_model="test-dense-embed",
+        indexed_at="2026-01-01T00:00:00Z",
+        page_content="Shop mở cửa từ 08:00 đến 21:00 mỗi ngày.",
+    )
+    scored_point = MagicMock()
+    scored_point.id = "pt-hours"
+    scored_point.payload = meta.model_dump()
+    scored_point.vector = {"dense": [1.0] + [0.0] * 767}
+
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = [scored_point]
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=embedder)
+
+    class _StubBound:
+        def invoke(self, _messages: Any, *, config: Any = None) -> AIMessage:
+            return AIMessage(content="", tool_calls=[])
+
+    class _StubStructured:
+        def invoke(self, _messages: Any, *, config: Any = None) -> dict[str, Any]:
+            return {
+                "answerable": True,
+                "answer": "Dạ shop mở cửa từ 08:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [{"source": 1, "quote": "Shop mở cửa từ 08:00 đến 21:00 mỗi ngày."}],
+            }
+
+    class _StubLLM:
+        def bind_tools(self, _tools: Any) -> _StubBound:
+            return _StubBound()
+
+        def with_structured_output(self, _schema: Any) -> _StubStructured:
+            return _StubStructured()
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
+    ):
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-faq-lf",
+            run_id="run-faq-lf",
+            base_dir=str(tmp_path),
+        )
+        agent = FaqAgent(
+            workspace_id="moc-mien-florist",
+            retriever=retriever,
+            llm=_StubLLM(),
+            business_name="Mộc Miên",
+        )
+        with lf_client.start_as_current_observation(name="chat.turn", as_type="span"):
+            res = agent.answer("Shop mở cửa từ mấy giờ mỗi ngày?", config=cfg)
+
+    assert res["no_info"] is False
+    turn_span = next(o for o in lf_client.observations if o["name"] == "chat.turn")
+    ret_span = next(o for o in lf_client.observations if o["name"] == "kb.retrieve")
+    dense_span = next(o for o in lf_client.observations if o["name"] == "kb.embedding.embed_query")
+    sparse_span = next(o for o in lf_client.observations if o["name"] == "kb.embedding.embed_sparse_query")
+
+    assert ret_span["parent_id"] == turn_span["id"]
+    assert dense_span["parent_id"] == ret_span["id"]
+    assert sparse_span["parent_id"] == ret_span["id"]
+    assert ret_span["trace_id"] == turn_span["trace_id"]
+
+    handler = get_trace_handler(cfg)
+    assert handler is not None
+    assert handler.rag_retrieval is not None
+    assert handler.rag_retrieval["documents_count"] == 1
+    assert any(ev.get("operation") == "embed_query" for ev in handler.embedding_calls)
+
+
+def test_ingestion_pipeline_ingest_reindex_rollback_emit_root_traces_and_nested_embeddings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from services.knowledge.embedder import KnowledgeEmbedder
+    from services.knowledge.pipeline import IngestionPipeline
+    from services.knowledge.schemas import (
+        DocType,
+        DocumentManifest,
+        DocumentMetadata,
+        DocumentState,
+        IngestionStatus,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeSparseResult:
+        indices = [1, 2]
+        values = [0.5, 1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def embed(self, texts: list[str]):
+            return [_FakeSparseResult() for _ in texts]
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_documents.side_effect = lambda batch: [[0.1] * 768 for _ in batch]
+
+    doc_root = tmp_path / "docs"
+    doc_root.mkdir()
+    doc_file = doc_root / "policy.md"
+    raw_content = "# Policy\n\nSECRET_CHUNK_BODY_MUST_NOT_LEAK_TO_LANGFUSE\n"
+    doc_file.write_text(raw_content, encoding="utf-8")
+
+    mock_doc_store = MagicMock()
+    mock_doc_store.get_doc_key.return_value = "policy-key"
+    mock_doc_store.get_manifest.return_value = None
+    mock_doc_store.check_ingest_candidate.return_value = (1, False, None)
+    mock_doc_store.read_version_content.return_value = raw_content.encode("utf-8")
+    mock_doc_store.get_version_metadata.return_value = DocumentMetadata(
+        doc_id="policy.md",
+        doc_key="policy-key",
+        filename="policy.md",
+        doc_type=DocType.MARKDOWN,
+        title="Policy",
+        version=1,
+        sha256="c" * 64,
+        size_bytes=len(raw_content),
+        content_key="documents/policy-key/versions/000001/content",
+        created_by="admin",
+        created_at="2026-01-01T00:00:00Z",
+    )
+
+    mock_vs = MagicMock()
+    pipeline = IngestionPipeline(
+        document_store=mock_doc_store,
+        vector_store=mock_vs,
+        embedder=embedder,
+    )
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        ingest_status = pipeline.ingest(
+            file_path=doc_file,
+            workspace_id="moc-mien-florist",
+            actor="admin-1",
+            ingestion_root=doc_root,
+        )
+        assert ingest_status.status == IngestionStatus.ACTIVE
+
+        mock_doc_store.get_manifest.return_value = DocumentManifest(
+            workspace_id="moc-mien-florist",
+            doc_id="policy.md",
+            doc_key="policy-key",
+            doc_type=DocType.MARKDOWN,
+            state=DocumentState.ACTIVE,
+            active_version=2,
+            latest_version=2,
+            indexed_version=2,
+            active_sha256="c" * 64,
+            latest_sha256="c" * 64,
+            created_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+        )
+        reindex_status = pipeline.reindex(
+            workspace_id="moc-mien-florist",
+            doc_id="policy.md",
+            actor="admin-1",
+        )
+        assert reindex_status.status == IngestionStatus.ACTIVE
+
+        rollback_status = pipeline.rollback(
+            workspace_id="moc-mien-florist",
+            doc_id="policy.md",
+            target_version=1,
+            actor="admin-1",
+            reason="revert test",
+        )
+        assert rollback_status.status == IngestionStatus.ACTIVE
+
+    # Verify each operation opened its own root trace with nested kb.embed_chunks -> dense & sparse embeddings
+    for op in ("ingest", "reindex", "rollback"):
+        root = next(o for o in lf_client.observations if o["name"] == f"kb.{op}")
+        assert root["parent_id"] is None
+        assert root["metadata"]["workspace_id"] == "moc-mien-florist"
+        assert root["metadata"]["operation"] == op
+        assert root["metadata"]["doc_id"] == "policy.md"
+        assert any("ws:moc-mien-florist" in (u.get("tags") or []) for u in root["trace_updates"])
+        assert any(f"op:{op}" in (u.get("tags") or []) for u in root["trace_updates"])
+
+        embed_chunks = next(
+            o for o in lf_client.observations if o["name"] == "kb.embed_chunks" and o["parent_id"] == root["id"]
+        )
+        dense_child = next(
+            o
+            for o in lf_client.observations
+            if o["name"] == "kb.embedding.embed_texts" and o["parent_id"] == embed_chunks["id"]
+        )
+        sparse_child = next(
+            o
+            for o in lf_client.observations
+            if o["name"] == "kb.embedding.embed_sparse_texts" and o["parent_id"] == embed_chunks["id"]
+        )
+        assert dense_child["trace_id"] == root["trace_id"]
+        assert sparse_child["trace_id"] == root["trace_id"]
+
+    # Bounded metadata: raw chunk body must never appear in any Langfuse observation
+    assert "SECRET_CHUNK_BODY_MUST_NOT_LEAK_TO_LANGFUSE" not in str(lf_client.observations)
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_query_propagates_otel_context_across_executor(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from services.knowledge.embedder import KnowledgeEmbedder
+    from services.knowledge.retriever import KnowledgeRetriever
+    from services.knowledge.schemas import ChunkMetadata, DocType, QueryStatus
+    from services.knowledge.service import KnowledgeService
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeSparseResult:
+        indices = [1]
+        values = [1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def query_embed(self, query: str):
+            return iter([_FakeSparseResult()])
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+
+    meta = ChunkMetadata(
+        doc_id="faq/warranty.md",
+        content_sha256="d" * 64,
+        version=1,
+        title="Bảo hành",
+        doc_type=DocType.MARKDOWN,
+        location="Bảo hành",
+        heading_path=["Bảo hành"],
+        chunk_index=0,
+        chunk_count=1,
+        embedding_model="test-dense-embed",
+        indexed_at="2026-01-01T00:00:00Z",
+        page_content="Bảo hành 7 ngày.",
+    )
+    scored_point = MagicMock()
+    scored_point.id = "pt-w"
+    scored_point.payload = meta.model_dump()
+    scored_point.vector = {"dense": [1.0] + [0.0] * 767}
+
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = [scored_point]
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=embedder)
+
+    mock_pipeline = MagicMock()
+    mock_pipeline.dry_run = False
+    service = KnowledgeService(
+        retriever=retriever,
+        pipeline=mock_pipeline,
+    )
+    try:
+        with patch("langfuse.Langfuse", return_value=lf_client):
+            # 1. Standalone query -> opens root kb.query trace and nests worker-thread spans
+            result = await service.query(
+                workspace_id="moc-mien-florist",
+                query_text="Chính sách bảo hành cho 0901234567?",
+                top_k=3,
+                relevance_threshold=0.5,
+            )
+            assert result.status == QueryStatus.RETRIEVED
+
+            # 2. Query inside an active parent trace -> does not open a duplicate root kb.query span
+            with lf_client.start_as_current_observation(name="parent.request", as_type="span"):
+                nested_result = await service.query(
+                    workspace_id="moc-mien-florist",
+                    query_text="Chính sách bảo hành?",
+                    top_k=3,
+                    relevance_threshold=0.5,
+                )
+                assert nested_result.status == QueryStatus.RETRIEVED
+    finally:
+        await service.close()
+
+    kb_queries = [o for o in lf_client.observations if o["name"] == "kb.query"]
+    assert len(kb_queries) == 1
+    root = kb_queries[0]
+    assert root["parent_id"] is None
+    assert "0901234567" not in str(root["input"])
+    assert REDACTED_PHONE in str(root["input"])
+    assert root["output"]["documents_count"] == 1
+
+    # Worker-thread retrieval and embedding spans nested inside root kb.query
+    ret_first = next(o for o in lf_client.observations if o["name"] == "kb.retrieve" and o["parent_id"] == root["id"])
+    emb_first = next(
+        o
+        for o in lf_client.observations
+        if o["name"] == "kb.embedding.embed_query" and o["parent_id"] == ret_first["id"]
+    )
+    assert ret_first["trace_id"] == root["trace_id"]
+    assert emb_first["trace_id"] == root["trace_id"]
+
+    # Second call nested directly under parent.request without creating a duplicate kb.query root
+    parent_span = next(o for o in lf_client.observations if o["name"] == "parent.request")
+    ret_second = next(
+        o for o in lf_client.observations if o["name"] == "kb.retrieve" and o["parent_id"] == parent_span["id"]
+    )
+    assert ret_second["trace_id"] == parent_span["trace_id"]
+
+
+def test_partial_review_gate_propagates_child_config_to_reviewer_and_brand_voice(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    from agents.uc08_reviewer.agent import (
+        ExtractedBrandVoiceRules,
+        ExtractedPolicyRules,
+        ReplyReview,
+        ReviewContext,
+        ReviewerAgent,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    seen_review_configs: list[Any] = []
+    seen_brand_voice_configs: list[Any] = []
+
+    class _FakeReviewerLLM:
+        def with_structured_output(self, schema: Any):
+            class _Structured:
+                def invoke(self, _messages: Any, *, config: Any = None):
+                    seen_review_configs.append(config)
+                    # Simulate LangChain callback dispatch for token accounting & Langfuse/local tracing
+                    cbs = extract_callbacks(config)
+                    llm_result = LLMResult(
+                        generations=[[ChatGeneration(message=AIMessage(content="ok"))]],
+                        llm_output={
+                            "token_usage": {
+                                "prompt_tokens": 120,
+                                "completion_tokens": 35,
+                                "total_tokens": 155,
+                            },
+                            "model_name": "test-reviewer-model",
+                        },
+                    )
+                    run_uid = uuid.uuid4()
+                    for cb in cbs:
+                        if hasattr(cb, "on_llm_start"):
+                            cb.on_llm_start({"name": "test-reviewer-model"}, ["prompt"], run_id=run_uid)
+                        if hasattr(cb, "on_llm_end"):
+                            cb.on_llm_end(llm_result, run_id=run_uid)
+                    if schema is ReplyReview:
+                        return ReplyReview(verdict="approve", findings=[])
+                    if schema is ExtractedBrandVoiceRules:
+                        seen_brand_voice_configs.append(config)
+                        return ExtractedBrandVoiceRules()
+                    return ExtractedPolicyRules()
+
+            return _Structured()
+
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist", llm=cast(Any, _FakeReviewerLLM()))
+
+    # Build minimal orchestrator with real ReviewerAgent enabled
+    orch = _build_review_orchestrator(tmp_path)
+    orch.enable_reviewer = True
+    orch.reviewer = reviewer
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
+        patch(
+            "agents.uc08_reviewer.agent.extract_policy_rules",
+            return_value=ExtractedPolicyRules(),
+        ),
+        patch(
+            "agents.uc08_reviewer.agent.extract_brand_voice_rules",
+            side_effect=lambda ws, bv, *, llm=None, session_id=None, config=None: (
+                seen_brand_voice_configs.append(config) or ExtractedBrandVoiceRules()
+            ),
+        ),
+    ):
+        tokens = TokenUsageCounter()
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-partial-gate",
+            run_id="run-partial-gate",
+            base_dir=str(tmp_path),
+            extra_callbacks=[tokens],
+        )
+        state: dict[str, Any] = {
+            "session_id": "conv-partial-gate",
+            "run_id": "run-partial-gate",
+            "input": {"message": "Shop mở cửa mấy giờ?", "history": []},
+        }
+        passed = orch._branch_passes_partial_gate(
+            cast(Any, state),
+            "Dạ shop mở cửa từ 08:00 đến 21:00 mỗi ngày ạ.",
+            intent={"intents": ["faq"], "primary_intent": "faq", "sentiment": "neutral"},
+            review_triggers=frozenset(),
+            config=cfg,
+        )
+
+    assert passed is True
+    assert len(seen_review_configs) >= 1
+    assert all(c is not None for c in seen_review_configs)
+    assert len(seen_brand_voice_configs) >= 1
+    assert all(c is not None for c in seen_brand_voice_configs)
+
+    # Verify Langfuse callback, local JSONL handler, and token counter all propagated
+    review_cbs = extract_callbacks(seen_review_configs[-1])
+    assert any(isinstance(cb, _FakeLangfuseCallbackHandler) for cb in review_cbs)
+    assert any(isinstance(cb, HelpdeskTraceCallbackHandler) for cb in review_cbs)
+    assert tokens in review_cbs
+    assert tokens.prompt_tokens == 120
+    assert tokens.completion_tokens == 35
+    assert tokens.prompt_tokens + tokens.completion_tokens == 155
+
+    handler = get_trace_handler(cfg)
+    assert handler is not None
+    assert handler.token_usage["prompt_tokens"] >= 120
+    assert handler.token_usage["completion_tokens"] >= 35
+
+    # Direct _check_brand_voice call also forwards explicit config to extract_brand_voice_rules
+    direct_bv_configs: list[Any] = []
+    with patch(
+        "agents.uc08_reviewer.agent.extract_brand_voice_rules",
+        side_effect=lambda ws, bv, *, llm=None, session_id=None, config=None: (
+            direct_bv_configs.append(config) or ExtractedBrandVoiceRules()
+        ),
+    ):
+        ctx = ReviewContext(
+            workspace_id="moc-mien-florist",
+            session_id="conv-bv",
+            customer_message="hi",
+            draft="Dạ shop hỗ trợ anh/chị ngay ạ.",
+        )
+        reviewer._check_brand_voice(ctx, config=cfg)
+    assert direct_bv_configs == [cfg]
+
+
+@pytest.mark.asyncio
+async def test_langfuse_disabled_and_outage_fail_open_across_kb_and_embeddings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from services.knowledge.embedder import KnowledgeEmbedder
+    from services.knowledge.pipeline import IngestionPipeline
+    from services.knowledge.retriever import KnowledgeRetriever
+    from services.knowledge.schemas import ChunkMetadata, DocType, IngestionStatus, QueryStatus
+    from services.knowledge.service import KnowledgeService
+
+    class _FakeSparseResult:
+        indices = [1]
+        values = [1.0]
+
+    class _FakeSparseClient:
+        model_name = "test-bm25"
+
+        def embed(self, texts: list[str]):
+            return [_FakeSparseResult() for _ in texts]
+
+        def query_embed(self, query: str):
+            return iter([_FakeSparseResult()])
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="test-dense-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=_FakeSparseClient(),
+        use_task_prompting=False,
+    )
+    embedder._client = MagicMock()
+    embedder._client.embed_documents.side_effect = lambda batch: [[0.1] * 768 for _ in batch]
+    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+
+    meta = ChunkMetadata(
+        doc_id="faq/failopen.md",
+        content_sha256="e" * 64,
+        version=1,
+        title="Fail open",
+        doc_type=DocType.MARKDOWN,
+        location="Fail open",
+        heading_path=["Fail open"],
+        chunk_index=0,
+        chunk_count=1,
+        embedding_model="test-dense-embed",
+        indexed_at="2026-01-01T00:00:00Z",
+        page_content="Nội dung test fail-open.",
+    )
+    scored_point = MagicMock()
+    scored_point.id = "pt-fo"
+    scored_point.payload = meta.model_dump()
+    scored_point.vector = {"dense": [1.0] + [0.0] * 767}
+
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = [scored_point]
+    mock_vs.scroll_document_chunks.return_value = [MagicMock(id="pt-fo", payload=meta.model_dump())]
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=embedder)
+
+    doc_root = tmp_path / "docs_fo"
+    doc_root.mkdir()
+    doc_file = doc_root / "failopen.md"
+    doc_file.write_text("# Title\n\nBody text.\n", encoding="utf-8")
+
+    mock_doc_store = MagicMock()
+    mock_doc_store.get_manifest.return_value = None
+    mock_doc_store.check_ingest_candidate.return_value = (1, False, None)
+    pipeline = IngestionPipeline(document_store=mock_doc_store, vector_store=mock_vs, embedder=embedder)
+    service = KnowledgeService(
+        retriever=retriever,
+        pipeline=pipeline,
+    )
+
+    try:
+        # Case A: LANGFUSE_ENABLED=false
+        monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+        assert len(embedder.embed_texts(["a"])) == 1
+        assert len(embedder.embed_sparse_texts(["a"])) == 1
+        query_res = await service.query("moc-mien-florist", "test?", relevance_threshold=0.5)
+        assert query_res.status == QueryStatus.RETRIEVED
+        assert len(retriever.read_chunks("moc-mien-florist", "faq/failopen.md").chunks) == 1
+        assert pipeline.ingest(doc_file, "moc-mien-florist", "admin", doc_root).status == IngestionStatus.ACTIVE
+
+        # Case B: Langfuse enabled but start/update/exit raise RuntimeError
+        _enable_langfuse_env(monkeypatch)
+        for broken_client in (
+            _RecordingLangfuseClient(fail_on_start=True),
+            _RecordingLangfuseClient(fail_on_update=True, fail_on_exit=True),
+        ):
+            reset_langfuse_client()
+            with patch("langfuse.Langfuse", return_value=broken_client):
+                assert len(embedder.embed_texts(["a"])) == 1
+                assert len(embedder.embed_sparse_texts(["a"])) == 1
+                assert (
+                    await service.query("moc-mien-florist", "test outage?", relevance_threshold=0.5)
+                ).status == QueryStatus.RETRIEVED
+                assert len(retriever.read_chunks("moc-mien-florist", "faq/failopen.md").chunks) == 1
+                assert pipeline.ingest(doc_file, "moc-mien-florist", "admin", doc_root).status == IngestionStatus.ACTIVE
+    finally:
+        await service.close()
