@@ -31,7 +31,7 @@ from memory.sanitizer import sanitize_text, scan_for_unmasked_pii
 from memory.state import ConversationState
 from memory.thread import assert_tenant_access
 from observability.middleware import create_traced_config
-from observability.trace_writer import ExternalTraceClientRegistry, ManagedTraceWriter
+from observability.trace_writer import ManagedTraceWriter
 from schemas.auth import UserRole, WorkspaceCreateRequest
 from services.auth import AuthService
 from services.knowledge.admission import QueueFullError
@@ -305,19 +305,8 @@ def test_broad_except_handlers_emit_exc_info_across_audited_modules(
         writer.flush(timeout=2.0)
         writer.shutdown(timeout=2.0)
 
-        registry = ExternalTraceClientRegistry()
-
-        class _BrokenClient:
-            def flush(self) -> None:
-                raise RuntimeError("exporter flush crash")
-
-        broken_client = _BrokenClient()
-        registry.register(broken_client)
-        registry.flush_all(timeout=2.0)
-
     warn_tw = [r for r in caplog.records if r.levelno == logging.WARNING and r.exc_info]
     assert any("Background trace write failed" in r.getMessage() for r in warn_tw)
-    assert any("External trace client _BrokenClient flush failed" in r.getMessage() for r in warn_tw)
 
     # 4d. main.py lifespan startup & shutdown warning logs
     fake_ks = MagicMock()
@@ -339,7 +328,6 @@ def test_broad_except_handlers_emit_exc_info_across_audited_modules(
         patch("main.verify_langfuse_auth", side_effect=RuntimeError("lf startup err")),
         patch("main.shutdown_trace_writer", side_effect=RuntimeError("tw shutdown err")),
         patch("main.flush_and_shutdown_langfuse", side_effect=RuntimeError("lf shutdown err")),
-        patch("main.flush_external_trace_clients", side_effect=RuntimeError("ext shutdown err")),
         caplog.at_level(logging.WARNING, logger="main"),
     ):
         caplog.clear()
@@ -349,7 +337,6 @@ def test_broad_except_handlers_emit_exc_info_across_audited_modules(
     assert any("Langfuse startup verification skipped" in r.getMessage() for r in main_warns)
     assert any("Error shutting down trace writer" in r.getMessage() for r in main_warns)
     assert any("Error shutting down Langfuse client" in r.getMessage() for r in main_warns)
-    assert any("Error flushing external trace clients" in r.getMessage() for r in main_warns)
 
     # 4e. uc03_agent/agent.py grounding check failure warning
     mock_llm = MagicMock()

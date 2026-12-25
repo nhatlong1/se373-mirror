@@ -4,7 +4,7 @@ This document provides a catalogue of HTTP endpoints exposed by the BizCare back
 
 ## Endpoint catalogue
 
-The service exposes 64 canonical operations across 55 route paths. Every `/api/v1/*` route also mounts at `/api/*`; the table lists the canonical route as the source of truth.
+The service exposes 60 canonical operations across 51 route paths. Every `/api/v1/*` route also mounts at `/api/*`; the table lists the canonical route as the source of truth.
 
 | Method | Canonical route | Alias route | Description | Request schema | Response schema |
 |---|---|---|---|---|---|
@@ -43,8 +43,6 @@ The service exposes 64 canonical operations across 55 route paths. Every `/api/v
 | GET | `/api/v1/portal/business` | `/api/portal/business` | S7: cấu hình doanh nghiệp | None | BusinessConfigView |
 | PUT | `/api/v1/portal/business` | `/api/portal/business` | S7: lưu cấu hình doanh nghiệp | BusinessConfig | BusinessConfigView |
 | GET | `/api/v1/portal/dashboard` | `/api/portal/dashboard` | S10: dashboard thống kê | None | JSON object |
-| GET | `/api/v1/portal/evals` | `/api/portal/evals` | S10: danh sách lần chạy eval | None | JSON object |
-| GET | `/api/v1/portal/evals/{tag}/{stamp}` | `/api/portal/evals/{tag}/{stamp}` | S10: chi tiết một lần chạy eval | None | JSON object |
 | GET | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: trạng thái kết nối fanpage | None | FanpageView |
 | PUT | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: lưu fanpage + token (mã hoá phía server) | FanpageUpdate | FanpageView |
 | DELETE | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: gỡ kết nối fanpage | None | FanpageView |

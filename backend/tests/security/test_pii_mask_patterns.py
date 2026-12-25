@@ -496,3 +496,93 @@ def test_mask_sensitive_payload_masks_compacted_summary_system_message_but_skips
         assert scan_for_unmasked_sensitive_data(str(masked_summary.content)) == []
     finally:
         pm.clear_pii_caches()
+
+
+def test_mask_dict_value_by_key_and_local_vs_comprehensive_parity(monkeypatch):
+    from security.hook import mask_for_log
+    from security.pii_mask import _mask_dict_value_by_key, mask_payload_local
+    from utils import pii_mask as pm
+
+    pm.clear_pii_caches()
+    remote_calls: list[str] = []
+
+    class TrackingClient:
+        def predict(self, text: str):
+            remote_calls.append(text)
+            return [], 0.0
+
+    monkeypatch.setattr(pm, "_client", TrackingClient())
+    try:
+        # Cover every branch of _mask_dict_value_by_key and verify parity between
+        # mask_payload_local and mask_sensitive_payload.
+        branch_cases: list[tuple[str, object, str | None, object]] = [
+            # 1. CCCD keys
+            ("cccd", "079201012345", REDACTED_CCCD, REDACTED_CCCD),
+            ("so_cccd", "079201012345", REDACTED_CCCD, REDACTED_CCCD),
+            ("citizen_id", "079201012345", REDACTED_CCCD, REDACTED_CCCD),
+            # 2. Card / bank account keys
+            ("card", "9704151234567890", REDACTED_CARD, REDACTED_CARD),
+            ("card_number", "9704151234567890", REDACTED_CARD, REDACTED_CARD),
+            ("so_the", "9704151234567890", REDACTED_CARD, REDACTED_CARD),
+            ("bank_account", "19036789123456", REDACTED_CARD, REDACTED_CARD),
+            ("so_tai_khoan", "19036789123456", REDACTED_CARD, REDACTED_CARD),
+            # 3. OTP keys
+            ("otp", "123456", REDACTED_OTP, REDACTED_OTP),
+            ("user_otp_code", "654321", REDACTED_OTP, REDACTED_OTP),
+            ("ma_otp", "987654", REDACTED_OTP, REDACTED_OTP),
+            ("verification_code", "456789", REDACTED_OTP, REDACTED_OTP),
+            # 4. Password keys
+            ("password", "inert-pass-1", REDACTED_PASSWORD, REDACTED_PASSWORD),  # pragma: allowlist secret
+            ("db_password", "inert-pass-2", REDACTED_PASSWORD, REDACTED_PASSWORD),  # pragma: allowlist secret
+            ("pass", "inert-pass-3", REDACTED_PASSWORD, REDACTED_PASSWORD),  # pragma: allowlist secret
+            ("mat_khau", "inert-pass-4", REDACTED_PASSWORD, REDACTED_PASSWORD),  # pragma: allowlist secret
+            # 5. SENSITIVE_DICT_KEYS, secret substrings, and "key" prefix/substring rules
+            ("auth_token", "tok-123", REDACTED_SECRET, REDACTED_SECRET),
+            ("authorization", "Bearer tok-123", REDACTED_SECRET, REDACTED_SECRET),
+            ("health_info", "allergy", REDACTED_SECRET, REDACTED_SECRET),
+            ("custom_access_token", "tok-456", REDACTED_SECRET, REDACTED_SECRET),
+            ("service_api_key", "val-1", REDACTED_SECRET, REDACTED_SECRET),
+            ("oauth_client_secret", "val-2", REDACTED_SECRET, REDACTED_SECRET),
+            ("fb_app_secret", "val-3", REDACTED_SECRET, REDACTED_SECRET),
+            ("rsa_private_key", "val-4", REDACTED_SECRET, REDACTED_SECRET),
+            ("jwt_secret", "val-5", REDACTED_SECRET, REDACTED_SECRET),
+            ("key", "sk-short", REDACTED_SECRET, REDACTED_SECRET),
+            ("key", "pk-lf-short", REDACTED_SECRET, REDACTED_SECRET),
+            ("key", "my-Secret-val", REDACTED_SECRET, REDACTED_SECRET),
+            ("key", "plain-key-value", None, "plain-key-value"),
+            ("key", 42, None, 42),
+            # 6. Phone keys vs phone_masked exclusion
+            ("phone", "0901234567", REDACTED_PHONE, REDACTED_PHONE),
+            ("phone_number", "0901234567", REDACTED_PHONE, REDACTED_PHONE),
+            ("sdt", "0901234567", REDACTED_PHONE, REDACTED_PHONE),
+            ("so_dien_thoai", "0901234567", REDACTED_PHONE, REDACTED_PHONE),
+            ("customer_phone", "0901234567", REDACTED_PHONE, REDACTED_PHONE),
+            ("phone_masked", "090***4567", None, "090***4567"),
+            # 7. Email keys
+            ("email", "user@example.invalid", REDACTED_EMAIL, REDACTED_EMAIL),
+            ("mail", "user@example.invalid", REDACTED_EMAIL, REDACTED_EMAIL),
+            # 8. Non-sensitive key returns None and preserves benign value
+            ("note", "benign-value", None, "benign-value"),
+        ]
+
+        for key, raw_value, expected_helper, expected_payload_value in branch_cases:
+            assert _mask_dict_value_by_key(key.lower().strip(), raw_value) == expected_helper
+
+            calls_before = len(remote_calls)
+            local_masked = mask_payload_local({key: raw_value})
+            assert len(remote_calls) == calls_before, (
+                f"mask_payload_local must never invoke remote PII-Tracer (key={key})"
+            )
+            comprehensive_masked = mask_sensitive_payload({key: raw_value})
+
+            assert local_masked == {key: expected_payload_value}
+            assert comprehensive_masked == {key: expected_payload_value}
+            assert local_masked == comprehensive_masked
+
+        # Verify PiiSecurityHook log target routes through mask_payload_local and redacts pk-lf-
+        calls_before = len(remote_calls)
+        assert mask_payload_local({"key": "pk-lf-short"}) == {"key": REDACTED_SECRET}
+        assert mask_for_log({"key": "pk-lf-short"}) == {"key": REDACTED_SECRET}
+        assert len(remote_calls) == calls_before
+    finally:
+        pm.clear_pii_caches()

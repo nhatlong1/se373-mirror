@@ -4,7 +4,7 @@
 
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
-import { extractSseDataPayloads } from "./portalKbService";
+import { subscribeSseStream } from "./sseClient";
 import { SseHttpError } from "@/utils/managedSse";
 import {
   ReviewCountResponse,
@@ -100,64 +100,35 @@ export const staffReviewService = {
     const { signal, onOpen, onError } = options;
     const url = `${ENV.API_BASE_URL}/api/v1/staff/reviews/events`;
 
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        headers: buildAuthHeaders(workspaceId, {
-          extraHeaders: {
-            Accept: "text/event-stream",
-          },
-        }),
-        signal,
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new SseHttpError(
+    await subscribeSseStream({
+      url,
+      headers: buildAuthHeaders(workspaceId, {
+        extraHeaders: {
+          Accept: "text/event-stream",
+        },
+      }),
+      signal,
+      onOpen,
+      onError,
+      buildHttpError: async (response) =>
+        new SseHttpError(
           await parseApiError(response, "Không thể kết nối luồng sự kiện duyệt phản hồi"),
           response.status
-        );
-      }
-
-      if (!response.body) {
-        return;
-      }
-
-      onOpen?.();
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        buffer += decoder.decode(value, { stream: true });
-        const { payloads, remainder } = extractSseDataPayloads(buffer);
-        buffer = remainder;
-
-        for (const payload of payloads) {
-          try {
-            const parsed = JSON.parse(payload) as StaffReviewEvent;
-            if (
-              parsed &&
-              typeof parsed.type === "string" &&
-              typeof parsed.pending === "number"
-            ) {
-              onEvent(parsed);
-            }
-          } catch {
-            // Skip malformed SSE payload chunk
+        ),
+      onFrame: (frame) => {
+        try {
+          const parsed = JSON.parse(frame.data) as StaffReviewEvent;
+          if (
+            parsed &&
+            typeof parsed.type === "string" &&
+            typeof parsed.pending === "number"
+          ) {
+            onEvent(parsed);
           }
+        } catch {
+          // Skip malformed SSE payload chunk
         }
-      }
-    } catch (err: unknown) {
-      if (signal?.aborted) {
-        return;
-      }
-      onError?.(err);
-    }
+      },
+    });
   },
 };

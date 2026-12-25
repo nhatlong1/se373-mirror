@@ -31,7 +31,7 @@ import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn } from "@/utils";
-import { startManagedSse } from "@/utils/managedSse";
+import { useSseSubscription } from "@/hooks/useSseSubscription";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 
 type InboxTab = "tickets" | "reviews";
@@ -147,7 +147,6 @@ function StaffInboxContent({
   const urlTab = useSyncExternalStore(emptySubscribe, getUrlInboxTab, () => null);
   const activeTab: InboxTab = selectedTab ?? urlTab ?? "tickets";
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
-  const [reviewSseConnected, setReviewSseConnected] = useState(false);
   const [reviewEventVersion, setReviewEventVersion] = useState(0);
 
   // Filters
@@ -308,44 +307,24 @@ function StaffInboxContent({
   };
 
   // Shared workspace-level SSE subscription for staff reviews (feeds both badge and StaffReviewsPanel).
-  useEffect(() => {
-    if (!currentWorkspace || typeof staffReviewService.subscribeEvents !== "function") {
-      return;
-    }
-
-    let isDisposed = false;
-
-    const stop = startManagedSse({
-      connect: ({ signal, onOpen, onError }) =>
-        staffReviewService.subscribeEvents(
-          currentWorkspace,
-          (ev) => {
-            if (isDisposed) return;
-            setPendingReviewCount(ev.pending);
-            if (ev.type === "review_created" || ev.type === "review_decided") {
-              setReviewEventVersion((v) => v + 1);
-            }
-          },
-          { signal, onOpen, onError }
-        ),
-      onOpen: () => {
-        if (!isDisposed) {
-          setReviewSseConnected(true);
-        }
-      },
-      onDisconnect: () => {
-        if (!isDisposed) {
-          setReviewSseConnected(false);
-        }
-      },
-    });
-
-    return () => {
-      isDisposed = true;
-      stop();
-      setReviewSseConnected(false);
-    };
-  }, [currentWorkspace]);
+  const { connected: reviewSseConnected } = useSseSubscription({
+    enabled: Boolean(
+      currentWorkspace && typeof staffReviewService.subscribeEvents === "function"
+    ),
+    subscriptionKey: currentWorkspace || null,
+    subscribe: ({ signal, onOpen, onError, isActive }) =>
+      staffReviewService.subscribeEvents(
+        currentWorkspace,
+        (ev) => {
+          if (!isActive()) return;
+          setPendingReviewCount(ev.pending);
+          if (ev.type === "review_created" || ev.type === "review_decided") {
+            setReviewEventVersion((v) => v + 1);
+          }
+        },
+        { signal, onOpen, onError }
+      ),
+  });
 
   // Fallback badge polling ONLY when on the tickets tab AND the workspace review SSE stream is disconnected.
   useEffect(() => {

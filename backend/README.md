@@ -95,7 +95,7 @@ Runtime settings are loaded from environment variables and .env files, validated
 
 ## HTTP Endpoints
 
-The API router is assembled in [src/main.py](src/main.py). The service exposes 64 canonical operations (55 route paths); every `/api/v1/*` route has an identical `/api/*` alias. All tenant endpoints are scoped under canonical API versions. `kb_router` enforces `Authorization: Bearer` authentication, `X-Workspace-ID` validation, and workspace owner access at the router level via `APIRouter(dependencies=[Depends(require_portal_owner)])` across all `/api/v1/kb/*` endpoints (including `/api/v1/kb/query`) and their `/api/kb/*` aliases. For detailed payload models and dependency injection providers, see [docs/api/](docs/api/README.md).
+The API router is assembled in [src/main.py](src/main.py). The service exposes 60 canonical operations (51 route paths); every `/api/v1/*` route has an identical `/api/*` alias. All tenant endpoints are scoped under canonical API versions. `kb_router` enforces `Authorization: Bearer` authentication, `X-Workspace-ID` validation, and workspace owner access at the router level via `APIRouter(dependencies=[Depends(require_portal_owner)])` across all `/api/v1/kb/*` endpoints (including `/api/v1/kb/query`) and their `/api/kb/*` aliases. For detailed payload models and dependency injection providers, see [docs/api/](docs/api/README.md).
 
 | # | Method | Endpoint | Description | Request Schema | Response Schema |
 |---|---|---|---|---|---|
@@ -134,33 +134,31 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 33 | GET | /api/v1/portal/business | S7: cấu hình doanh nghiệp | None | BusinessConfigView |
 | 34 | PUT | /api/v1/portal/business | S7: lưu cấu hình doanh nghiệp | BusinessConfig | BusinessConfigView |
 | 35 | GET | /api/v1/portal/dashboard | S10: dashboard thống kê | None | JSON object |
-| 36 | GET | /api/v1/portal/evals | S10: danh sách lần chạy eval | None | JSON object |
-| 37 | GET | /api/v1/portal/evals/{tag}/{stamp} | S10: chi tiết một lần chạy eval | None | JSON object |
-| 38 | GET | /api/v1/portal/fanpage | S9: trạng thái kết nối fanpage | None | FanpageView |
-| 39 | PUT | /api/v1/portal/fanpage | S9: lưu fanpage + token (mã hoá phía server) | FanpageUpdate | FanpageView |
-| 40 | DELETE | /api/v1/portal/fanpage | S9: gỡ kết nối fanpage | None | FanpageView |
-| 41 | POST | /api/v1/portal/fanpage/check | S9: kiểm tra kết nối | None | FanpageCheckResult |
-| 42 | POST | /api/v1/portal/fanpage/subscribe | S9: đăng ký nhận tin nhắn | None | FanpageCheckResult |
-| 43 | POST | /api/v1/portal/fanpage/webhook-self-test | S9: thử đường dẫn webhook | None | ConnectionCheck |
-| 44 | GET | /api/v1/portal/traces | S11: danh sách run của workspace | None | JSON object |
-| 45 | GET | /api/v1/portal/traces/{run_id} | S11: chi tiết trace một run | None | JSON object |
-| 46 | GET | /api/v1/portal/widget | S8: public key + allowlist domain | None | WidgetConfigView |
-| 47 | PUT | /api/v1/portal/widget | S8: lưu allowlist domain | WidgetConfigUpdate | WidgetConfigView |
-| 48 | POST | /api/v1/portal/widget/rotate-key | S8: đổi public key | None | WidgetConfigView |
-| 49 | GET | /api/v1/staff/reviews | List Reviews | None | ReviewListResponse |
-| 50 | GET | /api/v1/staff/reviews/{review_id} | Get Review | None | ReviewOut |
-| 51 | POST | /api/v1/staff/reviews/{review_id}/decision | Decide Review | ReviewDecisionRequest | ReviewOut |
-| 52 | GET | /api/v1/staff/tickets | List Staff Tickets | None | StaffTicketListResponse |
-| 53 | GET | /api/v1/staff/tickets/{ticket_id} | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
-| 54 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
-| 55 | POST | /api/v1/staff/tickets/{ticket_id}/transition | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
-| 56 | POST | /api/v1/webhook/messenger | Meta Messenger Webhook receiver | None | JSON object |
-| 57 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
-| 58 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
-| 59 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
-| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | CustomerProfileResponse |
-| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | DeleteProfileResponse |
-| 62 | GET | /health | Health Check Probe | None | HealthResponse |
+| 36 | GET | /api/v1/portal/fanpage | S9: trạng thái kết nối fanpage | None | FanpageView |
+| 37 | PUT | /api/v1/portal/fanpage | S9: lưu fanpage + token (mã hoá phía server) | FanpageUpdate | FanpageView |
+| 38 | DELETE | /api/v1/portal/fanpage | S9: gỡ kết nối fanpage | None | FanpageView |
+| 39 | POST | /api/v1/portal/fanpage/check | S9: kiểm tra kết nối | None | FanpageCheckResult |
+| 40 | POST | /api/v1/portal/fanpage/subscribe | S9: đăng ký nhận tin nhắn | None | FanpageCheckResult |
+| 41 | POST | /api/v1/portal/fanpage/webhook-self-test | S9: thử đường dẫn webhook | None | ConnectionCheck |
+| 42 | GET | /api/v1/portal/traces | S11: danh sách run của workspace | None | JSON object |
+| 43 | GET | /api/v1/portal/traces/{run_id} | S11: chi tiết trace một run | None | JSON object |
+| 44 | GET | /api/v1/portal/widget | S8: public key + allowlist domain | None | WidgetConfigView |
+| 45 | PUT | /api/v1/portal/widget | S8: lưu allowlist domain | WidgetConfigUpdate | WidgetConfigView |
+| 46 | POST | /api/v1/portal/widget/rotate-key | S8: đổi public key | None | WidgetConfigView |
+| 47 | GET | /api/v1/staff/reviews | List Reviews | None | ReviewListResponse |
+| 48 | GET | /api/v1/staff/reviews/{review_id} | Get Review | None | ReviewOut |
+| 49 | POST | /api/v1/staff/reviews/{review_id}/decision | Decide Review | ReviewDecisionRequest | ReviewOut |
+| 50 | GET | /api/v1/staff/tickets | List Staff Tickets | None | StaffTicketListResponse |
+| 51 | GET | /api/v1/staff/tickets/{ticket_id} | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
+| 52 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
+| 53 | POST | /api/v1/staff/tickets/{ticket_id}/transition | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
+| 54 | POST | /api/v1/webhook/messenger | Meta Messenger Webhook receiver | None | JSON object |
+| 55 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
+| 56 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
+| 57 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
+| 58 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | CustomerProfileResponse |
+| 59 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | DeleteProfileResponse |
+| 60 | GET | /health | Health Check Probe | None | HealthResponse |
 ---
 
 ## Core Services

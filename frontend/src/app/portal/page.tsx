@@ -18,7 +18,7 @@ import {
   MAX_DOCUMENT_ERRORS_BATCH_SIZE,
   portalKbService,
 } from "@/services/portalKbService";
-import { startManagedSse } from "@/utils/managedSse";
+import { useSseSubscription } from "@/hooks/useSseSubscription";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
@@ -238,7 +238,6 @@ function PortalPageContent() {
     clear: clearAlertToasts,
   } = useToasts();
   const [trackedOpIds, setTrackedOpIds] = useState<string[]>([]);
-  const [sseConnected, setSseConnected] = useState(false);
 
   const pushPortalAlert = useCallback(
     (tone: ToastTone, message: string) => {
@@ -263,7 +262,6 @@ function PortalPageContent() {
   const fetchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchMaxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sseConnectedRef = useRef<boolean>(false);
-  const needsReconnectRefreshRef = useRef<boolean>(false);
   const requestedErrorDocIdsRef = useRef<Set<string>>(new Set());
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
   const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
@@ -672,62 +670,47 @@ function PortalPageContent() {
       setTrackedOpIds([]);
       setActiveOpBanner(null);
       clearAlertToasts();
-      setSseConnected(false);
     }
   }
 
   useEffect(() => {
-    if (!currentUserId || currentUserRole !== "owner" || !activeWorkspaceId) {
+    if (!sseSessionKey) {
       return;
     }
-
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
     latestEventsByDocIdRef.current.clear();
     sseConnectedRef.current = false;
-    needsReconnectRefreshRef.current = false;
-
-    let isDisposed = false;
-
-    const stop = startManagedSse({
-      connect: ({ signal, onOpen, onError }) =>
-        portalKbService.subscribeWorkspaceEvents(
-          activeWorkspaceId,
-          (ev) => {
-            if (!isDisposed) {
-              handleOperationEventRef.current(ev);
-            }
-          },
-          { signal, onOpen, onError }
-        ),
-      onOpen: () => {
-        if (!isDisposed) {
-          sseConnectedRef.current = true;
-          setSseConnected(true);
-          if (needsReconnectRefreshRef.current) {
-            needsReconnectRefreshRef.current = false;
-            scheduleFetchDocumentsRef.current();
-          }
-        }
-      },
-      onDisconnect: () => {
-        if (!isDisposed) {
-          sseConnectedRef.current = false;
-          needsReconnectRefreshRef.current = true;
-          setSseConnected(false);
-        }
-      },
-    });
 
     return () => {
-      isDisposed = true;
-      stop();
       sseConnectedRef.current = false;
-      needsReconnectRefreshRef.current = false;
-      setSseConnected(false);
     };
-  }, [currentUserId, currentUserRole, activeWorkspaceId]);
+  }, [sseSessionKey]);
+
+  const { connected: sseConnected } = useSseSubscription({
+    enabled: Boolean(sseSessionKey),
+    subscriptionKey: sseSessionKey || null,
+    subscribe: ({ signal, onOpen, onError, isActive }) =>
+      portalKbService.subscribeWorkspaceEvents(
+        activeWorkspaceId,
+        (ev) => {
+          if (isActive()) {
+            handleOperationEventRef.current(ev);
+          }
+        },
+        { signal, onOpen, onError }
+      ),
+    onOpen: () => {
+      sseConnectedRef.current = true;
+    },
+    onReconnect: () => {
+      scheduleFetchDocumentsRef.current();
+    },
+    onDisconnect: () => {
+      sseConnectedRef.current = false;
+    },
+  });
 
   // Fallback polling ONLY while there are actively tracked in-flight operations, SSE is disconnected,
   // the browser tab is visible, and no previous poll batch is still in flight.

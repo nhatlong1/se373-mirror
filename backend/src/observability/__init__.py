@@ -25,7 +25,6 @@ from observability.middleware import (
 from observability.pii_masker import mask_sensitive_data
 from observability.status import TraceStatus
 from observability.storage import (
-    DEFAULT_TRACE_DIR,
     export_workspace_traces_jsonl,
     get_workspace_traces,
     iter_workspace_traces_jsonl,
@@ -33,15 +32,12 @@ from observability.storage import (
     save_run_trace,
 )
 from observability.trace_writer import (
-    flush_external_trace_clients,
     flush_trace_writer,
     get_trace_writer,
-    register_external_trace_client,
     set_trace_writer_sync_mode,
     shutdown_trace_writer,
     submit_trace_task,
     sync_trace_writes,
-    unregister_external_trace_client,
 )
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
@@ -50,7 +46,6 @@ from observability.tracer import (
 )
 
 __all__ = [
-    "DEFAULT_TRACE_DIR",
     "MODEL_PRICING",
     "CostCalculation",
     "HelpdeskTraceCallbackHandler",
@@ -62,7 +57,6 @@ __all__ = [
     "export_workspace_traces_jsonl",
     "extract_callbacks",
     "flush_and_shutdown",
-    "flush_external_trace_clients",
     "flush_trace_writer",
     "get_langfuse_client",
     "get_langfuse_status",
@@ -77,7 +71,6 @@ __all__ = [
     "propagate_config",
     "prune_workspace_traces",
     "record_langfuse_error",
-    "register_external_trace_client",
     "resolve_model_pricing",
     "sanitize_trace_payload",
     "save_run_trace",
@@ -86,6 +79,5 @@ __all__ = [
     "shutdown_trace_writer",
     "submit_trace_task",
     "sync_trace_writes",
-    "unregister_external_trace_client",
     "verify_langfuse_auth",
 ]

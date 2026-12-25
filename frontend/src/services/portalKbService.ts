@@ -1,5 +1,6 @@
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
+import { subscribeSseStream } from "./sseClient";
 import { isTerminalOperationStatus } from "@/components/portal/portalStatus";
 import { SseHttpError } from "@/utils/managedSse";
 import {
@@ -43,34 +44,7 @@ async function parseKbError(response: Response, fallback: string): Promise<strin
   return parseApiError(response, fallback);
 }
 
-export function extractSseDataPayloads(buffer: string): {
-  payloads: string[];
-  remainder: string;
-} {
-  const normalized = buffer.replaceAll("\r\n", "\n");
-  const blocks = normalized.split("\n\n");
-  const remainder = blocks.pop() ?? "";
-  const payloads: string[] = [];
-
-  for (const block of blocks) {
-    const lines = block.split("\n");
-    const dataLines: string[] = [];
-    for (const rawLine of lines) {
-      if (!rawLine || rawLine.startsWith(":")) {
-        continue;
-      }
-      if (rawLine.startsWith("data:")) {
-        const value = rawLine.slice(5);
-        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
-      }
-    }
-    if (dataLines.length > 0) {
-      payloads.push(dataLines.join("\n"));
-    }
-  }
-
-  return { payloads, remainder };
-}
+export { extractSseDataPayloads } from "./sseClient";
 
 export interface SubscribeEventsOptions {
   signal?: AbortSignal;
@@ -93,61 +67,32 @@ async function streamSseEvents(
 ): Promise<void> {
   const { signal, onOpen, onError } = options;
 
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: buildAuthHeaders(workspaceId, {
-        extraHeaders: {
-          Accept: "text/event-stream",
-        },
-      }),
-      signal,
-      cache: "no-store",
-    });
-
-    if (!response.ok) {
-      throw new SseHttpError(
+  await subscribeSseStream({
+    url,
+    headers: buildAuthHeaders(workspaceId, {
+      extraHeaders: {
+        Accept: "text/event-stream",
+      },
+    }),
+    signal,
+    onOpen,
+    onError,
+    buildHttpError: async (response) =>
+      new SseHttpError(
         await parseKbError(response, "Không thể kết nối luồng sự kiện index"),
         response.status
-      );
-    }
-
-    if (!response.body) {
-      return;
-    }
-
-    onOpen?.();
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      const { payloads, remainder } = extractSseDataPayloads(buffer);
-      buffer = remainder;
-
-      for (const payload of payloads) {
-        try {
-          const parsed = JSON.parse(payload) as OperationEvent;
-          if (parsed && typeof parsed.op_id === "string") {
-            onEvent(parsed);
-          }
-        } catch {
-          // Skip malformed SSE payload chunk
+      ),
+    onFrame: (frame) => {
+      try {
+        const parsed = JSON.parse(frame.data) as OperationEvent;
+        if (parsed && typeof parsed.op_id === "string") {
+          onEvent(parsed);
         }
+      } catch {
+        // Skip malformed SSE payload chunk
       }
-    }
-  } catch (err: unknown) {
-    if (signal?.aborted) {
-      return;
-    }
-    onError?.(err);
-  }
+    },
+  });
 }
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {

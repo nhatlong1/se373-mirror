@@ -1,20 +1,17 @@
-"""Managed background trace writer and external trace client lifecycle hooks.
+"""Managed background trace writer for local trace persistence.
 
 Replaces ad-hoc module-level thread pools so local trace persistence (from both
 ``BizCareOrchestrator`` and ``HelpdeskTraceCallbackHandler``) runs off request threads
 and drains cleanly with a bounded timeout during FastAPI ``lifespan`` teardown.
-Also tracks active external trace clients (LangSmith / Langfuse) for bounded shutdown flushing.
 """
 
 from __future__ import annotations
 
-import inspect
 import logging
 import os
 import sys
 import threading
 import time
-import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
@@ -140,113 +137,7 @@ class ManagedTraceWriter:
         return drained
 
 
-class ExternalTraceClientRegistry:
-    """Tracks active external trace clients (LangSmith / Langfuse) for bounded shutdown flushing."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._weak_clients: weakref.WeakSet[Any] = weakref.WeakSet()
-        self._strong_clients: list[Any] = []
-
-    def register(self, client: Any) -> None:
-        if client is None:
-            return
-        with self._lock:
-            try:
-                self._weak_clients.add(client)
-            except TypeError:
-                if client not in self._strong_clients:
-                    self._strong_clients.append(client)
-
-    def unregister(self, client: Any) -> None:
-        if client is None:
-            return
-        with self._lock:
-            try:
-                self._weak_clients.discard(client)
-            except TypeError:
-                pass
-            if client in self._strong_clients:
-                self._strong_clients.remove(client)
-
-    def snapshot(self) -> list[Any]:
-        with self._lock:
-            clients = list(self._weak_clients)
-            for client in self._strong_clients:
-                if client not in clients:
-                    clients.append(client)
-            return clients
-
-    def clear(self) -> None:
-        with self._lock:
-            self._weak_clients.clear()
-            self._strong_clients.clear()
-
-    def flush_all(self, timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
-        """Flush all registered external trace clients within a bounded total timeout."""
-        clients = self.snapshot()
-        if not clients:
-            return True
-
-        deadline = time.monotonic() + max(0.0, timeout)
-        all_flushed = True
-
-        for client in clients:
-            flush_fn = getattr(client, "flush", None)
-            if not callable(flush_fn):
-                continue
-
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                logger.warning("External trace client flush timed out before flushing %r", type(client).__name__)
-                all_flushed = False
-                break
-
-            if not _invoke_flush_bounded(client, flush_fn, remaining):
-                all_flushed = False
-
-        return all_flushed
-
-
-def _invoke_flush_bounded(client: Any, flush_fn: Callable[..., Any], timeout: float) -> bool:
-    """Invoke ``flush_fn`` with a hard wall-clock bound so stalled exporters cannot hang exit."""
-    accepts_timeout = False
-    try:
-        sig = inspect.signature(flush_fn)
-        accepts_timeout = "timeout" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        )
-    except (ValueError, TypeError):
-        accepts_timeout = False
-
-    def _target() -> None:
-        try:
-            if accepts_timeout:
-                flush_fn(timeout=timeout)
-            else:
-                flush_fn()
-        except Exception as exc:  # exporter failures must not break shutdown
-            logger.warning("External trace client %s flush failed: %s", type(client).__name__, exc, exc_info=True)
-
-    worker = threading.Thread(
-        target=with_current_context(_target),
-        name="bizcare-trace-flush",
-        daemon=True,
-    )
-    worker.start()
-    worker.join(timeout=max(0.0, timeout))
-    if worker.is_alive():
-        logger.warning(
-            "External trace client %s flush did not finish within %.2fs",
-            type(client).__name__,
-            timeout,
-        )
-        return False
-    return True
-
-
 _default_writer = ManagedTraceWriter()
-_external_clients = ExternalTraceClientRegistry()
 
 
 def get_trace_writer() -> ManagedTraceWriter:
@@ -288,18 +179,3 @@ def sync_trace_writes() -> Generator[None, None, None]:
         yield
     finally:
         _default_writer.set_sync_mode(previous)
-
-
-def register_external_trace_client(client: Any) -> None:
-    """Register an active external trace client (LangSmith or Langfuse) for shutdown flushing."""
-    _external_clients.register(client)
-
-
-def unregister_external_trace_client(client: Any) -> None:
-    """Remove an external trace client from the shutdown flush registry."""
-    _external_clients.unregister(client)
-
-
-def flush_external_trace_clients(timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
-    """Flush all active external trace clients within a bounded timeout."""
-    return _external_clients.flush_all(timeout=timeout)

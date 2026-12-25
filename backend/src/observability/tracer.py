@@ -91,7 +91,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.llm_errors: list[dict[str, Any]] = []
         self.embedding_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
-        self.coordination_trace: list[dict[str, Any]] = []
         self.confirmations: list[dict[str, Any]] = []
         self._accumulated_cost_usd: float = 0.0
         self.token_usage: dict[str, Any] = {
@@ -248,42 +247,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         unpriced_list.append(resolved_model)
 
         self.embedding_calls.append(event)
-
-    def record_agent_coordination(
-        self,
-        round_num: int,
-        sender: str,
-        receiver: str,
-        action: str,
-        draft_message: str | None = None,
-        verdict: str | None = None,
-        findings: list[dict[str, Any]] | None = None,
-        revised_message: str | None = None,
-        latency_ms: float = 0.0,
-    ) -> None:
-        """
-        Record multi-agent review exchanges (UC-08 / K6).
-        Captures communication between Primary Agent and Reviewer Agent,
-        findings, and reviewer overhead latency.
-        """
-        sanitized_findings = mask_sensitive_data(findings or [])
-        event: dict[str, Any] = {
-            "round": round_num,
-            "sender": sender,
-            "receiver": receiver,
-            "action": action,
-            "latency_ms": round(latency_ms, 2),
-        }
-        if draft_message is not None:
-            event["draft_message"] = mask_sensitive_data(draft_message)
-        if verdict is not None:
-            event["verdict"] = verdict
-        if sanitized_findings:
-            event["findings"] = sanitized_findings
-        if revised_message is not None:
-            event["revised_message"] = mask_sensitive_data(revised_message)
-
-        self.coordination_trace.append(event)
 
     def record_fast_path(self, info: dict[str, Any]) -> None:
         """Record that a read-only tool was selected deterministically, bypassing the LLM tool-choice step."""
@@ -734,16 +697,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.confirmations:
             trace_record["confirmations"] = self.confirmations
-
-        if self.coordination_trace:
-            reviewer_overhead = sum(
-                c.get("latency_ms", 0.0) for c in self.coordination_trace if c.get("sender") == "ReviewerAgent"
-            )
-            trace_record["multi_agent_coordination"] = {
-                "rounds_count": len({c.get("round") for c in self.coordination_trace if c.get("round")}),
-                "reviewer_overhead_ms": round(reviewer_overhead, 2),
-                "events": self.coordination_trace,
-            }
 
         if self.user_input is not None:
             trace_record["input_message"] = mask_sensitive_data(self.user_input)

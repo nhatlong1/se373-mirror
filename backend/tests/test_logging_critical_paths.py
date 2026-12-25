@@ -18,7 +18,7 @@ from langchain_core.messages import AIMessage
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agents.uc03_agent.agent import UC03Agent
-from api.deps import require_platform_admin, require_portal_owner, require_staff
+from api.deps import require_portal_owner, require_staff
 from api.v1.endpoints.auth import register
 from business_api.contract import BusinessMeta, Endpoint, Location, OrderCapability, StockCapability
 from core.exceptions import ForbiddenError, UnauthorizedError, register_exception_handlers
@@ -86,8 +86,8 @@ def test_auth_denials_emit_pii_safe_warnings(tmp_path: Path, caplog: pytest.LogC
 # ---------------------------------------------------------------------------
 
 
-def test_rbac_denials_log_warnings_on_api_deps(tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch):
-    """require_staff, require_portal_owner, and require_platform_admin log WARNING on api.deps."""
+def test_rbac_denials_log_warnings_on_api_deps(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    """require_staff and require_portal_owner log WARNING on api.deps."""
     auth_svc = AuthService(db_path=tmp_path / "rbac.db")
     tenant = TenantContext(workspace_id="ws-alpha")
 
@@ -118,8 +118,6 @@ def test_rbac_denials_log_warnings_on_api_deps(tmp_path: Path, caplog: pytest.Lo
         )
         conn.commit()
 
-    monkeypatch.setenv("PLATFORM_ADMIN_USERNAMES", "superadmin")
-
     with caplog.at_level(logging.WARNING, logger="api.deps"):
         caplog.clear()
         with pytest.raises(ForbiddenError):
@@ -132,17 +130,14 @@ def test_rbac_denials_log_warnings_on_api_deps(tmp_path: Path, caplog: pytest.Lo
             require_portal_owner(tenant=tenant, user=owner_other, auth_service=auth_svc)
         with pytest.raises(ForbiddenError):
             require_portal_owner(tenant=tenant, user=owner_as_staff, auth_service=auth_svc)
-        with pytest.raises(ForbiddenError):
-            require_platform_admin(user=owner_other)
 
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(messages) == 6
+    assert len(messages) == 5
     assert any("staff inbox" in m and "u-cust" in m for m in messages)
     assert any("cross-workspace" in m and "u-staff" in m for m in messages)
     assert any("RBAC denied for portal" in m and "u-staff" in m for m in messages)
     assert any("cross-workspace denied for portal" in m and "u-owner-other" in m for m in messages)
     assert any("insufficient workspace role" in m and owner_as_staff.user_id in m for m in messages)
-    assert any("platform admin" in m and "u-owner-other" in m for m in messages)
 
 
 # ---------------------------------------------------------------------------

@@ -63,10 +63,7 @@ from observability.langfuse_client import (  # noqa: E402
     set_langfuse_auth_verified,
     verify_langfuse_auth,
 )
-from observability.trace_writer import (  # noqa: E402
-    flush_external_trace_clients,
-    shutdown_trace_writer,
-)
+from observability.trace_writer import shutdown_trace_writer  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -135,10 +132,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(flush_and_shutdown_langfuse)
         except Exception as exc:
             logger.warning("Error shutting down Langfuse client: %s", exc, exc_info=True)
-        try:
-            await asyncio.to_thread(flush_external_trace_clients)
-        except Exception as exc:
-            logger.warning("Error flushing external trace clients: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(sse_delivery_worker.stop)
         except Exception as exc:

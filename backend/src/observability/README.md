@@ -67,41 +67,6 @@ tracer.record_retrieval(
 
 ---
 
-### C. Ghi nhận phối hợp 2 Agent (Dành cho Dev 5 - UC-08 Reviewer Loop)
-Trong vòng lặp giữa Primary Agent và Reviewer Agent:
-
-```python
-tracer = config["callbacks"][0]
-
-# 1. Primary Agent gửi bản nháp
-tracer.record_agent_coordination(
-    round_num=1,
-    sender="PrimaryAgent",
-    receiver="ReviewerAgent",
-    action="submit_draft",
-    draft_message="Gói tập gym PT bên mình là 4.500.000đ/tháng.",
-)
-
-# 2. Reviewer Agent phản hồi kết quả duyệt
-tracer.record_agent_coordination(
-    round_num=1,
-    sender="ReviewerAgent",
-    receiver="PrimaryAgent",
-    action="review_result",
-    verdict="revise",
-    findings=[
-        {
-            "rule": "brand_voice",
-            "severity": "medium",
-            "message": "Cần thêm lời chào dạ/thưa",
-        }
-    ],
-    latency_ms=130.5,
-)
-```
-
----
-
 ## 3. Cấu trúc bản ghi Trace JSONL chuẩn
 
 Mỗi bản ghi trong `traces/{workspace_id}/trace.jsonl` có cấu trúc chuẩn như sau:
@@ -138,11 +103,6 @@ Mỗi bản ghi trong `traces/{workspace_id}/trace.jsonl` có cấu trúc chuẩ
         "score": 0.93
       }
     ]
-  },
-  "multi_agent_coordination": {
-    "rounds_count": 2,
-    "reviewer_overhead_ms": 225.5,
-    "events": [...]
   },
   "token_usage": {
     "prompt_tokens": 360,
