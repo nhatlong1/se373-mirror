@@ -6,12 +6,14 @@ import { Button } from "@/components/ui/Button";
 import { USE_CASE_LABELS } from "@/config/labels";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
+  ReadinessResponse,
   TraceExportParams,
   TraceExportResult,
   TraceListResponse,
   TraceRunDetail as Detail,
   TraceRunSummary,
 } from "@/types/portalConfig";
+import { ReadinessStatusBadge, ReadinessStatusBanner, useReadinessStatus } from "./ReadinessStatusBadge";
 import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
 import { ErrorRetryState, LoadingRow, Notice, NoticeKind, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
@@ -106,6 +108,7 @@ export interface TraceExplorerClient {
     workspaceId: string,
     params?: TraceExportParams
   ) => Promise<TraceExportResult>;
+  getReadiness?: () => Promise<ReadinessResponse>;
 }
 
 interface TraceExplorerPanelProps {
@@ -193,6 +196,12 @@ export function TraceExplorerPanel({
   const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
   const exportReqRef = useRef(0);
+  const [readinessReload, setReadinessReload] = useState(0);
+  const fetchReadiness = useMemo(
+    () => (client.getReadiness ? () => client.getReadiness!() : undefined),
+    [client]
+  );
+  const readinessStatus = useReadinessStatus(fetchReadiness, readinessReload);
 
   const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
   if (prevWorkspaceId !== workspaceId) {
@@ -287,6 +296,7 @@ export function TraceExplorerPanel({
 
   const load = useCallback(() => {
     setLoadingList(true);
+    setReadinessReload((x) => x + 1);
     fetchList();
   }, [fetchList]);
 
@@ -492,6 +502,7 @@ export function TraceExplorerPanel({
       description={description}
       actions={
         <>
+          <ReadinessStatusBadge status={readinessStatus} />
           <Button
             variant="outline"
             size="sm"
@@ -507,6 +518,8 @@ export function TraceExplorerPanel({
         </>
       }
     >
+      <ReadinessStatusBanner status={readinessStatus} />
+
       {exportOpen && (
         <div
           aria-label="Cấu hình xuất JSONL"
@@ -581,7 +594,6 @@ export function TraceExplorerPanel({
           )}
         </div>
       )}
-
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <input
           className={`${inputClass} min-w-[200px] flex-1`}

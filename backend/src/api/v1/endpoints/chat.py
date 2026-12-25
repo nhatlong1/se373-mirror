@@ -43,6 +43,7 @@ from schemas.ticket import (
     TicketStatus,
 )
 from services.portal_settings import public_profile
+from services.sse_delivery_worker import get_sse_delivery_worker
 from services.sse_events import (
     SseEnvelope,
     StreamLimitExceededError,
@@ -451,21 +452,17 @@ async def stream_chat_events(
             detail=str(exc),
         ) from exc
 
+    delivery_worker = get_sse_delivery_worker()
+
     def _on_yield(env: SseEnvelope) -> None:
         if env.event == "notification":
             note_id = env.data.get("notification_id")
             if isinstance(note_id, str) and note_id:
-                try:
-                    default_ticket_service().notifier.mark_delivered(resolved_ws, resolved_sid, note_id)
-                except Exception:  # noqa: BLE001 - never break active SSE stream on delivery bookkeeping
-                    logger.debug("Failed to mark notification %s delivered", note_id, exc_info=True)
+                delivery_worker.enqueue_notification(resolved_ws, resolved_sid, note_id)
         elif env.event == "review_update":
             rev_id = env.data.get("review_id")
             if isinstance(rev_id, str) and rev_id:
-                try:
-                    get_orchestrator(resolved_ws).reviews.mark_delivered([rev_id])
-                except Exception:  # noqa: BLE001 - never break active SSE stream on delivery bookkeeping
-                    logger.debug("Failed to mark review %s delivered", rev_id, exc_info=True)
+                delivery_worker.enqueue_review(resolved_ws, rev_id)
 
     initial = [
         SseEnvelope(

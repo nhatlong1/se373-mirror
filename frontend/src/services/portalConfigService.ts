@@ -13,6 +13,7 @@ import {
   FanpageCheckResult,
   FanpageUpdate,
   FanpageView,
+  ReadinessResponse,
   StaffCreatePayload,
   StaffDeleteResponse,
   StaffListResponse,
@@ -156,6 +157,20 @@ export const portalConfigService = {
     request<FanpageCheckResult>(ws, "/fanpage/subscribe", "Đăng ký nhận tin nhắn thất bại", { method: "POST" }),
   selfTestWebhook: (ws: string) =>
     request<ConnectionCheck>(ws, "/fanpage/webhook-self-test", "Thử webhook thất bại", { method: "POST" }),
+
+  // Readiness probe (root-mounted GET /health/ready)
+  async getReadiness(): Promise<ReadinessResponse> {
+    const response = await fetch(`${ENV.API_BASE_URL}/health/ready`, {
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new PortalApiError(
+        await parseApiError(response, "Không tải được trạng thái hệ thống", PORTAL_ERROR_OPTIONS),
+        response.status
+      );
+    }
+    return (await response.json()) as ReadinessResponse;
+  },
 
   // S10
   getDashboard: (ws: string, days: number) =>

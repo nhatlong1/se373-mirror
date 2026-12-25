@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ENV } from "@/config/env";
 import { AUTH_TOKEN_STORAGE_KEY } from "./apiClient";
 import { PortalApiError, portalConfigService } from "./portalConfigService";
 
@@ -130,5 +131,56 @@ describe("portalConfigService.exportTraces", () => {
       expect((err as PortalApiError).status).toBe(401);
       expect((err as PortalApiError).message).toBe("Xuất file trace thất bại (401)");
     }
+  });
+});
+
+describe("portalConfigService.getReadiness", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("fetches /health/ready with cache: no-store and parses ReadinessResponse JSON", async () => {
+    const payload = {
+      status: "ok",
+      version: "1.2.3",
+      timestamp: "2026-12-25T08:00:00Z",
+      telemetry: {
+        enabled: true,
+        auth_verified: true,
+        error_count: 0,
+        last_error: null,
+      },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const result = await portalConfigService.getReadiness();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe(`${ENV.API_BASE_URL}/health/ready`);
+    expect(init).toEqual({ cache: "no-store" });
+    expect(result).toEqual(payload);
+  });
+
+  it("throws PortalApiError with parsed message and status on non-OK HTTP responses", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Service unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    await expect(portalConfigService.getReadiness()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof PortalApiError &&
+        err.status === 503 &&
+        err.message.includes("Service unavailable")
+      );
+    });
   });
 });

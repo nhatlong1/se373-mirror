@@ -1326,3 +1326,66 @@ def test_count_points_filters_by_index_generation_and_excludes_staging(
     mock_store = VectorStore(client=mock_client)
     assert mock_store.count_points(ws, doc_id="policy.md", index_generation="   ") == 0
     mock_client.count.assert_not_called()
+
+
+def test_upsert_chunks_pipelines_intermediate_wait_false_and_final_wait_true(monkeypatch):
+    """Regression test: upsert_chunks sends wait=False for batches 0..N-2 and wait=True for N-1 / single-batch."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+
+    # Multi-batch: 125 chunks with batch_size=50 -> 3 batches ([False, False, True])
+    chunks_multi = [_make_chunk(f"m-{i}", "doc1", "sha1", chunk_index=i, chunk_count=125) for i in range(125)]
+    assert store.upsert_chunks("tenant-pipe", chunks_multi, batch_size=50, staging=True) == 125
+    wait_flags_multi = [call.kwargs["wait"] for call in mock_client.upsert.call_args_list]
+    assert wait_flags_multi == [False, False, True]
+
+    # Single-batch (exact boundary len == batch_size): wait=True
+    mock_client.upsert.reset_mock()
+    chunks_single = [_make_chunk(f"s-{i}", "doc2", "sha2", chunk_index=i, chunk_count=50) for i in range(50)]
+    assert store.upsert_chunks("tenant-pipe", chunks_single, batch_size=50, staging=True) == 50
+    wait_flags_single = [call.kwargs["wait"] for call in mock_client.upsert.call_args_list]
+    assert wait_flags_single == [True]
+
+    # Retry on intermediate batch keeps wait=False on retry and wait=True on final batch
+    mock_client.upsert.reset_mock()
+    retry_waits: list[bool] = []
+    call_num = 0
+
+    def _flaky_intermediate(*, collection_name, points, wait, timeout):
+        nonlocal call_num
+        call_num += 1
+        retry_waits.append(wait)
+        if call_num == 1:
+            raise ResponseHandlingException(RuntimeError("transient disconnect on batch 0"))
+
+    mock_client.upsert.side_effect = _flaky_intermediate
+    chunks_retry = [_make_chunk(f"r-{i}", "doc3", "sha3", chunk_index=i, chunk_count=5) for i in range(5)]
+    assert store.upsert_chunks("tenant-pipe", chunks_retry, batch_size=2, staging=True) == 5
+    # Batch 0 fail (False), Batch 0 retry (False), Batch 1 (False), Batch 2 final (True)
+    assert retry_waits == [False, False, False, True]
+
+
+def test_staged_upsert_flushes_durably_before_activate_document_chunks():
+    """Durability guard: final staged upsert uses wait=True before activate_document_chunks runs with wait=True."""
+    events: list[tuple[str, bool]] = []
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.upsert.side_effect = lambda **kwargs: events.append(("upsert", kwargs["wait"]))
+    mock_client.set_payload.side_effect = lambda **kwargs: events.append(("activate", kwargs["wait"]))
+
+    store = VectorStore(client=mock_client)
+    chunks = [_make_chunk(f"d-{i}", "doc-durable", "sha-dur", chunk_index=i, chunk_count=120) for i in range(120)]
+    for c in chunks:
+        c.metadata.index_generation = "gen-dur"
+
+    assert store.upsert_chunks("tenant-dur", chunks, batch_size=50, staging=True) == 120
+    store.activate_document_chunks("tenant-dur", "doc-durable", "sha-dur", index_generation="gen-dur")
+
+    assert events == [
+        ("upsert", False),
+        ("upsert", False),
+        ("upsert", True),
+        ("activate", True),
+    ]

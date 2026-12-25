@@ -404,3 +404,20 @@ export interface StaffDeleteResponse {
   user_id: string;
   workspace_id: string;
 }
+
+// Readiness & Langfuse Telemetry (GET /health/ready, backend schemas/common.py)
+export interface LangfuseTelemetryStatus {
+  enabled: boolean;
+  auth_verified: boolean | null;
+  error_count: number;
+  last_error: string | null;
+}
+
+export type ReadinessStatus = "ok" | "degraded";
+
+export interface ReadinessResponse {
+  status: ReadinessStatus;
+  version: string;
+  timestamp: string;
+  telemetry: LangfuseTelemetryStatus;
+}

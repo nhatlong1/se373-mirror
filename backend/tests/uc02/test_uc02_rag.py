@@ -57,7 +57,7 @@ class HashEmbedder:
         n = math.sqrt(sum(x * x for x in v)) or 1.0
         return [x / n for x in v]
 
-    def embed_texts(self, texts, titles=None):
+    def embed_texts(self, texts, titles=None, **kwargs):
         return [self.embed_query(t) for t in texts]
 
     def embed_sparse_query(self, text: str) -> SparseVector:

@@ -584,4 +584,77 @@ describe("TraceExplorerPanel", () => {
       createObjectURLSpy.mockRestore();
     }
   });
+
+  it("renders healthy readiness pill and expands details when client.getReadiness resolves ok", async () => {
+    const clientWithReadiness: TraceExplorerClient = {
+      ...mockClient,
+      getReadiness: vi.fn().mockResolvedValue({
+        status: "ok",
+        version: "2.0.1",
+        timestamp: "2026-12-25T09:00:00Z",
+        telemetry: {
+          enabled: true,
+          auth_verified: true,
+          error_count: 0,
+          last_error: null,
+        },
+      }),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={clientWithReadiness} />);
+
+    const badgeButton = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Sẵn sàng/i,
+    });
+    fireEvent.click(badgeButton);
+
+    expect(screen.getByText("2.0.1")).toBeInTheDocument();
+    expect(screen.getByText("Đang bật")).toBeInTheDocument();
+    expect(screen.getByText("Đã xác thực")).toBeInTheDocument();
+  });
+
+  it("renders degraded warning banner with error_count and last_error in TraceExplorerPanel", async () => {
+    const clientWithDegraded: TraceExplorerClient = {
+      ...mockClient,
+      getReadiness: vi.fn().mockResolvedValue({
+        status: "degraded",
+        version: "2.0.1",
+        timestamp: "2026-12-25T09:10:00Z",
+        telemetry: {
+          enabled: true,
+          auth_verified: false,
+          error_count: 5,
+          last_error: "auth_check: ConnectionError",
+        },
+      }),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={clientWithDegraded} />);
+
+    await screen.findByText(/Hệ thống đang ở trạng thái suy giảm/i);
+    expect(screen.getByText("auth_check: ConnectionError")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(await screen.findByText("Cho hỏi giờ mở cửa?")).toBeInTheDocument();
+  });
+
+  it("renders unavailable pill on readiness probe failure without blocking trace loading", async () => {
+    const clientWithFailedReadiness: TraceExplorerClient = {
+      ...mockClient,
+      getReadiness: vi.fn().mockRejectedValue(new Error("Probe failed")),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={clientWithFailedReadiness} />);
+
+    await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Không kiểm tra được/i,
+    });
+    expect(await screen.findByText("Cho hỏi giờ mở cửa?")).toBeInTheDocument();
+  });
+
+  it("omits readiness badge cleanly when optional client.getReadiness is not provided", async () => {
+    render(<TraceExplorerPanel workspaceId="ws-1" client={mockClient} />);
+
+    await screen.findByText("Cho hỏi giờ mở cửa?");
+    expect(screen.queryByRole("button", { name: /Trạng thái hệ thống:/i })).not.toBeInTheDocument();
+  });
 });
