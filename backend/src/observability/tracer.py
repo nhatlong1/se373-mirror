@@ -4,7 +4,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.documents import Document
@@ -39,9 +39,12 @@ def make_external_trace_masker(workspace_id: str | None = None) -> Callable[...,
     """Build a reusable masking callback for external trace clients (e.g., Langfuse)."""
 
     def _mask(data: Any = None, **_: Any) -> Any:
+        if data is None:
+            return None
         resolved_workspace_id = workspace_id if workspace_id is not None else workspace_id_var.get()
         return sanitize_trace_payload(data, workspace_id=resolved_workspace_id)
 
+    cast(Any, _mask)._is_external_trace_masker = True
     return _mask
 
 
@@ -347,7 +350,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.node_timers[run_id_str] = {
             "node": node_name,
             "start": time.perf_counter(),
-            "inputs": mask_sensitive_data(inputs),
         }
 
     def on_chain_end(

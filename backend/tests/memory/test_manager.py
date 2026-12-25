@@ -181,3 +181,97 @@ def test_manager_zero_unmasked_pii_in_saved_state(tmp_path):
     assert saved.metadata["token"] in ("[REDACTED_SECRET]", "[BÍ MẬT]")
 
     close_checkpointer("moc-mien-florist")
+
+
+def test_save_state_incremental_sanitization_skips_unchanged_and_catches_edits(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    from langchain_core.messages import BaseMessage
+
+    import memory.sanitizer as sanitizer_mod
+    import security.hook as sec_hook_mod
+    import security.pii_mask as sec_pii_mod
+    from utils.pii_mask import clear_pii_caches
+
+    clear_pii_caches()
+    db_file = tmp_path / "incremental.db"
+
+    sanitize_msg_calls = 0
+    mask_msg_calls = 0
+    orig_sanitize_message = sanitizer_mod.sanitize_message
+    orig_mask_payload = sec_pii_mod.mask_sensitive_payload
+
+    def _spy_sanitize_message(msg):
+        nonlocal sanitize_msg_calls
+        sanitize_msg_calls += 1
+        return orig_sanitize_message(msg)
+
+    def _spy_mask_payload(data, *args, **kwargs):
+        nonlocal mask_msg_calls
+        if isinstance(data, BaseMessage):
+            mask_msg_calls += 1
+        return orig_mask_payload(data, *args, **kwargs)
+
+    with (
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+        patch.object(sanitizer_mod, "sanitize_message", side_effect=_spy_sanitize_message),
+        patch.object(sec_pii_mod, "mask_sensitive_payload", side_effect=_spy_mask_payload),
+        patch.object(sec_hook_mod, "mask_sensitive_payload", side_effect=_spy_mask_payload),
+    ):
+        mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+        state = ConversationState(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-inc",
+            primary_intent="order_status",
+            verified_info={"order_code": "MM10131", "phone": "0393826437"},
+        )
+
+        # 5 turns x 2 new messages = 10 unique messages -> exactly 10 message passes
+        for turn in range(1, 6):
+            history = mgr.load_messages("conv-inc")
+            history.append(HumanMessage(content=f"Turn {turn}: SĐT 0901234567"))
+            history.append(AIMessage(content=f"Turn {turn}: phản hồi an toàn"))
+            state.turn_count = turn
+            mgr.save_state("conv-inc", state, messages=history, run_id=f"run-{turn}")
+
+        assert sanitize_msg_calls == 0
+        assert mask_msg_calls == 10
+
+        # Re-saving identical unchanged history performs 0 additional message passes
+        unchanged = mgr.load_messages("conv-inc")
+        mgr.save_state("conv-inc", state, messages=unchanged, run_id="run-noop")
+        assert mask_msg_calls == 10
+
+        # In-place reply replacement (like orchestrator _replace_reply) triggers sanitization on modified msg
+        edited = list(unchanged)
+        edited[-1] = AIMessage(content="Cập nhật mới: CCCD 079201012345 và OTP: 998877")
+        mgr.save_state("conv-inc", state, messages=edited, run_id="run-edit")
+        assert mask_msg_calls == 11
+
+        reloaded = mgr.load_messages("conv-inc")
+        assert "079201012345" not in str(reloaded[-1].content)
+        assert "998877" not in str(reloaded[-1].content)
+        assert scan_for_unmasked_pii([str(m.content) for m in reloaded]) == []
+
+        # Fresh manager instance (simulated restart) recovers digests from SQLite metadata
+        close_checkpointer("moc-mien-florist")
+        mgr2 = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+        reloaded_after_restart = mgr2.load_messages("conv-inc")
+        mgr2.save_state("conv-inc", state, messages=reloaded_after_restart, run_id="run-post-restart")
+        assert mask_msg_calls == 11
+
+        # Even if online PII-Tracer misses spans, EXTRA_PATTERNS backstop still protects SQLite
+        # while keeping verified_info["phone"] intact
+        fake_pii_client = MagicMock()
+        fake_pii_client.predict.return_value = ([], None)
+        monkeypatch.setattr("utils.pii_mask._get_client", lambda: fake_pii_client)
+        clear_pii_caches()
+        with_miss = [*reloaded_after_restart, HumanMessage(content="CCCD 079201012345 thẻ 9704151234567890")]
+        saved_state = mgr2.save_state("conv-inc", state, messages=with_miss, run_id="run-backstop")
+        assert saved_state.verified_info["phone"] == "0393826437"
+        final_msgs = mgr2.load_messages("conv-inc")
+        assert "079201012345" not in str(final_msgs[-1].content)
+        assert "9704151234567890" not in str(final_msgs[-1].content)
+
+        close_checkpointer("moc-mien-florist")
+    clear_pii_caches()

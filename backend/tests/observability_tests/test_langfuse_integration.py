@@ -1911,3 +1911,167 @@ def test_orchestrator_after_context_propagates_config_callbacks_to_pending_write
 
     assert len(seen_configs) >= 1
     assert any(ext_cb in extract_callbacks(c) for c in seen_configs if c is not None)
+
+
+def test_langfuse_observation_delegates_to_sdk_mask_hook_without_double_masking(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from contextlib import contextmanager
+
+    import observability.tracer as tracer_mod
+    from observability.langfuse_client import (
+        langfuse_observation,
+        update_langfuse_observation,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    clear_pii_caches()
+
+    recorded: list[dict[str, Any]] = []
+
+    class _SdkMaskedSpan:
+        def __init__(self, client: Any, rec: dict[str, Any]) -> None:
+            self._langfuse_client = client
+            self._rec = rec
+
+        def update(self, **kwargs: Any) -> _SdkMaskedSpan:
+            if "output" in kwargs:
+                self._rec["output"] = self._langfuse_client._mask(data=kwargs["output"])
+            if "metadata" in kwargs:
+                self._rec["metadata"] = self._langfuse_client._mask(data=kwargs["metadata"])
+            if "status_message" in kwargs:
+                # Langfuse SDK does not apply _mask to status_message
+                self._rec["status_message"] = kwargs["status_message"]
+            return self
+
+        def update_trace(self, **kwargs: Any) -> _SdkMaskedSpan:
+            if "input" in kwargs:
+                self._rec["trace_input"] = self._langfuse_client._mask(data=kwargs["input"])
+            if "metadata" in kwargs:
+                self._rec["trace_metadata"] = self._langfuse_client._mask(data=kwargs["metadata"])
+            if "user_id" in kwargs:
+                # Langfuse SDK does not apply _mask to user_id
+                self._rec["trace_user_id"] = kwargs["user_id"]
+            return self
+
+    class _SdkMaskedClient:
+        def __init__(self, *, mask: Any = None, **kwargs: Any) -> None:
+            self._mask = mask
+
+        def get_current_trace_id(self) -> str | None:
+            return None
+
+        def start_as_current_observation(self, *, name: str, input: Any = None, metadata: Any = None, **kwargs: Any):
+            @contextmanager
+            def _cm():
+                rec: dict[str, Any] = {
+                    "name": name,
+                    "input": self._mask(data=input),
+                    "metadata": self._mask(data=metadata),
+                }
+                recorded.append(rec)
+                yield _SdkMaskedSpan(self, rec)
+
+            return _cm()
+
+        def flush(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+    mask_calls: list[Any] = []
+    orig_mask_for_trace = tracer_mod.mask_for_trace
+
+    def _spy_mask_for_trace(payload: Any, *, workspace_id: str | None = None) -> Any:
+        mask_calls.append(payload)
+        return orig_mask_for_trace(payload, workspace_id=workspace_id)
+
+    with (
+        patch("langfuse.Langfuse", _SdkMaskedClient),
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+        patch("observability.tracer.mask_for_trace", side_effect=_spy_mask_for_trace),
+    ):
+        with langfuse_observation(
+            "kb.query",
+            as_type="span",
+            input={"query": "Phí ship cho 0901234567?"},
+            metadata={"obs_note": "phone 0901234567"},
+            trace_name="kb.query",
+            trace_user_id="user-0901234567",
+            trace_metadata={"trace_note": "email khach@example.com"},
+        ) as obs:
+            update_langfuse_observation(
+                obs,
+                output={"summary": "Giao tới 0901234567"},
+                status_message="Error for 0901234567",
+            )
+
+    assert len(recorded) == 1
+    rec = recorded[0]
+
+    # Distinct exported fields: obs.input, obs.metadata, trace.user_id, trace.metadata, trace.input,
+    # obs.output, obs.status_message -> 7 total calls (zero eager double-masking).
+    assert len(mask_calls) == 7
+    assert sum(1 for p in mask_calls if isinstance(p, dict) and "query" in p) == 2
+
+    # All sensitive values are masked across both SDK-hooked and explicitly-masked fields
+    assert "0901234567" not in str(rec["input"])
+    assert "0901234567" not in str(rec["trace_input"])
+    assert "0901234567" not in str(rec["metadata"])
+    assert "khach@example.com" not in str(rec["trace_metadata"])
+    assert "0901234567" not in str(rec["output"])
+    assert "0901234567" not in str(rec["trace_user_id"])
+    assert "0901234567" not in str(rec["status_message"])
+    assert REDACTED_PHONE in str(rec["trace_user_id"])
+    assert REDACTED_PHONE in str(rec["status_message"])
+    clear_pii_caches()
+
+
+def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import observability.tracer as tracer_mod
+    from observability.langfuse_client import (
+        langfuse_observation,
+        update_langfuse_observation,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    clear_pii_caches()
+
+    lf_client = _RecordingLangfuseClient()
+    mask_calls: list[Any] = []
+    orig_mask_for_trace = tracer_mod.mask_for_trace
+
+    def _spy_mask_for_trace(payload: Any, *, workspace_id: str | None = None) -> Any:
+        mask_calls.append(payload)
+        return orig_mask_for_trace(payload, workspace_id=workspace_id)
+
+    shared_meta = {"workspace_id": "moc-mien-florist", "note": "0901234567"}
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+        patch("observability.tracer.mask_for_trace", side_effect=_spy_mask_for_trace),
+    ):
+        with langfuse_observation(
+            "kb.query",
+            as_type="span",
+            input={"query": "Phí ship cho 0901234567?"},
+            metadata=shared_meta,
+            trace_name="kb.query",
+            trace_metadata=shared_meta,
+        ) as obs:
+            update_langfuse_observation(obs, output={"summary": "OK 0901234567"})
+
+    # For custom/test clients lacking _mask, input and shared metadata must each be masked exactly once
+    assert sum(1 for p in mask_calls if isinstance(p, dict) and "query" in p) == 1
+    assert sum(1 for p in mask_calls if isinstance(p, dict) and "note" in p) == 1
+    assert sum(1 for p in mask_calls if isinstance(p, dict) and "summary" in p) == 1
+
+    obs_rec = lf_client.observations[0]
+    assert "0901234567" not in str(obs_rec["input"])
+    assert "0901234567" not in str(obs_rec["trace_updates"][0]["input"])
+    assert "0901234567" not in str(obs_rec["output"])
+    clear_pii_caches()

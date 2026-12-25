@@ -276,6 +276,77 @@ def sanitize_state_dict(state_dict: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def apply_extra_patterns_backstop(obj: Any, *, _in_verified_info: bool = False) -> Any:
+    """Apply EXTRA_PATTERNS recursively as a local regex backstop after mask_for_checkpoint.
+
+    Preserves ``verified_info["phone"]`` (and any phone key except ``phone_masked``) intact for
+    multi-turn tool recall, and sanitizes ``BaseMessage`` content/kwargs/tool_calls (including
+    ``SystemMessage``) without re-running full NLP masking.
+    """
+    if isinstance(obj, str):
+        return _apply_extra_patterns(obj)
+
+    if isinstance(obj, BaseMessage):
+        raw_content = str(obj.content) if obj.content else ""
+        clean_content = _apply_extra_patterns(raw_content) if raw_content else ""
+        raw_kwargs = obj.additional_kwargs or {}
+        clean_kwargs = apply_extra_patterns_backstop(raw_kwargs) if raw_kwargs else raw_kwargs
+
+        if isinstance(obj, AIMessage):
+            raw_tcs = obj.tool_calls or []
+            clean_tcs = [
+                {
+                    **tc,
+                    "args": apply_extra_patterns_backstop(tc.get("args", {})),
+                }
+                for tc in raw_tcs
+            ]
+            if clean_content == raw_content and clean_kwargs == raw_kwargs and clean_tcs == raw_tcs:
+                return obj
+            return AIMessage(
+                content=clean_content,
+                additional_kwargs=clean_kwargs,
+                tool_calls=clean_tcs,
+                id=obj.id,
+            )
+
+        if clean_content == raw_content and clean_kwargs == raw_kwargs:
+            return obj
+
+        if isinstance(obj, HumanMessage):
+            return HumanMessage(content=clean_content, additional_kwargs=clean_kwargs, id=obj.id)
+        if isinstance(obj, ToolMessage):
+            return ToolMessage(
+                content=clean_content,
+                tool_call_id=obj.tool_call_id,
+                additional_kwargs=clean_kwargs,
+                id=obj.id,
+            )
+        if isinstance(obj, SystemMessage):
+            return SystemMessage(content=clean_content, additional_kwargs=clean_kwargs, id=obj.id)
+        return type(obj)(content=clean_content, additional_kwargs=clean_kwargs, id=obj.id)
+
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            key_lower = str(k).lower().strip()
+            if _in_verified_info and "phone" in key_lower and key_lower != "phone_masked":
+                cleaned[k] = str(v)
+            elif key_lower == "verified_info" and isinstance(v, dict):
+                cleaned[k] = apply_extra_patterns_backstop(v, _in_verified_info=True)
+            else:
+                cleaned[k] = apply_extra_patterns_backstop(v, _in_verified_info=False)
+        return cleaned
+
+    if isinstance(obj, list):
+        return [apply_extra_patterns_backstop(item, _in_verified_info=False) for item in obj]
+
+    if isinstance(obj, tuple):
+        return tuple(apply_extra_patterns_backstop(item, _in_verified_info=False) for item in obj)
+
+    return obj
+
+
 def scan_for_unmasked_pii(data: Any) -> list[str]:
     """Audit helper: recursively scans strings, dicts, or lists and returns violations found."""
     violations: list[str] = []
@@ -284,7 +355,9 @@ def scan_for_unmasked_pii(data: Any) -> list[str]:
         for name, pattern in UNMASKED_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
                 matched_str = match.group(0)
-                if "[REDACTED" not in matched_str:
+                if "[REDACTED" not in matched_str and not _overlaps_protected_placeholder(
+                    text, match.start(), match.end()
+                ):
                     violations.append(f"{name}: {matched_str}")
 
     def _recurse(obj: Any) -> None:
