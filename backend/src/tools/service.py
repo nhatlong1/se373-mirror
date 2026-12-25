@@ -100,16 +100,13 @@ class ToolService:
                 endpoint,
             )
             return self._locked()
-        self._api_attempts = 0
         if spec.write:
-            result = self._gated_write(ctx, endpoint, args, callbacks=callbacks)
-        else:
-            result = self._read(ctx, endpoint, args)
-        return self._with_attempts(result)
+            return self._gated_write(ctx, endpoint, args, callbacks=callbacks)
+        return self._read(ctx, endpoint, args)
 
-    def _with_attempts(self, result: ToolResult) -> ToolResult:
+    @staticmethod
+    def _with_attempts(result: ToolResult, attempts: int) -> ToolResult:
         """Show retries in the trace: attempts is set only when the Business API had to be called again."""
-        attempts = getattr(self, "_api_attempts", 0)
         if attempts > 1 and result.attempts is None:
             return result.model_copy(update={"attempts": attempts})
         return result
@@ -123,9 +120,7 @@ class ToolService:
         ENDPOINTS[endpoint].request.model_validate(body)  # tham số tool phải khớp chuẩn
         # Lời ghi thật (endpoint ghi, không preview) không bao giờ gửi lại khi có thể đã tới
         # server: tránh ghi trùng. Lời đọc và preview (dry_run=true) thì gửi lại được.
-        resp = self.workspace.api.post(f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write)
-        self._api_attempts = max(getattr(self, "_api_attempts", 0), getattr(resp, "attempts", 1) or 1)
-        return resp
+        return self.workspace.api.post(f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write)
 
     def _parse(self, endpoint: Endpoint, resp: ApiResponse):
         """Data returned by the business must follow the standard.
@@ -150,18 +145,19 @@ class ToolService:
     # ------------------------------------------------------------------ tool đọc
     def _read(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
         resp = self._call(endpoint, args)
+        attempts = getattr(resp, "attempts", 1) or 1
         if not resp.ok:
-            return self._from_error(ctx, endpoint, args, resp)
+            return self._with_attempts(self._from_error(ctx, endpoint, args, resp), attempts)
         out, error = self._parse(endpoint, resp)
         if error:
-            return error
+            return self._with_attempts(error, attempts)
         data = out.model_dump(mode="json", exclude_none=True)
 
         if endpoint in (Endpoint.GET_ORDER, Endpoint.GET_BOOKING):
             record = out.order if endpoint == Endpoint.GET_ORDER else out.booking
             # Đối chiếu lần hai phía platform: phòng khi API trả nhầm bản ghi của người khác.
             if record.customer.phone_masked != mask_phone(args.phone):
-                return self._not_verified(ctx, endpoint, args)
+                return self._with_attempts(self._not_verified(ctx, endpoint, args), attempts)
             self._record(ctx, endpoint, args, verified=True)
             message = f"Đã xác minh: mã {record.code} khớp số điện thoại."
         elif endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
@@ -187,7 +183,7 @@ class ToolService:
                         if isinstance(level, dict) and level.get("status") == "in_stock":
                             level.pop("quantity", None)
             message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
-        return tool_result("ok", message, data=data)
+        return self._with_attempts(tool_result("ok", message, data=data), attempts)
 
     # ------------------------------------------------------------------ tool ghi
     def _gated_write(
@@ -212,16 +208,20 @@ class ToolService:
             return self._ask(pending)  # đang chờ đúng đề xuất này: không xem trước lại
 
         preview = self._call(endpoint, args, preview=True)
+        attempts = getattr(preview, "attempts", 1) or 1
         if not preview.ok:
-            return self._from_error(ctx, endpoint, args, preview)
+            return self._with_attempts(self._from_error(ctx, endpoint, args, preview), attempts)
         result, error = self._parse(endpoint, preview)
         if error:
-            return error
+            return self._with_attempts(error, attempts)
         if ENDPOINTS[endpoint].identity:
             self._record(ctx, endpoint, args, verified=True)
         summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
         audit = result.model_dump(mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS)
-        return self._ask(self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks))
+        return self._with_attempts(
+            self._ask(self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks)),
+            attempts,
+        )
 
     def _run_confirmed_write(self, ctx: TurnContext, tool_name: str, raw_args: dict) -> ToolResult:
         """Called by the gate once the customer has agreed.
@@ -236,12 +236,12 @@ class ToolService:
                 "invalid_args",
                 "Yêu cầu không còn hợp lệ với cấu hình hiện tại của doanh nghiệp.",
             )
-        self._api_attempts = 0
         resp = self._call(endpoint, args)
+        attempts = getattr(resp, "attempts", 1) or 1
         if not resp.ok:
-            return self._with_attempts(self._from_error(ctx, endpoint, args, resp))
+            return self._with_attempts(self._from_error(ctx, endpoint, args, resp), attempts)
         written, error = self._parse(endpoint, resp)
-        return self._with_attempts(error or self._written(written))
+        return self._with_attempts(error or self._written(written), attempts)
 
     def _written(self, written: WriteResult) -> ToolResult:
         data = written.model_dump(mode="json", exclude_none=True)
@@ -261,6 +261,23 @@ class ToolService:
     # ------------------------------------------------------------------ lỗi + xác minh
     def _from_error(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, resp: ApiResponse) -> ToolResult:
         if resp.unavailable:
+            logger.error(
+                "ToolService Business API unavailable: workspace_id=%s conversation_id=%s endpoint=%s "
+                "status_code=%s error_code=%s attempts=%d",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+                resp.status_code,
+                resp.error_code,
+                resp.attempts,
+                extra={
+                    "conversation_id": ctx.conversation_id,
+                    "endpoint": str(endpoint),
+                    "status_code": resp.status_code,
+                    "error_code": resp.error_code,
+                    "attempts": resp.attempts,
+                },
+            )
             return tool_result(
                 "api_unavailable",
                 f"Hệ thống của doanh nghiệp đang tạm lỗi (đã thử {resp.attempts} lần): {resp.message}",
@@ -270,6 +287,21 @@ class ToolService:
         if code == ErrorCode.NOT_FOUND_OR_MISMATCH and ENDPOINTS[endpoint].identity:
             return self._not_verified(ctx, endpoint, args)
         if code == ErrorCode.SLOT_UNAVAILABLE:
+            logger.warning(
+                "ToolService Business API 4xx (slot_unavailable): workspace_id=%s conversation_id=%s endpoint=%s "
+                "status_code=%s error_code=%s",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+                resp.status_code,
+                code,
+                extra={
+                    "conversation_id": ctx.conversation_id,
+                    "endpoint": str(endpoint),
+                    "status_code": resp.status_code,
+                    "error_code": code,
+                },
+            )
             alternatives = (resp.details or {}).get("alternatives", [])[:MAX_ALTERNATIVES]
             return tool_result(
                 "slot_unavailable",
@@ -278,9 +310,54 @@ class ToolService:
                 error_code=code,
             )
         if code == ErrorCode.INVALID_INPUT:
+            logger.warning(
+                "ToolService Business API 4xx (invalid_args): workspace_id=%s conversation_id=%s endpoint=%s "
+                "status_code=%s error_code=%s",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+                resp.status_code,
+                code,
+                extra={
+                    "conversation_id": ctx.conversation_id,
+                    "endpoint": str(endpoint),
+                    "status_code": resp.status_code,
+                    "error_code": code,
+                },
+            )
             return tool_result("invalid_args", resp.message, error_code=code)
         if code == ErrorCode.NOT_ALLOWED:
+            logger.warning(
+                "ToolService Business API 4xx (not_allowed): workspace_id=%s conversation_id=%s endpoint=%s "
+                "status_code=%s error_code=%s",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+                resp.status_code,
+                code,
+                extra={
+                    "conversation_id": ctx.conversation_id,
+                    "endpoint": str(endpoint),
+                    "status_code": resp.status_code,
+                    "error_code": code,
+                },
+            )
             return tool_result("not_allowed", resp.message, error_code=code)
+        logger.error(
+            "ToolService Business API unauthorized or unmapped error: workspace_id=%s conversation_id=%s endpoint=%s "
+            "status_code=%s error_code=%s",
+            ctx.workspace_id,
+            ctx.conversation_id,
+            endpoint,
+            resp.status_code,
+            code,
+            extra={
+                "conversation_id": ctx.conversation_id,
+                "endpoint": str(endpoint),
+                "status_code": resp.status_code,
+                "error_code": code,
+            },
+        )
         return tool_result(  # UNAUTHORIZED hoặc lỗi lạ: cấu hình kết nối có vấn đề
             "api_unavailable",
             "Kết nối tới hệ thống của doanh nghiệp đang có vấn đề.",

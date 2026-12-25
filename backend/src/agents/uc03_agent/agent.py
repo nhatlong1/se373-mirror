@@ -688,100 +688,122 @@ class UC03Agent:
                     }
                 )
 
+        run_error: Exception | None = None
         paused_question: str | None = None
-        while tool_calls_count < self.max_tool_calls:
-            if prefetched_ai_msg is not None:
-                ai_msg = prefetched_ai_msg
-                prefetched_ai_msg = None
-            else:
-                ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config=invoke_config))
-            messages.append(ai_msg)
+        try:
+            while tool_calls_count < self.max_tool_calls:
+                if prefetched_ai_msg is not None:
+                    ai_msg = prefetched_ai_msg
+                    prefetched_ai_msg = None
+                else:
+                    ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config=invoke_config))
+                messages.append(ai_msg)
 
-            if not ai_msg.tool_calls:
-                break
+                if not ai_msg.tool_calls:
+                    break
 
-            for tool_call in ai_msg.tool_calls:
-                tool_name = tool_call["name"]
-                tool_args = tool_call["args"]
-                tool_id = tool_call.get("id", str(uuid.uuid4()))
+                for tool_call in ai_msg.tool_calls:
+                    tool_name = tool_call["name"]
+                    tool_args = tool_call["args"]
+                    tool_id = tool_call.get("id", str(uuid.uuid4()))
 
-                # Every tool call must get an answer, or the next LLM request is rejected.
-                if paused_question is not None or tool_calls_count >= self.max_tool_calls:
-                    skipped = (
-                        SKIPPED_WHILE_PAUSED
-                        if paused_question is not None
-                        else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
-                    )
-                    logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
-                    messages.append(
-                        ToolMessage(
-                            content=json.dumps(
-                                {"status": "skipped", "message": skipped},
+                    # Every tool call must get an answer, or the next LLM request is rejected.
+                    if paused_question is not None or tool_calls_count >= self.max_tool_calls:
+                        skipped = (
+                            SKIPPED_WHILE_PAUSED
+                            if paused_question is not None
+                            else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
+                        )
+                        logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
+                        messages.append(
+                            ToolMessage(
+                                content=json.dumps(
+                                    {"status": "skipped", "message": skipped},
+                                    ensure_ascii=False,
+                                ),
+                                tool_call_id=tool_id,
+                            )
+                        )
+                        continue
+
+                    # Update primary intent based on tool invoked
+                    if tool_name in ("get_order", "check_stock"):
+                        state.primary_intent = "order_status"
+                    elif tool_name in (
+                        "get_booking",
+                        "list_available_slots",
+                        "create_booking",
+                        "reschedule_booking",
+                        "cancel_booking",
+                    ):
+                        state.primary_intent = "booking_management"
+
+                    tool_fn = tool_map.get(tool_name)
+                    if tool_fn is not None:
+                        try:
+                            hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
+                            res = tool_fn.invoke(hydrated_args, config=invoke_config)
+                            res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
+                            if isinstance(res, dict):
+                                tool_outputs.append(res)
+                                if res.get("status") == "confirmation_required":
+                                    # The gate's graph is now paused: the turn ends with the question,
+                                    # written by code from the business's own preview text.
+                                    tracer.record_confirmation("proposed", res["confirmation"])
+                                    paused_question = confirmation_question(res["message"])
+                            self._remember_verified(state, hydrated_args, res)
+                        except Exception as err:  # noqa: BLE001
+                            logger.exception(
+                                "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                                tool_name,
+                                run_id,
+                                type(err).__name__,
+                            )
+                            res_str = json.dumps(
+                                {"status": "error", "message": str(err)},
                                 ensure_ascii=False,
-                            ),
-                            tool_call_id=tool_id,
-                        )
-                    )
-                    continue
-
-                # Update primary intent based on tool invoked
-                if tool_name in ("get_order", "check_stock"):
-                    state.primary_intent = "order_status"
-                elif tool_name in (
-                    "get_booking",
-                    "list_available_slots",
-                    "create_booking",
-                    "reschedule_booking",
-                    "cancel_booking",
-                ):
-                    state.primary_intent = "booking_management"
-
-                tool_fn = tool_map.get(tool_name)
-                if tool_fn is not None:
-                    try:
-                        hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
-                        res = tool_fn.invoke(hydrated_args, config=invoke_config)
-                        res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
-                        if isinstance(res, dict):
-                            tool_outputs.append(res)
-                            if res.get("status") == "confirmation_required":
-                                # The gate's graph is now paused: the turn ends with the question,
-                                # written by code from the business's own preview text.
-                                tracer.record_confirmation("proposed", res["confirmation"])
-                                paused_question = confirmation_question(res["message"])
-                        self._remember_verified(state, hydrated_args, res)
-                    except Exception as err:  # noqa: BLE001
-                        logger.exception(
-                            "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
-                            tool_name,
-                            run_id,
-                            type(err).__name__,
-                        )
+                            )
+                    else:
                         res_str = json.dumps(
-                            {"status": "error", "message": str(err)},
+                            {
+                                "status": "invalid_args",
+                                "message": f"Tool '{tool_name}' not available.",
+                            },
                             ensure_ascii=False,
                         )
-                else:
-                    res_str = json.dumps(
-                        {
-                            "status": "invalid_args",
-                            "message": f"Tool '{tool_name}' not available.",
-                        },
-                        ensure_ascii=False,
+
+                    messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
+                    tool_calls_count += 1
+
+                if paused_question is not None:
+                    messages.append(AIMessage(content=paused_question))
+                    break
+
+            final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
+            if not final_reply and messages:
+                final_ai = _recover_leaked_dsml_tool_calls(self.llm.invoke(messages, config=invoke_config))
+                final_reply = final_ai.content
+                messages.append(AIMessage(content=str(final_reply)))
+        except Exception as exc:
+            run_error = exc
+            logger.error(
+                "UC03Agent.run failed during LLM/tool loop: workspace_id=%s session_id=%s run_id=%s error_type=%s",
+                self.workspace_id,
+                session_id,
+                run_id,
+                type(exc).__name__,
+                exc_info=True,
+            )
+            raise
+        finally:
+            if run_error is not None and owns_tracer and not tracer.has_finished:
+                try:
+                    tracer._finalize_and_save(
+                        status="error",
+                        error_message=f"{type(run_error).__name__}: {run_error}",
                     )
-
-                messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
-                tool_calls_count += 1
-
-            if paused_question is not None:
-                messages.append(AIMessage(content=paused_question))
-                break
-
-        final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
-        if not final_reply and messages:
-            final_ai = _recover_leaked_dsml_tool_calls(self.llm.invoke(messages, config=invoke_config))
-            final_reply = final_ai.content
-            messages.append(AIMessage(content=str(final_reply)))
+                except Exception as finalize_err:  # noqa: BLE001
+                    logger.warning("Failed to finalize error trace: %s", finalize_err, exc_info=True)
 
         # Enforce security reply guard: anti-repetition of sensitive credentials + customer reminder
         final_reply = enforce_sensitive_reply_guard(

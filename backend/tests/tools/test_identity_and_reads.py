@@ -266,3 +266,83 @@ def test_real_write_is_not_resent_after_timeout(mock_api):
     assert svc.answer_pending(gate_ctx).result.status == "api_unavailable"
     real_writes = [c for c in calls if "dry_run" not in json.loads(c.content)]
     assert len(real_writes) == 1
+
+
+def test_concurrent_tool_service_calls_do_not_overwrite_retry_attempts():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from business_api.contract import Endpoint, GetOrderIn
+
+    barrier = threading.Barrier(2, timeout=5)
+    lock = threading.Lock()
+    per_code_calls: dict[str, int] = {"MM10001": 0, "MM10002": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        code = body["order_code"]
+        with lock:
+            per_code_calls[code] += 1
+            count = per_code_calls[code]
+        if code == "MM10001":
+            if count < 3:
+                return httpx.Response(503)
+            barrier.wait()
+            return httpx.Response(200, json=ORDER)
+        # MM10002 succeeds on first attempt while MM10001 is finishing its 3rd attempt
+        barrier.wait()
+        other_order = {
+            "order": {
+                **ORDER["order"],
+                "code": "MM10002",
+            }
+        }
+        return httpx.Response(200, json=other_order)
+
+    http = httpx.Client(base_url="http://mock", transport=httpx.MockTransport(handler))
+    api = BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None)
+    svc = service(api)
+    assert not hasattr(svc, "_api_attempts")
+
+    def call_order(code: str, conv: str):
+        args = GetOrderIn(order_code=code, phone="0912345678")
+        return svc.run(TurnContext(MM, conv, 1, "check", f"run-{conv}"), Endpoint.GET_ORDER, args)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_retried = pool.submit(call_order, "MM10001", "conv-retried")
+        f_single = pool.submit(call_order, "MM10002", "conv-single")
+        r_retried = f_retried.result(timeout=5)
+        r_single = f_single.result(timeout=5)
+
+    assert r_retried.status == "ok" and r_retried.attempts == 3
+    assert r_single.status == "ok" and r_single.attempts is None
+    assert not hasattr(svc, "_api_attempts")
+
+
+def test_from_error_logs_4xx_and_unauthorized_responses(caplog):
+    import logging
+
+    from business_api.contract import Endpoint, ErrorCode, GetOrderIn
+
+    cases = [
+        (409, ErrorCode.SLOT_UNAVAILABLE, logging.WARNING, "slot_unavailable"),
+        (400, ErrorCode.INVALID_INPUT, logging.WARNING, "invalid_args"),
+        (403, ErrorCode.NOT_ALLOWED, logging.WARNING, "not_allowed"),
+        (401, ErrorCode.UNAUTHORIZED, logging.ERROR, "api_unavailable"),
+    ]
+    args = GetOrderIn(order_code="MM10001", phone="0912345678")
+    for status_code, error_code, expected_level, expected_status in cases:
+        api, _ = fake_api(
+            lambda req, n, sc=status_code, ec=error_code: httpx.Response(
+                sc, json={"error": {"code": ec, "message": "err"}}
+            )
+        )
+        svc = service(api)
+        with caplog.at_level(logging.WARNING, logger="tools.service"):
+            caplog.clear()
+            res = svc.run(ctx("conv-err", 1), Endpoint.GET_ORDER, args)
+        assert res.status == expected_status
+        assert any(
+            r.levelno == expected_level and str(error_code) in r.getMessage() and str(status_code) in r.getMessage()
+            for r in caplog.records
+        )

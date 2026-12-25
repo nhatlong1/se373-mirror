@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.middleware import HEADER_REQUEST_ID
 from schemas.common import ErrorEnvelope, RFC9457Error
 
 logger = logging.getLogger(__name__)
@@ -278,19 +279,29 @@ async def unhandled_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Catch-all handler for unexpected internal exceptions."""
-    req_id = getattr(request.state, "request_id", "unknown")
+    req_id = getattr(request.state, "request_id", None)
+    ws_id = getattr(request.state, "workspace_id", None)
+    log_extra: dict[str, Any] = {}
+    if req_id is not None:
+        log_extra["request_id"] = req_id
+    if ws_id is not None:
+        log_extra["workspace_id"] = ws_id
+
     logger.error(
         "Unhandled server error [%s] processing %s: %s",
-        req_id,
+        req_id or "unknown",
         request.url.path,
         exc,
         exc_info=(type(exc), exc, exc.__traceback__),
+        extra=log_extra,
     )
+    response_headers = {HEADER_REQUEST_ID: req_id} if req_id else None
     return _build_error_response(
         status_code=500,
         title="Internal Server Error",
         detail="An internal server error occurred.",
         instance=request.url.path,
+        headers=response_headers,
     )
 
 

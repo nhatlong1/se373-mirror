@@ -16,13 +16,13 @@ import math
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from schemas.common import ErrorEnvelope, RFC9457Error
 
@@ -264,29 +264,33 @@ def extract_client_ip(
     return str(peer_ip)
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """FastAPI/Starlette middleware enforcing tiered sliding-window rate limits."""
+class RateLimitMiddleware:
+    """Pure ASGI middleware enforcing tiered sliding-window rate limits."""
 
     def __init__(
         self,
-        app,
+        app: ASGIApp,
         *,
         limiter: SlidingWindowRateLimiter,
         trusted_proxies: Sequence[str | IPNetwork] = (),
     ) -> None:
-        super().__init__(app)
+        self.app = app
         self.limiter = limiter
         self.trusted_proxies: tuple[IPNetwork, ...] = parse_trusted_proxies(trusted_proxies)
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        bucket = classify_bucket(request.method, request.url.path)
-        if bucket is None:
-            return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
+        method = scope.get("method", "")
+        path = f"{scope.get('root_path', '')}{scope.get('path', '')}"
+        bucket = classify_bucket(method, path)
+        if bucket is None:
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
         client_ip = extract_client_ip(request, trusted_proxies=self.trusted_proxies)
         decision = self.limiter.check(bucket, client_ip)
         rate_headers = {
@@ -296,12 +300,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         }
 
         if not decision.allowed:
-            req_id = getattr(request.state, "request_id", "unknown")
+            state = scope.get("state") or {}
+            req_id = state.get("request_id") or "unknown"
             logger.warning(
                 "Rate limit exceeded: bucket=%s ip=%s path=%s retry_after=%ds [request_id=%s]",
                 bucket,
                 client_ip,
-                request.url.path,
+                path,
                 decision.retry_after_seconds,
                 req_id,
             )
@@ -311,17 +316,23 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     title="Too Many Requests",
                     status=429,
                     detail=f"Bạn gửi yêu cầu quá nhanh. Vui lòng thử lại sau {decision.retry_after_seconds} giây.",
-                    instance=request.url.path,
+                    instance=path,
                 )
             )
             headers = {**rate_headers, HEADER_RETRY_AFTER: str(decision.retry_after_seconds)}
-            return JSONResponse(
+            response = JSONResponse(
                 status_code=429,
                 content=envelope.model_dump(exclude_none=True),
                 headers=headers,
             )
+            await response(scope, receive, send)
+            return
 
-        response = await call_next(request)
-        for header_name, header_val in rate_headers.items():
-            response.headers[header_name] = header_val
-        return response
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                response_headers = MutableHeaders(scope=message)
+                for header_name, header_val in rate_headers.items():
+                    response_headers[header_name] = header_val
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
