@@ -351,3 +351,93 @@ def test_branch_given_as_location_id_is_stored_as_branch_name():
 
     report = clean_entities(Entities(branch="CN01"), "Đặt lịch tại cn01 nhé", PROFILES["florist"])
     assert report.entities.branch == "Ninh Kiều" and not report.ungrounded
+
+
+def test_uc01_logs_prepare_errors(caplog):
+    import logging
+
+    from tools.workspace import WorkspaceUnavailable
+
+    # 1. Unconfigured workspace raises WorkspaceUnavailable
+    def fail_unavailable(ws):
+        raise WorkspaceUnavailable(f"unknown workspace {ws}")
+
+    wf_unavail, _ = make()
+    wf_unavail.profile_loader = fail_unavailable
+    with caplog.at_level(logging.WARNING, logger="agents.uc01_intent_extraction.workflow"):
+        caplog.clear()
+        res = wf_unavail.invoke("đơn của tôi sao rồi?", "unconfigured-ws")
+    assert res["route"] == "ticket"
+    assert any(r.levelno == logging.ERROR and "prepare failed" in r.getMessage() for r in caplog.records)
+    assert any(ev["node"] == "prepare_error" for ev in res["trace"])
+
+    # 2. Unexpected exception in profile_loader
+    def fail_unexpected(ws):
+        raise RuntimeError("meta store down")
+
+    wf_err, _ = make()
+    wf_err.profile_loader = fail_unexpected
+    with caplog.at_level(logging.WARNING, logger="agents.uc01_intent_extraction.workflow"):
+        caplog.clear()
+        res2 = wf_err.invoke("đơn của tôi sao rồi?", "shoes")
+    assert res2["route"] == "ticket"
+    err_records = [r for r in caplog.records if r.levelno == logging.ERROR and "prepare failed" in r.getMessage()]
+    assert err_records and err_records[0].exc_info is not None
+
+
+def test_uc01_logs_classification_retries_and_exhausted_failure(caplog):
+    import logging
+
+    # Retry succeeds on 2nd attempt
+    wf_ok, _ = make(
+        ClassificationFailure("bad json", raw="{broken"),
+        out(["faq"]),
+    )
+    with caplog.at_level(logging.WARNING, logger="agents.uc01_intent_extraction.workflow"):
+        caplog.clear()
+        res_ok = wf_ok.invoke("shop mở cửa mấy giờ?", "shoes")
+    assert res_ok["result"]["primary_intent"] == "faq"
+    assert any(r.levelno == logging.WARNING and "classification failed" in r.getMessage() for r in caplog.records)
+
+    # Exhausted self-repair (infra error + ClassificationFailure) + fallback ticket exception
+    def broken_ticket(*args, **kwargs):
+        raise RuntimeError("ticket db down")
+
+    wf_fail, _ = make(
+        RuntimeError("llm 503"),
+        ClassificationFailure("invalid schema", raw="{}"),
+        ClassificationFailure("still invalid", raw="{}"),
+        tickets=broken_ticket,
+    )
+    with caplog.at_level(logging.WARNING, logger="agents.uc01_intent_extraction.workflow"):
+        caplog.clear()
+        res_fail = wf_fail.invoke("kiểm tra đơn giúp mình, sđt 0901234567", "shoes")
+    assert res_fail["route"] == "ticket"
+    assert res_fail["ticket"]["status"] == "ticket_error"
+    assert any(r.levelno == logging.WARNING and "classifier error" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and "classification failed" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.ERROR and "failed after" in r.getMessage() for r in caplog.records)
+    assert any(
+        r.levelno == logging.ERROR and "fallback ticket creation failed" in r.getMessage() and r.exc_info is not None
+        for r in caplog.records
+    )
+
+
+def test_uc01_logs_open_ticket_exception(caplog):
+    import logging
+
+    def broken_ticket(*args, **kwargs):
+        raise RuntimeError("ticket service unreachable")
+
+    wf, _ = make(
+        out(["complaint"], entities={"order_id": "BN10234", "phone": "0901234567"}, sentiment="angry"),
+        tickets=broken_ticket,
+    )
+    with caplog.at_level(logging.WARNING, logger="agents.uc01_intent_extraction.workflow"):
+        caplog.clear()
+        res = wf.invoke("giày giao hư, đơn BN10234, sđt 0901234567!", "shoes")
+    assert res["ticket"]["status"] == "ticket_error"
+    err_records = [
+        r for r in caplog.records if r.levelno == logging.ERROR and "UC-01 ticket creation failed" in r.getMessage()
+    ]
+    assert err_records and err_records[0].exc_info is not None

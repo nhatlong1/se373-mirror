@@ -533,3 +533,61 @@ def test_text_helpers():
     assert messenger.split_text("a" * 4500) == ["a" * 2000, "a" * 2000, "a" * 500]
     assert messenger.psid_of("messenger-123") == "123"
     assert messenger.psid_of("widget-1") is None
+
+
+def test_post_logs_warning_on_connect_error_and_connect_timeout_retries(caplog):
+    attempts = {"n": 0}
+
+    def flaky_handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ConnectError("connection refused", request=request)
+        if attempts["n"] == 2:
+            raise httpx.ConnectTimeout("connect timed out", request=request)
+        return httpx.Response(200, json={"message_id": "m_retry_ok"})
+
+    http = httpx.Client(base_url="https://graph.test/v24.0", transport=httpx.MockTransport(flaky_handler))
+    try:
+        with caplog.at_level(logging.WARNING, logger="services.messenger"):
+            caplog.clear()
+            resp = messenger._post(
+                http,
+                f"/{MM_PAGE}/messages",
+                PAGE_TOKEN,
+                {"recipient": {"id": PSID}, "message": {"text": "hi"}},
+                retries=2,
+                backoff_seconds=0.0,
+            )
+    finally:
+        http.close()
+
+    assert resp.status_code == 200
+    assert attempts["n"] == 3
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warn_msgs) == 2
+    assert "ConnectError" in warn_msgs[0] and "retry 1/2" in warn_msgs[0]
+    assert "ConnectTimeout" in warn_msgs[1] and "retry 2/2" in warn_msgs[1]
+    for msg in warn_msgs:
+        assert PAGE_TOKEN not in msg
+
+
+def test_record_includes_latency_ms_in_delivery_log(connected, caplog):
+    outcome = messenger.SendOutcome(
+        status=SendStatus.SENT,
+        message_ids=("m_1",),
+        latency_ms=42.5,
+    )
+    with caplog.at_level(logging.INFO, logger="services.messenger"):
+        caplog.clear()
+        messenger._record(
+            MM,
+            PSID,
+            SendKind.REPLY,
+            outcome,
+            run_id="run-lat-1",
+            ref=None,
+            chars=12,
+        )
+    info_recs = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert any("latency_ms=42.5" in r.getMessage() for r in info_recs)
+    assert any(getattr(r, "latency_ms", None) == 42.5 for r in info_recs)

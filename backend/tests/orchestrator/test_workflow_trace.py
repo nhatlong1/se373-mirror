@@ -337,3 +337,34 @@ def test_decide_records_token_usage_and_final_response_for_all_outcomes():
     orch.decide(res_reject_custom.review_id, "reject", reply="Nhân viên sẽ liên hệ trực tiếp ạ.")
     d_reject_custom = orch.traces[-1]
     assert d_reject_custom["final_response"] == "Nhân viên sẽ liên hệ trực tiếp ạ."
+
+
+def test_orchestrator_persists_uc01_trace_including_retries_and_failures():
+    from agents.uc01_intent_extraction.classifier import ClassificationFailure
+
+    # 1. Classification retry succeeds on 2nd attempt -> uc01_trace has classify_error + classify + route
+    orch, _, _ = build(
+        ClassificationFailure("bad json for 0901234567", raw="{bad"),
+        intent(["faq"]),
+    )
+    orch.handle("Shop mở cửa mấy giờ? 0901234567", "s-uc01-retry")
+    (t,) = orch.traces
+    assert "uc01_trace" in t
+    nodes = [ev["node"] for ev in t["uc01_trace"]]
+    assert "classify_error" in nodes
+    assert "classify" in nodes
+    assert "route" in nodes
+    assert "0901234567" not in str(t["uc01_trace"])
+
+    # 2. Classification exhausted -> uc01_trace captures classification_failed and ticket event
+    orch_fail, _, _ = build(
+        ClassificationFailure("err1"),
+        ClassificationFailure("err2"),
+        ClassificationFailure("err3"),
+    )
+    orch_fail.handle("Không rõ yêu cầu", "s-uc01-fail")
+    (t_fail,) = orch_fail.traces
+    fail_nodes = [ev["node"] for ev in t_fail["uc01_trace"]]
+    assert "classify_error" in fail_nodes
+    assert "classification_failed" in fail_nodes
+    assert "ticket" in fail_nodes

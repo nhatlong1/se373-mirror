@@ -405,6 +405,7 @@ def workflow_trace(
     token_usage: dict[str, Any] | None = None,
     history_turns: int | None = None,
     routing: list[dict[str, Any]] | None = None,
+    uc01_trace: list[dict[str, Any]] | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
@@ -442,6 +443,8 @@ def workflow_trace(
     }
     if routing:
         record["routing"] = routing  # which branch the graph took at each fork, and why
+    if uc01_trace:
+        record["uc01_trace"] = sanitize_trace_payload(uc01_trace, workspace_id=workspace_id)
     if nodes is not None:
         record["nodes"] = nodes
         record["skills"] = skills_used(nodes, details)
@@ -1006,6 +1009,7 @@ class BizCareOrchestrator:
                 run_inputs = self._inputs.pop(run_id, {})
                 history_turns = len(run_inputs.get("history") or [])
                 routing = list(run_inputs.get("routing") or [])
+                uc01_trace = list(run_inputs.get("uc01_trace") or [])
                 nodes = self._node_log.pop(run_id, [])
                 if invoke_error is not None:
                     raw_err = str(invoke_error) or type(invoke_error).__name__
@@ -1024,6 +1028,7 @@ class BizCareOrchestrator:
                             token_usage=tokens.as_dict(),
                             history_turns=history_turns,
                             routing=routing,
+                            uc01_trace=uc01_trace,
                             error=masked_err if isinstance(masked_err, str) else str(masked_err),
                         )
                     )
@@ -1044,6 +1049,7 @@ class BizCareOrchestrator:
                     token_usage=tokens.as_dict(),
                     history_turns=history_turns,
                     routing=routing,
+                    uc01_trace=uc01_trace,
                 )
             )
             citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
@@ -1200,9 +1206,10 @@ class BizCareOrchestrator:
         result = out.get("result")
         if result is not None:
             result = {**result, "route": out.get("route", result.get("route"))}
-        # Keep non-serializable TenantProfile + invalid_fields out of checkpoint TurnState.
+        # Keep non-serializable TenantProfile + invalid_fields + UC-01 trace out of checkpoint TurnState.
         inp["profile"] = out.get("profile")
         inp["invalid_fields"] = list(out.get("invalid_fields") or [])
+        inp["uc01_trace"] = list(out.get("trace") or [])
         return {
             "intent": result,
             "plan": list(out.get("plan") or []),

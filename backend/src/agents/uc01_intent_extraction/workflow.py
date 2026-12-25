@@ -233,6 +233,16 @@ class UC01Workflow:
             # The workspace exists but its /meta cannot be read this turn (API down, or not connected yet):
             # keep routing with a minimal profile so FAQ/RAG (UC-02) and tickets (UC-04) still answer.
             if state["workspace"] not in configured_workspaces():
+                logger.error(
+                    "UC-01 prepare failed (workspace unconfigured): workspace=%s conversation_id=%s error=%s",
+                    state["workspace"],
+                    state.get("conversation_id"),
+                    exc,
+                    extra={
+                        "uc01_event": "prepare_error",
+                        "conversation_id": state.get("conversation_id"),
+                    },
+                )
                 trace_event(trace, "prepare_error", error=str(exc))
                 return {
                     "trace": trace,
@@ -244,6 +254,17 @@ class UC01Workflow:
                 TenantProfile.from_meta(minimal_meta(state["workspace"])), meta_unavailable=True
             )
         except Exception as exc:  # noqa: BLE001 - tiệm chưa cấu hình / /meta lỗi
+            logger.error(
+                "UC-01 prepare failed: workspace=%s conversation_id=%s error=%s",
+                state["workspace"],
+                state.get("conversation_id"),
+                exc,
+                exc_info=True,
+                extra={
+                    "uc01_event": "prepare_error",
+                    "conversation_id": state.get("conversation_id"),
+                },
+            )
             trace_event(trace, "prepare_error", error=str(exc))
             return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
         guard = sanitize(state["message"])
@@ -347,6 +368,20 @@ class UC01Workflow:
                 **clf_kwargs,
             )
         except ClassificationFailure as exc:
+            logger.warning(
+                "UC-01 classification failed on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
+                attempts + 1,
+                attempts,
+                state["workspace"],
+                state.get("conversation_id"),
+                exc,
+                extra={
+                    "uc01_event": "classify_error",
+                    "attempt": attempts + 1,
+                    "repair_round": attempts,
+                    "conversation_id": state.get("conversation_id"),
+                },
+            )
             trace_event(
                 trace,
                 "classify_error",
@@ -362,6 +397,21 @@ class UC01Workflow:
                 "trace": trace,
             }
         except Exception as exc:  # noqa: BLE001 - lỗi hạ tầng của model cũng đi vòng retry
+            logger.warning(
+                "UC-01 classifier error on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
+                attempts + 1,
+                attempts,
+                state["workspace"],
+                state.get("conversation_id"),
+                exc,
+                exc_info=True,
+                extra={
+                    "uc01_event": "classify_error",
+                    "attempt": attempts + 1,
+                    "repair_round": attempts,
+                    "conversation_id": state.get("conversation_id"),
+                },
+            )
             trace_event(trace, "classify_error", attempt=attempts + 1, error=str(exc))
             return {
                 "attempts": attempts + 1,
@@ -599,10 +649,23 @@ class UC01Workflow:
         """Self-repair attempts exhausted (or /meta unreadable): log the error + create a ticket for staff."""
         trace = list(state["trace"])
         error = state.get("last_error", "")
+        repair_rounds = max(state.get("attempts", 1) - 1, 0)
+        logger.error(
+            "UC-01 classification failed after %d repair round(s) (workspace=%s, conversation_id=%s): %s",
+            repair_rounds,
+            state["workspace"],
+            state.get("conversation_id"),
+            mask_phones(error),
+            extra={
+                "uc01_event": "classification_failed",
+                "repair_rounds": repair_rounds,
+                "conversation_id": state.get("conversation_id"),
+            },
+        )
         trace_event(
             trace,
             "classification_failed",
-            repair_rounds=max(state.get("attempts", 1) - 1, 0),
+            repair_rounds=repair_rounds,
             error=error,
         )
         phone = ""
@@ -633,6 +696,17 @@ class UC01Workflow:
                     {},
                 )
             except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "UC-01 fallback ticket creation failed (workspace=%s, conversation_id=%s): %s",
+                    state["workspace"],
+                    state.get("conversation_id"),
+                    exc,
+                    exc_info=True,
+                    extra={
+                        "uc01_event": "ticket_error",
+                        "conversation_id": state.get("conversation_id"),
+                    },
+                )
                 ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
         trace_event(
             trace,
@@ -701,6 +775,19 @@ class UC01Workflow:
                 entities,
             )
         except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "UC-01 ticket creation failed (workspace=%s, conversation_id=%s, category=%s): %s",
+                state["workspace"],
+                state.get("conversation_id"),
+                category.value,
+                exc,
+                exc_info=True,
+                extra={
+                    "uc01_event": "ticket_error",
+                    "category": category.value,
+                    "conversation_id": state.get("conversation_id"),
+                },
+            )
             ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
         return {**ticket, "category": category.value, "entities": entities}
 
