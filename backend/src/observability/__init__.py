@@ -25,7 +25,6 @@ from observability.middleware import (
 from observability.pii_masker import mask_sensitive_data
 from observability.status import TraceStatus
 from observability.storage import (
-    DEFAULT_TRACE_DIR,
     export_workspace_traces_jsonl,
     get_workspace_traces,
     iter_workspace_traces_jsonl,
@@ -50,7 +49,6 @@ from observability.tracer import (
 )
 
 __all__ = [
-    "DEFAULT_TRACE_DIR",
     "MODEL_PRICING",
     "CostCalculation",
     "HelpdeskTraceCallbackHandler",

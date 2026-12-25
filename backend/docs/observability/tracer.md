@@ -53,7 +53,6 @@ def __init__(
 - `nodes_executed` (`list[dict[str, Any]]`): List of executed node records with latencies.
 - `tool_calls` (`list[dict[str, Any]]`): List of tool invocation records.
 - `rag_retrieval` (`dict[str, Any] | None`): Retrieved document citations and query text.
-- `coordination_trace` (`list[dict[str, Any]]`): Multi-agent quality review exchange records.
 - `token_usage` (`dict[str, Any]`): Token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd`).
 - `model_name` (`str`): Active language model identifier (defaulting to `"gpt-4o-mini"`).
 - `has_finished` (`bool`): Guard flag preventing duplicate persistence.
@@ -81,38 +80,6 @@ def record_retrieval(
   - Extracts `doc_id`, `title`, `source_url`, `section`, `chunk_text`, and `score`.
   - Sanitizes `query` and chunk text through `mask_sensitive_data`.
   - Populates `self.rag_retrieval`.
-
-#### Method: record_agent_coordination
-
-```python
-def record_agent_coordination(
-    self,
-    round_num: int,
-    sender: str,
-    receiver: str,
-    action: str,
-    draft_message: str | None = None,
-    verdict: str | None = None,
-    findings: list[dict[str, Any]] | None = None,
-    revised_message: str | None = None,
-    latency_ms: float = 0.0,
-) -> None:
-    """Record multi-agent review exchanges."""
-```
-
-- Parameters:
-  - `round_num` (`int`): Sequence iteration of review dialogue.
-  - `sender` (`str`): Sending agent identifier (e.g., `"PrimaryAgent"` or `"ReviewerAgent"`).
-  - `receiver` (`str`): Receiving agent identifier.
-  - `action` (`str`): Operation name (e.g., `"review_draft"`, `"propose_revision"`).
-  - `draft_message` (`str | None`): Proposed customer-facing message.
-  - `verdict` (`str | None`): Reviewer decision (`"approve"` or `"revise"`).
-  - `findings` (`list[dict[str, Any]] | None`): Specific defect or policy findings.
-  - `revised_message` (`str | None`): Corrected customer reply text.
-  - `latency_ms` (`float`): Execution duration of the turn.
-- Behavior:
-  - Sanitizes draft messages, findings, and revised messages.
-  - Appends event to `self.coordination_trace`.
 
 #### Method: on_chain_start
 
@@ -184,7 +151,7 @@ def _finalize_and_save(
 ) -> dict[str, Any]:
 ```
 
-- Stops monotonic timer, calculates `total_latency_ms`, generates fallback token estimates if 0 tokens were reported, computes multi-agent overhead, sanitizes all fields, persists the trace to `trace.jsonl` via `save_run_trace`, and returns the final dictionary.
+- Stops monotonic timer, calculates `total_latency_ms`, generates fallback token estimates if 0 tokens were reported, sanitizes all fields, persists the trace to `trace.jsonl` via `save_run_trace`, and returns the final dictionary.
 
 ## External tracing: Langfuse SDK v3 (`observability.langfuse_client`)
 
@@ -307,17 +274,6 @@ Every trace record saved to JSONL conforms to the following JSON Schema:
             },
             "required": ["doc_id", "title"]
           }
-        }
-      }
-    },
-    "multi_agent_coordination": {
-      "type": "object",
-      "properties": {
-        "rounds_count": {"type": "integer"},
-        "reviewer_overhead_ms": {"type": "number"},
-        "events": {
-          "type": "array",
-          "items": {"type": "object"}
         }
       }
     },
