@@ -62,6 +62,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         run_id: str | None = None,
         base_dir: str | None = None,
         async_save: bool = True,
+        phase: str = "turn",
     ):
         super().__init__()
         self.workspace_id = workspace_id or "default"
@@ -69,6 +70,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.run_id = run_id or str(uuid.uuid4())
         self.base_dir = base_dir
         self.async_save = async_save
+        self.phase = phase
 
         # Runtime metrics
         self.start_time: float = time.perf_counter()
@@ -87,6 +89,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.intent_classification: dict[str, Any] | None = None
         self.nodes_executed: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
+        self.llm_calls: list[dict[str, Any]] = []
         self.llm_errors: list[dict[str, Any]] = []
         self.embedding_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
@@ -548,6 +551,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         llm_info = self.llm_timers.pop(str(run_id), None)
+        latency_ms = round((time.perf_counter() - llm_info["start"]) * 1000, 2) if llm_info else 0.0
 
         # 1. Check llm_output token usage
         usage = (response.llm_output or {}).get("token_usage") or {}
@@ -568,10 +572,23 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         completion_tokens += out_tok
                         total_tokens += int(u.get("total_tokens") or (in_tok + out_tok))
 
-        if total_tokens > 0:
-            model_name = (
-                (llm_info or {}).get("model_name") or (response.llm_output or {}).get("model_name") or self.model_name
+        model_name = (
+            (llm_info or {}).get("model_name") or (response.llm_output or {}).get("model_name") or self.model_name
+        )
+        self.llm_calls.append(
+            mask_sensitive_data(
+                {
+                    "model_name": str(model_name),
+                    "latency_ms": latency_ms,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                    "status": "success",
+                }
             )
+        )
+
+        if total_tokens > 0:
             self.token_usage["prompt_tokens"] += prompt_tokens
             self.token_usage["completion_tokens"] += completion_tokens
             self.token_usage["total_tokens"] += total_tokens
@@ -632,6 +649,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         # Build comprehensive trace payload
         trace_record: dict[str, Any] = {
             "run_id": self.run_id,
+            "node": "callback",
+            "phase": self.phase,
             "workspace_id": self.workspace_id,
             "conversation_id": self.conversation_id,
             "timestamp": datetime.now(UTC).isoformat(),
@@ -642,6 +661,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "tool_calls": self.tool_calls,
             "token_usage": self.token_usage,
         }
+
+        if self.llm_calls:
+            trace_record["llm_calls"] = self.llm_calls
 
         if self.llm_errors:
             trace_record["llm_errors"] = self.llm_errors

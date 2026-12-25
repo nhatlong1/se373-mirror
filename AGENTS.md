@@ -57,6 +57,9 @@ pip install -r .github/requirements-lint.txt
 # Validate pre-commit hook configuration
 pre-commit validate-config
 
+# Lint GitHub Actions workflows (uses pinned actionlint + shellcheck)
+actionlint
+
 # Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
 ruff format --check .
@@ -69,6 +72,9 @@ python backend/scripts/check_skills.py
 
 # Logging guardrail: all backend/src module loggers must use logging.getLogger(__name__)
 python backend/scripts/check_logger_names.py
+
+# Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
+python tools/check_workflow_action_pins.py
 
 # Secret scan against .secrets.baseline
 git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
@@ -93,7 +99,7 @@ pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only:
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `.dockerignore` build-context hygiene, `deploy/.env.example`, GitOps branch-reference, and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
 
 ```bash
 python3 deploy/validate_portainer_gitops.py

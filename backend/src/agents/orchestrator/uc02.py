@@ -69,6 +69,11 @@ def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
         store = DocumentStore(timeout=1.5, max_attempts=1)
         return store.get_source_url_map(workspace_id)
     except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+        logger.warning(
+            "Failed to resolve source URLs from DocumentStore (workspace_id=%s)",
+            workspace_id,
+            exc_info=True,
+        )
         return {}
 
 
@@ -80,6 +85,11 @@ def _resolve_citation_settings(workspace_id: str) -> tuple[dict[str, str], dict[
         store = DocumentStore(timeout=1.5, max_attempts=1)
         return store.get_citation_settings_map(workspace_id)
     except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+        logger.warning(
+            "Failed to resolve citation settings from DocumentStore (workspace_id=%s)",
+            workspace_id,
+            exc_info=True,
+        )
         return {}, {}
 
 

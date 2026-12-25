@@ -72,6 +72,27 @@ def group_runs(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
     return runs
 
 
+_CALLBACK_LIST_FIELDS = (
+    "ticket_branch",
+    "confirmations",
+    "embedding_calls",
+    "llm_errors",
+    "llm_calls",
+    "nodes_executed",
+    "tool_calls",
+)
+
+_CALLBACK_PRESERVE_FIELDS = (
+    "money_guard",
+    "fast_path",
+    "intent_classification",
+    "retrieval",
+    "compaction",
+    "input_message",
+    "total_latency_ms",
+)
+
+
 def _kind(rec: dict[str, Any]) -> str:
     node = rec.get("node")
     if node == "workflow":
@@ -80,14 +101,65 @@ def _kind(rec: dict[str, Any]) -> str:
         return "review_decision"
     if node == "channel_send":
         return "channel_send"
-    return "uc03"
+    if node == "uc03":
+        return "uc03"
+    return "callback"
+
+
+def _merge_callback_records(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = dict(existing)
+    for field in _CALLBACK_LIST_FIELDS:
+        combined: list[Any] = []
+        if isinstance(existing.get(field), list):
+            combined.extend(existing[field])
+        if isinstance(incoming.get(field), list):
+            combined.extend(incoming[field])
+        if combined or field in existing or field in incoming:
+            merged[field] = combined
+
+    for field in _CALLBACK_PRESERVE_FIELDS:
+        if merged.get(field) is None and incoming.get(field) is not None:
+            merged[field] = incoming[field]
+
+    for key, value in incoming.items():
+        if key in _CALLBACK_LIST_FIELDS or key in _CALLBACK_PRESERVE_FIELDS or key == "node":
+            continue
+        if value is not None:
+            merged[key] = value
+    return merged
 
 
 def _by_kind(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for rec in records:
-        out[_kind(rec)] = rec  # last line of each kind wins
+        kind = _kind(rec)
+        if kind == "callback" and kind in out:
+            out[kind] = _merge_callback_records(out[kind], rec)
+        elif kind == "callback":
+            out[kind] = dict(rec)
+        else:
+            out[kind] = rec  # last line of each non-callback kind wins
     return out
+
+
+def _callback_record(kinds: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    return kinds.get("callback") or kinds.get("uc03") or {}
+
+
+def _is_standalone_uc03(kinds: dict[str, dict[str, Any]]) -> bool:
+    if "workflow" in kinds:
+        return False
+    if "uc03" in kinds:
+        return True
+    cb = kinds.get("callback")
+    if not cb:
+        return False
+    # Legacy node-less standalone records (written before node="callback") represent UC-03 runs.
+    if cb.get("node") is None:
+        return True
+    return any(
+        bool(cb.get(field)) for field in ("tool_calls", "ticket_branch", "money_guard", "confirmations", "fast_path")
+    )
 
 
 def _preview(value: Any) -> str:
@@ -105,14 +177,15 @@ def _tool_calls(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def use_cases(records: list[dict[str, Any]]) -> list[str]:
     kinds = _by_kind(records)
     wf = kinds.get("workflow", {})
-    handler = wf.get("handler") or ("uc03" if "uc03" in kinds else "")
+    standalone_uc03 = _is_standalone_uc03(kinds)
+    handler = wf.get("handler") or ("uc03" if standalone_uc03 else "")
     nodes = {n.get("node") for n in wf.get("nodes") or [] if isinstance(n, dict)}
     found: list[str] = []
     if (wf.get("intent") or {}).get("primary_intent") or "classify" in nodes:
         found.append("UC-01")
     if handler == "uc02" or wf.get("retrieval"):
         found.append("UC-02")
-    if handler == "uc03" or "uc03" in kinds:
+    if handler == "uc03" or standalone_uc03:
         found.append("UC-03")
     tool_names = {c.get("tool_name") for c in _tool_calls(records)}
     if tool_names & TICKET_TOOLS or any(r.get("ticket_branch") for r in records):
@@ -126,7 +199,7 @@ def use_cases(records: list[dict[str, Any]]) -> list[str]:
 
 def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
     sources: list[dict[str, Any]] = []
-    entries_by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    entries_by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for rec in records:
         usage = rec.get("token_usage")
@@ -137,8 +210,25 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
         c = int(usage.get("completion_tokens") or 0)
         usd = float(usage.get("estimated_cost_usd") or 0.0)
         kind = _kind(rec)
+        phase = rec.get("phase")
+        if kind == "workflow":
+            source_label = "Workflow (UC-01, UC-02, UC-08)"
+            bucket = "workflow"
+        elif kind == "review_decision":
+            source_label = "Staff review"
+            bucket = "review_decision"
+        elif kind == "callback" and phase == "review_resume":
+            source_label = "Callback tracer (review_resume)"
+            bucket = "callback_resume"
+        elif kind == "callback":
+            source_label = "Callback tracer"
+            bucket = "callback_turn"
+        else:
+            source_label = "UC-03 agent + tool"
+            bucket = "callback_turn"
+
         entry = {
-            "source": "Workflow (UC-01, UC-02, UC-08)" if kind == "workflow" else "UC-03 agent + tool",
+            "source": source_label,
             "total_tokens": t,
             "prompt_tokens": p,
             "completion_tokens": c,
@@ -146,29 +236,39 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
             "llm_calls": usage.get("llm_calls"),
         }
         sources.append(entry)
-        entries_by_kind[kind].append(entry)
+        entries_by_bucket[bucket].append(entry)
 
-    # Deduplicate overlapping workflow (workflow_v2) and uc03 (tracer_v1) token records
-    # for the same run_id instead of summing them twice.
+    # Deduplicate overlapping workflow (workflow_v2) and turn callback/uc03 (tracer_v1)
+    # token records for the same run_id instead of summing them twice.
     selected: list[dict[str, Any]] = []
-    wf_entries = entries_by_kind.get("workflow", [])
-    uc03_entries = entries_by_kind.get("uc03", [])
-    if wf_entries and uc03_entries:
+    wf_entries = entries_by_bucket.get("workflow", [])
+    turn_cb_entries = entries_by_bucket.get("callback_turn", [])
+    if wf_entries and turn_cb_entries:
         wf_best = max(wf_entries, key=lambda e: e["total_tokens"])
-        uc03_best = max(uc03_entries, key=lambda e: e["total_tokens"])
-        if wf_best["total_tokens"] >= uc03_best["total_tokens"]:
-            selected.append(wf_best)
-        else:
-            selected.append(uc03_best)
+        cb_best = max(turn_cb_entries, key=lambda e: e["total_tokens"])
+        selected.append(wf_best if wf_best["total_tokens"] >= cb_best["total_tokens"] else cb_best)
     else:
         if wf_entries:
             selected.append(max(wf_entries, key=lambda e: e["total_tokens"]))
-        if uc03_entries:
-            selected.append(max(uc03_entries, key=lambda e: e["total_tokens"]))
+        if turn_cb_entries:
+            selected.append(max(turn_cb_entries, key=lambda e: e["total_tokens"]))
 
-    for kind, kind_entries in entries_by_kind.items():
-        if kind not in ("workflow", "uc03"):
-            selected.extend(kind_entries)
+    # Deduplicate overlapping review_decision and review_resume callback token records.
+    rev_entries = entries_by_bucket.get("review_decision", [])
+    resume_cb_entries = entries_by_bucket.get("callback_resume", [])
+    if rev_entries and resume_cb_entries:
+        rev_best = max(rev_entries, key=lambda e: e["total_tokens"])
+        res_best = max(resume_cb_entries, key=lambda e: e["total_tokens"])
+        selected.append(rev_best if rev_best["total_tokens"] >= res_best["total_tokens"] else res_best)
+    else:
+        if rev_entries:
+            selected.extend(rev_entries)
+        if resume_cb_entries:
+            selected.extend(resume_cb_entries)
+
+    for bucket, bucket_entries in entries_by_bucket.items():
+        if bucket not in ("workflow", "callback_turn", "review_decision", "callback_resume"):
+            selected.extend(bucket_entries)
 
     total = sum(e["total_tokens"] for e in selected)
     prompt = sum(e["prompt_tokens"] for e in selected)
@@ -215,7 +315,7 @@ def _deliveries(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # Tool result statuses that mean the tool did its job (tools/result.py); anything else is shown as a warning.
-OK_TOOL_STATUSES = frozenset({"ok", "done", "confirmation_required", "pending_approval"})
+OK_TOOL_STATUSES = frozenset({"ok", "done", "sent", "confirmation_required", "pending_approval"})
 
 
 def _tool_result_status(call: dict[str, Any]) -> str | None:
@@ -230,9 +330,9 @@ def _has_missing_intent(records: list[dict[str, Any]]) -> bool:
         if "intent" in wf or any(isinstance(n, dict) and n.get("node") == "classify" for n in wf.get("nodes") or []):
             return not bool((wf.get("intent") or {}).get("primary_intent"))
         return False
-    uc03 = kinds.get("uc03")
-    if uc03 is not None and "intent_classification" in uc03:
-        return not bool((uc03.get("intent_classification") or {}).get("primary_intent"))
+    cb = _callback_record(kinds)
+    if cb and "intent_classification" in cb:
+        return not bool((cb.get("intent_classification") or {}).get("primary_intent"))
     return False
 
 
@@ -329,12 +429,13 @@ def _status(records: list[dict[str, Any]], review: dict[str, Any]) -> str:
 def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
     kinds = _by_kind(records)
     wf = kinds.get("workflow", {})
-    uc03 = kinds.get("uc03", {})
+    cb = _callback_record(kinds)
+    standalone_uc03 = _is_standalone_uc03(kinds)
     first = records[0]
     review = _review(records)
     tokens = _tokens(records)
     intent = (wf.get("intent") or {}).get("primary_intent") or (
-        (uc03.get("intent_classification") or {}).get("primary_intent") if not wf else None
+        (cb.get("intent_classification") or {}).get("primary_intent") if not wf else None
     )
     conversation_id = str(first.get("conversation_id") or "")
     deliveries = _deliveries(records)
@@ -345,18 +446,19 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
         # Messenger only: did the last answer of the run reach the customer (sent / blocked / failed).
         "delivery": deliveries[-1].get("status") if deliveries else None,
         "timestamp": min(str(r.get("timestamp") or "") for r in records),
-        "handler": wf.get("handler") or ("uc03" if uc03 else (kinds.get("review_decision") or {}).get("handler", "")),
+        "handler": wf.get("handler")
+        or ("uc03" if standalone_uc03 else (kinds.get("review_decision") or {}).get("handler", "")),
         "use_cases": use_cases(records),
         "intent": intent,
         "status": _status(records, review),
-        "latency_ms": wf.get("total_latency_ms") or uc03.get("total_latency_ms"),
+        "latency_ms": wf.get("total_latency_ms") or cb.get("total_latency_ms"),
         "total_tokens": tokens["total_tokens"],
         "estimated_cost_usd": tokens["estimated_cost_usd"],
         "tool_calls_count": len(_tool_calls(records)),
         "uc08_verdict": review["uc08_verdict"],
         "staff_review": review["staff_status"],
         "flags": flags(records, review),
-        "input_preview": _preview(wf.get("input_message") or uc03.get("input_message")),
+        "input_preview": _preview(wf.get("input_message") or cb.get("input_message")),
         "reply_preview": _preview(
             (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response")
         ),
@@ -403,6 +505,7 @@ def list_runs(
 
 
 def _nodes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    has_workflow = any(_kind(rec) == "workflow" for rec in records)
     out: list[dict[str, Any]] = []
     for rec in records:
         kind = _kind(rec)
@@ -417,7 +520,7 @@ def _nodes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "scope": "workflow" if kind == "workflow" else "staff_review",
                         }
                     )
-        else:
+        elif not has_workflow:
             for n in rec.get("nodes_executed") or []:
                 if isinstance(n, dict):
                     out.append({**n, "scope": "uc03"})
@@ -433,8 +536,8 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
         return None
     kinds = _by_kind(records)
     wf = kinds.get("workflow", {})
-    uc03 = kinds.get("uc03", {})
-    classification = wf.get("intent") or uc03.get("intent_classification") or None
+    cb = _callback_record(kinds)
+    classification = wf.get("intent") or cb.get("intent_classification") or None
     return {
         "summary": summarize(run_id, records),
         "workspace_id": workspace_id,
@@ -442,20 +545,24 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
         # Branch taken at each fork of the turn graph and why (classify -> uc02/uc03..., check_review -> ...)
         "routing": [r for rec in records for r in rec.get("routing") or [] if isinstance(r, dict)],
         "classification": classification,
-        "retrieval": wf.get("retrieval") or uc03.get("retrieval"),
+        "retrieval": wf.get("retrieval") or cb.get("retrieval"),
         "tool_calls": _tool_calls(records),
         "skills": wf.get("skills") or [],
         "reviewer": wf.get("uc08_review"),
         "review": _review(records),
         "tokens": _tokens(records),
         "memory": wf.get("memory"),
-        "compaction": wf.get("compaction") or uc03.get("compaction"),
-        "ticket_branch": uc03.get("ticket_branch") or [],
-        "money_guard": uc03.get("money_guard"),
-        "confirmations": uc03.get("confirmations") or [],
+        "compaction": wf.get("compaction") or cb.get("compaction"),
+        "ticket_branch": cb.get("ticket_branch") or [],
+        "money_guard": cb.get("money_guard"),
+        "confirmations": cb.get("confirmations") or [],
+        "embedding_calls": cb.get("embedding_calls") or [],
+        "llm_errors": cb.get("llm_errors") or [],
+        "llm_calls": cb.get("llm_calls") or [],
+        "fast_path": wf.get("fast_path") or cb.get("fast_path"),
         "deliveries": _deliveries(records),
         "errors": [str(r.get("error")) for r in records if r.get("error")],
-        "input_message": wf.get("input_message") or uc03.get("input_message"),
+        "input_message": wf.get("input_message") or cb.get("input_message"),
         "final_response": (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response"),
         "raw": records,
     }

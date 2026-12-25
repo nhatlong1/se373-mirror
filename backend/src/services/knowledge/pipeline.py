@@ -17,6 +17,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from observability.langfuse_client import (
+    langfuse_observation,
+    update_langfuse_observation,
+    update_langfuse_trace,
+)
 from services.knowledge.chunker import StructureAwareChunker
 from services.knowledge.document_store import DocumentStore, normalize_doc_id
 from services.knowledge.embedder import KnowledgeEmbedder
@@ -372,50 +377,88 @@ class IngestionPipeline:
         texts_to_embed = [c.text for c in normalized_chunks]
         titles_to_embed = [c.metadata.title for c in normalized_chunks]
 
-        try:
-            embeddings = self.embedder.embed_texts(texts_to_embed, titles=titles_to_embed)
+        with langfuse_observation(
+            "kb.embed_chunks",
+            as_type="span",
+            metadata={"doc_id": doc_id, "chunks_count": total_chunks},
+        ) as lf_obs:
+            try:
+                embeddings = self.embedder.embed_texts(texts_to_embed, titles=titles_to_embed)
 
-            if len(embeddings) != total_chunks:
-                msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
-                return self._fail(
-                    doc_id,
-                    OperationErrorCode.EMBED_REJECTED,
-                    f"Embedding count mismatch for '{doc_id}'.",
-                    reporter=reporter,
-                    failed_stage=OperationStage.EMBEDDED,
-                    error_detail=msg,
-                )
-            for emb in embeddings:
-                if len(emb) != 768:
-                    msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                if len(embeddings) != total_chunks:
+                    msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
+                    update_langfuse_observation(
+                        lf_obs,
+                        output={"status": "error", "chunks_count": total_chunks},
+                        metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
+                        level="ERROR",
+                        status_message=msg,
+                    )
                     return self._fail(
                         doc_id,
-                        OperationErrorCode.EMBED_DIM_MISMATCH,
-                        "Embedding dimension mismatch (expected 768).",
+                        OperationErrorCode.EMBED_REJECTED,
+                        f"Embedding count mismatch for '{doc_id}'.",
                         reporter=reporter,
                         failed_stage=OperationStage.EMBEDDED,
                         error_detail=msg,
                     )
+                for emb in embeddings:
+                    if len(emb) != 768:
+                        msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                        update_langfuse_observation(
+                            lf_obs,
+                            output={"status": "error", "chunks_count": total_chunks},
+                            metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
+                            level="ERROR",
+                            status_message=msg,
+                        )
+                        return self._fail(
+                            doc_id,
+                            OperationErrorCode.EMBED_DIM_MISMATCH,
+                            "Embedding dimension mismatch (expected 768).",
+                            reporter=reporter,
+                            failed_stage=OperationStage.EMBEDDED,
+                            error_detail=msg,
+                        )
 
-            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-            if len(sparse_embeddings) != total_chunks:
-                msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+                if len(sparse_embeddings) != total_chunks:
+                    msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                    update_langfuse_observation(
+                        lf_obs,
+                        output={"status": "error", "chunks_count": total_chunks},
+                        metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
+                        level="ERROR",
+                        status_message=msg,
+                    )
+                    return self._fail(
+                        doc_id,
+                        OperationErrorCode.EMBED_REJECTED,
+                        f"Sparse embedding count mismatch for '{doc_id}'.",
+                        reporter=reporter,
+                        failed_stage=OperationStage.EMBEDDED,
+                        error_detail=msg,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "chunks_count": total_chunks},
+                    metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": str(exc)},
+                    level="ERROR",
+                    status_message=str(exc),
+                )
                 return self._fail(
                     doc_id,
                     OperationErrorCode.EMBED_REJECTED,
-                    f"Sparse embedding count mismatch for '{doc_id}'.",
+                    f"Embedding request failed for document '{doc_id}'.",
                     reporter=reporter,
                     failed_stage=OperationStage.EMBEDDED,
-                    error_detail=msg,
+                    exc=exc,
                 )
-        except Exception as exc:  # noqa: BLE001
-            return self._fail(
-                doc_id,
-                OperationErrorCode.EMBED_REJECTED,
-                f"Embedding request failed for document '{doc_id}'.",
-                reporter=reporter,
-                failed_stage=OperationStage.EMBEDDED,
-                exc=exc,
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": "success", "chunks_count": total_chunks},
+                metadata={"doc_id": doc_id, "chunks_count": total_chunks, "status": "success"},
             )
 
         now_utc = datetime.now(UTC).isoformat()
@@ -597,6 +640,77 @@ class IngestionPipeline:
             status=IngestionStatus.ACTIVE,
         )
 
+    def _run_traced_operation(
+        self,
+        *,
+        operation: str,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        extra_metadata: dict[str, Any] | None = None,
+        fn: Callable[[], DocumentIngestionStatus],
+    ) -> DocumentIngestionStatus:
+        """Execute a pipeline lifecycle operation inside a root Langfuse trace with bounded metadata."""
+        base_meta: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "doc_id": doc_id,
+            "operation": operation,
+        }
+        if extra_metadata:
+            base_meta.update(extra_metadata)
+        with langfuse_observation(
+            f"kb.{operation}",
+            as_type="span",
+            input={"workspace_id": workspace_id, "doc_id": doc_id, "operation": operation},
+            metadata=base_meta,
+            trace_name=f"kb.{operation}",
+            trace_tags=[f"ws:{workspace_id}", f"op:{operation}"],
+            trace_user_id=actor,
+            trace_metadata=base_meta,
+        ) as lf_obs:
+            try:
+                result = fn()
+            except Exception as exc:
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "doc_id": doc_id},
+                    metadata={**base_meta, "status": "error", "error": str(exc)},
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                raise
+            terminal_meta: dict[str, Any] = {
+                **base_meta,
+                "doc_id": result.doc_id,
+                "status": result.status.value,
+                "chunks_count": result.chunks_count,
+            }
+            if result.error:
+                terminal_meta["error"] = result.error
+            is_failed = result.status == IngestionStatus.FAILED
+            error_msg = result.error
+            update_langfuse_trace(
+                lf_obs,
+                metadata=terminal_meta,
+                output={
+                    "doc_id": result.doc_id,
+                    "status": result.status.value,
+                    "chunks_count": result.chunks_count,
+                },
+            )
+            update_langfuse_observation(
+                lf_obs,
+                output={
+                    "doc_id": result.doc_id,
+                    "status": result.status.value,
+                    "chunks_count": result.chunks_count,
+                },
+                metadata=terminal_meta,
+                level="ERROR" if is_failed else None,
+                status_message=error_msg if is_failed and error_msg else None,
+            )
+            return result
+
     def ingest(
         self,
         file_path: Path,
@@ -622,6 +736,37 @@ class IngestionPipeline:
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
+        return self._run_traced_operation(
+            operation="ingest",
+            workspace_id=workspace_id,
+            doc_id=file_path.name,
+            actor=actor,
+            fn=lambda: self._ingest_impl(
+                file_path=file_path,
+                workspace_id=workspace_id,
+                actor=actor,
+                ingestion_root=ingestion_root,
+                reporter=reporter,
+                source_url=source_url,
+                show_quote=show_quote,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
+            ),
+        )
+
+    def _ingest_impl(
+        self,
+        file_path: Path,
+        workspace_id: str,
+        actor: str,
+        ingestion_root: Path,
+        reporter: Reporter | None = None,
+        source_url: str | None = None,
+        show_quote: bool | None = None,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
+    ) -> DocumentIngestionStatus:
         filename = file_path.name
 
         if ".." in file_path.parts:
@@ -927,6 +1072,31 @@ class IngestionPipeline:
         Raises:
             RuntimeError: If the document store, vector store, or embedder is not configured.
         """
+        return self._run_traced_operation(
+            operation="reindex",
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            actor=actor,
+            fn=lambda: self._reindex_impl(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                actor=actor,
+                reporter=reporter,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
+            ),
+        )
+
+    def _reindex_impl(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reporter: Reporter | None = None,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
+    ) -> DocumentIngestionStatus:
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for reindex operation.")
         if self.vector_store is None:
@@ -1051,6 +1221,31 @@ class IngestionPipeline:
         Raises:
             RuntimeError: If the document store, vector store, or embedder is not configured.
         """
+        return self._run_traced_operation(
+            operation="rollback",
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            actor=actor,
+            extra_metadata={"target_version": target_version},
+            fn=lambda: self._rollback_impl(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                target_version=target_version,
+                actor=actor,
+                reason=reason,
+                reporter=reporter,
+            ),
+        )
+
+    def _rollback_impl(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        target_version: int,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for rollback operation.")
         if self.vector_store is None:
