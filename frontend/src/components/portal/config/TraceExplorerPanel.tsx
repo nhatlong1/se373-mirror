@@ -1,17 +1,22 @@
 "use client";
-import { ChevronLeft, ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, MessageSquare } from "lucide-react";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { USE_CASE_LABELS } from "@/config/labels";
+import { getRunStatusMeta } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
+  ReadinessResponse,
+  TraceExportParams,
+  TraceExportResult,
   TraceListResponse,
   TraceRunDetail as Detail,
   TraceRunSummary,
 } from "@/types/portalConfig";
+import { ReadinessStatusBadge, ReadinessStatusBanner, useReadinessStatus } from "./ReadinessStatusBadge";
 import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
-import { ErrorRetryState, LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
+import { ErrorRetryState, LoadingRow, Notice, NoticeKind, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
 
 function parseTs(iso: string): number {
@@ -23,6 +28,29 @@ function localDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   return d.toLocaleDateString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function localDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const yyyy = String(d.getFullYear()).padStart(4, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function localDateToStartUtcIso(ymd: string): string | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!match) return undefined;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+function localDateToEndUtcIso(ymd: string): string | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!match) return undefined;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
 function localTime(iso: string): string {
@@ -77,6 +105,11 @@ export interface TraceExplorerClient {
     params: { conversationId?: string; useCase?: string; q?: string; limit?: number }
   ) => Promise<TraceListResponse>;
   getTrace: (workspaceId: string, runId: string) => Promise<Detail>;
+  exportTraces?: (
+    workspaceId: string,
+    params?: TraceExportParams
+  ) => Promise<TraceExportResult>;
+  getReadiness?: () => Promise<ReadinessResponse>;
 }
 
 interface TraceExplorerPanelProps {
@@ -114,16 +147,14 @@ function ChatCount({ count }: { count: number }) {
 }
 
 function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
-  if (status === "success") return <StatusPill state="ok" label="đạt" />;
-  if (status === "error") return <StatusPill state="fail" label="lỗi" />;
-  if (status === "flagged") return <StatusPill state="warn" label="cần kiểm tra" />;
-  if (status === "degraded") return <StatusPill state="warn" label="suy giảm" />;
-  return <StatusPill state="warn" label="chờ duyệt" />;
+  const meta = getRunStatusMeta(status);
+  return <StatusPill state={meta.tone} label={meta.label} />;
 }
 
 const PAGE_SIZE_OPTIONS = [8, 15, 30] as const;
 const TRACE_LIMIT_OPTIONS = [100, 300, 500, 1000] as const;
 const DEFAULT_TRACE_LIMIT = 300;
+const EXPORT_LIMIT_OPTIONS = [0, 1000, 5000, 10000, 50000] as const;
 
 /** Runs of this workspace only, grouped into an expandable, paginated table by conversation. */
 export function TraceExplorerPanel({
@@ -150,9 +181,25 @@ export function TraceExplorerPanel({
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSince, setExportSince] = useState("");
+  const [exportUntil, setExportUntil] = useState("");
+  const [exportLimit, setExportLimit] = useState<number>(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{ kind: NoticeKind; message: string } | null>(null);
+  const exportSinceId = useId();
+  const exportUntilId = useId();
+  const exportLimitId = useId();
   const detailRef = useRef<HTMLDivElement | null>(null);
   const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const exportReqRef = useRef(0);
+  const [readinessReload, setReadinessReload] = useState(0);
+  const fetchReadiness = useMemo(
+    () => (client.getReadiness ? () => client.getReadiness!() : undefined),
+    [client]
+  );
+  const readinessStatus = useReadinessStatus(fetchReadiness, readinessReload);
 
   const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
   if (prevWorkspaceId !== workspaceId) {
@@ -166,6 +213,12 @@ export function TraceExplorerPanel({
     setLimit(DEFAULT_TRACE_LIMIT);
     setPage(1);
     setExpandedIds(new Set());
+    setExportOpen(false);
+    setExportSince("");
+    setExportUntil("");
+    setExportLimit(0);
+    setExporting(false);
+    setExportFeedback(null);
   }
 
   const [prevInitialConversation, setPrevInitialConversation] = useState(initialConversation);
@@ -241,6 +294,7 @@ export function TraceExplorerPanel({
 
   const load = useCallback(() => {
     setLoadingList(true);
+    setReadinessReload((x) => x + 1);
     fetchList();
   }, [fetchList]);
 
@@ -286,7 +340,22 @@ export function TraceExplorerPanel({
     };
   }, [selected, fetchDetail]);
 
-  const days = useMemo(() => [...new Set((runs ?? []).map((r) => localDate(r.timestamp)))], [runs]);
+  useEffect(() => {
+    return () => {
+      exportReqRef.current += 1;
+    };
+  }, [workspaceId]);
+
+  const { days, dayKeyMap } = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of runs ?? []) {
+      const label = localDate(r.timestamp);
+      if (!map.has(label)) {
+        map.set(label, localDateKey(r.timestamp));
+      }
+    }
+    return { days: [...map.keys()], dayKeyMap: map };
+  }, [runs]);
 
   const conversations = useMemo<ConversationGroup[]>(() => {
     const visible = (runs ?? []).filter((r) => !day || localDate(r.timestamp) === day);
@@ -327,6 +396,97 @@ export function TraceExplorerPanel({
     setConversation("");
   };
 
+  const handleDayChange = (nextDay: string) => {
+    setDay(nextDay);
+    if (nextDay) {
+      const ymd = dayKeyMap.get(nextDay) ?? "";
+      if (ymd) {
+        setExportSince(ymd);
+        setExportUntil(ymd);
+        setExportFeedback(null);
+      }
+    }
+  };
+
+  const handleToggleExport = () => {
+    setExportOpen((prev) => {
+      const next = !prev;
+      if (next && day && !exportSince && !exportUntil) {
+        const ymd = dayKeyMap.get(day) ?? "";
+        if (ymd) {
+          setExportSince(ymd);
+          setExportUntil(ymd);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleExport = async () => {
+    setExportFeedback(null);
+    if (exportSince && exportUntil && exportSince > exportUntil) {
+      setExportFeedback({
+        kind: "error",
+        message: "Từ ngày không được sau đến ngày. Vui lòng chọn lại khoảng thời gian hợp lệ.",
+      });
+      return;
+    }
+    if (!client.exportTraces) {
+      setExportFeedback({
+        kind: "error",
+        message: "Xuất file trace thất bại: chức năng xuất chưa được cấu hình.",
+      });
+      return;
+    }
+
+    const since = exportSince ? localDateToStartUtcIso(exportSince) : undefined;
+    const until = exportUntil ? localDateToEndUtcIso(exportUntil) : undefined;
+    const reqId = ++exportReqRef.current;
+    setExporting(true);
+    try {
+      const result = await client.exportTraces(workspaceId, {
+        since,
+        until,
+        limit: exportLimit,
+      });
+      if (reqId !== exportReqRef.current) return;
+      if (result.blob.size === 0) {
+        setExportFeedback({
+          kind: "info",
+          message: "Không có lượt trace nào trong khoảng thời gian đã chọn để xuất.",
+        });
+        return;
+      }
+
+      const url = URL.createObjectURL(result.blob);
+      const anchor = document.createElement("a");
+      try {
+        anchor.href = url;
+        anchor.download = result.filename;
+        anchor.style.display = "none";
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+      setExportFeedback({
+        kind: "success",
+        message: `Đã tải xuống ${result.filename}.`,
+      });
+    } catch (e: unknown) {
+      if (reqId !== exportReqRef.current) return;
+      setExportFeedback({
+        kind: "error",
+        message: e instanceof Error ? e.message : "Xuất file trace thất bại",
+      });
+    } finally {
+      if (reqId === exportReqRef.current) {
+        setExporting(false);
+      }
+    }
+  };
+
   const handleSelectRun = (runId: string) => {
     setSelected(runId);
     requestAnimationFrame(() => {
@@ -339,11 +499,99 @@ export function TraceExplorerPanel({
       title={title}
       description={description}
       actions={
-        <Button variant="ghost" size="sm" onClick={load}>
-          Làm mới
-        </Button>
+        <>
+          <ReadinessStatusBadge status={readinessStatus} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleToggleExport}
+            aria-expanded={exportOpen}
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+            Xuất JSONL
+          </Button>
+          <Button variant="ghost" size="sm" onClick={load}>
+            Làm mới
+          </Button>
+        </>
       }
     >
+      <ReadinessStatusBanner status={readinessStatus} />
+
+      {exportOpen && (
+        <div
+          aria-label="Cấu hình xuất JSONL"
+          className="mb-4 space-y-3 rounded-xl border border-edgeHair bg-surface-subtle/60 p-3.5"
+        >
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-[150px] flex-1">
+              <label htmlFor={exportSinceId} className="mb-1 block text-xs font-medium text-ink-soft">
+                Từ ngày
+              </label>
+              <input
+                id={exportSinceId}
+                type="date"
+                className={inputClass}
+                value={exportSince}
+                onChange={(e) => {
+                  setExportSince(e.target.value);
+                  setExportFeedback(null);
+                }}
+              />
+            </div>
+            <div className="min-w-[150px] flex-1">
+              <label htmlFor={exportUntilId} className="mb-1 block text-xs font-medium text-ink-soft">
+                Đến ngày
+              </label>
+              <input
+                id={exportUntilId}
+                type="date"
+                className={inputClass}
+                value={exportUntil}
+                onChange={(e) => {
+                  setExportUntil(e.target.value);
+                  setExportFeedback(null);
+                }}
+              />
+            </div>
+            <div className="min-w-[150px] flex-1">
+              <label htmlFor={exportLimitId} className="mb-1 block text-xs font-medium text-ink-soft">
+                Số lượt tối đa
+              </label>
+              <select
+                id={exportLimitId}
+                className={inputClass}
+                value={exportLimit}
+                onChange={(e) => setExportLimit(Number(e.target.value))}
+              >
+                {EXPORT_LIMIT_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt === 0 ? "Tất cả" : formatNumber(opt)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-[38px] px-3.5"
+                disabled={exporting}
+                aria-busy={exporting || undefined}
+                onClick={handleExport}
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                {exporting ? "Đang xuất..." : "Tải xuống JSONL"}
+              </Button>
+            </div>
+          </div>
+          {exportFeedback && (
+            <Notice kind={exportFeedback.kind} onClose={() => setExportFeedback(null)}>
+              {exportFeedback.message}
+            </Notice>
+          )}
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <input
           className={`${inputClass} min-w-[200px] flex-1`}
@@ -384,7 +632,7 @@ export function TraceExplorerPanel({
         <select
           className={`${inputClass} max-w-[220px]`}
           value={day}
-          onChange={(e) => setDay(e.target.value)}
+          onChange={(e) => handleDayChange(e.target.value)}
           aria-label="Lọc theo ngày"
         >
           <option value="">Mọi ngày</option>

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import threading
+import time
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,8 +18,9 @@ from widget_auth_helper import widget_session_headers
 
 from agents.orchestrator.review_store import Review, ReviewStatus, ReviewStore
 from api.v1.endpoints import chat as chat_ep
-from main import app
-from schemas.ticket import Category, Channel, Priority, Ticket, TicketStatus
+from main import app, lifespan
+from schemas.ticket import Category, Channel, NotificationStatus, Priority, Ticket, TicketStatus
+from services.sse_delivery_worker import SseDeliveryWorker, get_sse_delivery_worker
 from services.sse_events import (
     SseEnvelope,
     SseEventHub,
@@ -178,7 +182,9 @@ def _parse_sse_chunk(chunk: str) -> tuple[str, dict[str, Any]]:
 @pytest.fixture(autouse=True)
 def _reset_hub():
     get_sse_event_hub().reset()
+    get_sse_delivery_worker().reset(drain=False)
     yield
+    get_sse_delivery_worker().reset(drain=False)
     get_sse_event_hub().reset()
 
 
@@ -453,3 +459,300 @@ async def test_sse_endpoints_return_429_when_stream_limit_exceeded(
     finally:
         unsub_staff()
         unsub_chat()
+
+
+def test_sqlite_wal_mode_enabled_for_file_backed_stores_and_unchanged_for_memory(tmp_path: Path) -> None:
+    file_tickets = TicketStore(tmp_path / "tickets.db")
+    mem_tickets = TicketStore(":memory:")
+    file_reviews = ReviewStore(tmp_path / "reviews.db")
+    mem_reviews = ReviewStore(":memory:")
+    try:
+        assert file_tickets._conn().execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert file_tickets._conn().execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+        assert mem_tickets._conn().execute("PRAGMA journal_mode").fetchone()[0].lower() == "memory"
+
+        assert file_reviews._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert file_reviews._conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+        assert mem_reviews._conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "memory"
+    finally:
+        file_tickets.close()
+        mem_tickets.close()
+        file_reviews._conn.close()
+        mem_reviews._conn.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_notification_and_review_delivery_eventual_consistency_and_flush(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket_store = TicketStore(tmp_path / "tickets.db")
+    notifier = TicketNotifier(ticket_store)
+    review_store = ReviewStore(tmp_path / "reviews.db")
+    orch = _StubOrchestrator(review_store)
+
+    class _FakeTicketService:
+        def __init__(self, n: TicketNotifier) -> None:
+            self.notifier = n
+
+    monkeypatch.setattr(chat_ep, "get_orchestrator", lambda _ws: orch)
+    monkeypatch.setattr(chat_ep, "default_ticket_service", lambda: _FakeTicketService(notifier))
+
+    # Create 3 pending widget notifications + 2 decided reviews
+    notes = [
+        notifier.status_changed(
+            _make_ticket(f"TK-B{i}", workspace_id=WS_A, conversation_id=f"sess-b-{i}"),
+            TicketStatus.OPEN,
+        )
+        for i in range(3)
+    ]
+    for i in range(2):
+        review_store.create(_make_review(f"rv-b-{i}", workspace_id=WS_A, session_id=f"sess-b-{i}"))
+        orch.decide(f"rv-b-{i}", "approve", None, "")
+
+    # Count SQLite transactions during batched notification delivery
+    orig_run = ticket_store._run
+    tx_calls = 0
+
+    def _counting_run(work: Any) -> Any:
+        nonlocal tx_calls
+        tx_calls += 1
+        return orig_run(work)
+
+    monkeypatch.setattr(ticket_store, "_run", _counting_run)
+
+    # auto_start=False exposes the eventual-consistency window before flush()
+    worker = SseDeliveryWorker(auto_start=False, batch_size=64, flush_interval=0.05)
+    for idx, note in enumerate(notes):
+        assert worker.enqueue_notification(WS_A, f"sess-b-{idx}", note.notification_id)
+    for i in range(2):
+        assert worker.enqueue_review(WS_A, f"rv-b-{i}")
+
+    # Before flush, items are still pending (eventual-consistency window)
+    pending_before = ticket_store.notifications(WS_A, status=NotificationStatus.PENDING)
+    assert len(pending_before) == 3
+    tx_calls = 0  # Reset after read query
+
+    assert await worker.async_flush(timeout=2.0)
+
+    # All 3 notifications committed in a SINGLE SQLite transaction
+    assert tx_calls == 1
+    assert ticket_store.notifications(WS_A, status=NotificationStatus.PENDING) == []
+    delivered_notes = ticket_store.notifications(WS_A, status=NotificationStatus.DELIVERED)
+    assert {n.notification_id for n in delivered_notes} == {n.notification_id for n in notes}
+
+    # Both reviews marked delivered; polling take_undelivered is idempotent and returns empty
+    for i in range(2):
+        rev = review_store.get(f"rv-b-{i}")
+        assert rev is not None and rev.delivered is True
+        assert review_store.take_undelivered(WS_A, f"sess-b-{i}") == []
+
+    stats = worker.stats()
+    assert stats.enqueued == 5
+    assert stats.flushed == 5
+    assert stats.dropped == 0
+    assert stats.batches_flushed == 1
+    ticket_store.close()
+    review_store._conn.close()
+
+
+def test_sse_delivery_worker_bounded_queue_drops_with_warning_when_full(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    flushed_notifs: list[tuple[str, list[tuple[str, str]]]] = []
+    worker = SseDeliveryWorker(
+        max_queue_size=2,
+        auto_start=False,
+        flush_notifications_fn=lambda ws, items: flushed_notifs.append((ws, items)),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="services.sse_delivery_worker"):
+        assert worker.enqueue_notification(WS_A, "s1", "n1") is True
+        assert worker.enqueue_notification(WS_A, "s2", "n2") is True
+        assert worker.enqueue_notification(WS_A, "s3", "n3") is False
+
+    assert any("queue full" in rec.message.lower() for rec in caplog.records)
+    assert worker.stats().dropped == 1
+    assert worker.stats().pending == 2
+
+    assert worker.flush(timeout=2.0) is True
+    assert flushed_notifs == [(WS_A, [("s1", "n1"), ("s2", "n2")])]
+    assert worker.stats().flushed == 2
+
+
+@pytest.mark.asyncio
+async def test_sse_delivery_worker_graceful_shutdown_drains_queued_items(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket_store = TicketStore(tmp_path / "tickets.db")
+    notifier = TicketNotifier(ticket_store)
+    review_store = ReviewStore(tmp_path / "reviews.db")
+    orch = _StubOrchestrator(review_store)
+
+    class _FakeTicketService:
+        def __init__(self, n: TicketNotifier) -> None:
+            self.notifier = n
+
+    monkeypatch.setattr(chat_ep, "get_orchestrator", lambda _ws: orch)
+    monkeypatch.setattr(chat_ep, "default_ticket_service", lambda: _FakeTicketService(notifier))
+
+    note = notifier.status_changed(
+        _make_ticket("TK-SHUT-1", workspace_id=WS_A, conversation_id="sess-shut-1"),
+        TicketStatus.OPEN,
+    )
+    review_store.create(_make_review("rv-shut-1", workspace_id=WS_A, session_id="sess-shut-1"))
+    orch.decide("rv-shut-1", "approve", None, "")
+
+    # Long flush_interval ensures items are still queued when stop() / lifespan shutdown triggers
+    worker = SseDeliveryWorker(flush_interval=10.0, batch_size=64)
+    worker.start()
+    worker.enqueue_notification(WS_A, "sess-shut-1", note.notification_id)
+    worker.enqueue_review(WS_A, "rv-shut-1")
+
+    assert worker.stop(timeout=2.0) is True
+    assert worker.stats().pending == 0
+    assert ticket_store.notifications(WS_A, status=NotificationStatus.PENDING) == []
+    rev = review_store.get("rv-shut-1")
+    assert rev is not None and rev.delivered is True
+
+    # Also verify FastAPI lifespan starts and drains the singleton worker on shutdown
+    note2 = notifier.status_changed(
+        _make_ticket("TK-SHUT-2", workspace_id=WS_A, conversation_id="sess-shut-2"),
+        TicketStatus.OPEN,
+    )
+
+    class _NoopKnowledgeService:
+        async def startup(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("main.validate_config_on_startup", lambda: {})
+    monkeypatch.setattr("main.verify_langfuse_auth", lambda: False)
+    monkeypatch.setattr("main.shutdown_trace_writer", lambda: None)
+    monkeypatch.setattr("main.flush_and_shutdown_langfuse", lambda: None)
+    monkeypatch.setattr("main.flush_external_trace_clients", lambda: None)
+    monkeypatch.setattr(app.state, "knowledge_service", _NoopKnowledgeService(), raising=False)
+
+    singleton = get_sse_delivery_worker()
+    async with lifespan(app):
+        assert singleton.stats().running is True
+        singleton.enqueue_notification(WS_A, "sess-shut-2", note2.notification_id)
+
+    assert singleton.stats().running is False
+    assert singleton.stats().pending == 0
+    assert ticket_store.notifications(WS_A, status=NotificationStatus.PENDING) == []
+    ticket_store.close()
+    review_store._conn.close()
+
+
+@pytest.mark.asyncio
+async def test_slow_sqlite_lock_does_not_delay_sse_emission_or_event_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    review_store = ReviewStore(tmp_path / "reviews.db")
+    orch = _StubOrchestrator(review_store)
+    ticket_store = TicketStore(tmp_path / "tickets.db")
+    notifier = TicketNotifier(ticket_store)
+
+    class _FakeTicketService:
+        def __init__(self, n: TicketNotifier) -> None:
+            self.notifier = n
+
+    monkeypatch.setattr(chat_ep, "get_orchestrator", lambda _ws: orch)
+    monkeypatch.setattr(chat_ep, "default_ticket_service", lambda: _FakeTicketService(notifier))
+
+    worker = get_sse_delivery_worker()
+    worker.start()
+
+    # Track event loop lag with a concurrent coroutine ticking every 5ms
+    lags_ms: list[float] = []
+    stop_monitor = asyncio.Event()
+
+    async def _monitor_loop() -> None:
+        loop = asyncio.get_running_loop()
+        while not stop_monitor.is_set():
+            t0 = loop.time()
+            await asyncio.sleep(0.005)
+            lags_ms.append(max(0.0, (loop.time() - t0 - 0.005) * 1000.0))
+
+    monitor_task = asyncio.create_task(_monitor_loop())
+    try:
+        # 1. Chat SSE notification emission while TicketStore._lock is held for 150ms
+        headers = widget_session_headers(WS_A, "sess-lock-1")
+        status_code, _, chunks_q, close_chat = await _open_asgi_sse_stream(
+            "/api/v1/chat/events",
+            query_string=f"workspace_id={WS_A}&session_id=sess-lock-1",
+            headers=headers,
+        )
+        try:
+            assert status_code == 200
+            _ = await asyncio.wait_for(chunks_q.get(), timeout=2.0)
+
+            ticket = _make_ticket("TK-LOCK-1", workspace_id=WS_A, conversation_id="sess-lock-1")
+            note = await asyncio.to_thread(notifier.status_changed, ticket, TicketStatus.OPEN)
+
+            lock_acquired = threading.Event()
+
+            def _hold_ticket_lock() -> None:
+                with ticket_store._lock:
+                    lock_acquired.set()
+                    time.sleep(0.15)
+
+            holder = threading.Thread(target=_hold_ticket_lock)
+            holder.start()
+            assert await asyncio.to_thread(lock_acquired.wait, 2.0)
+
+            t_start = time.monotonic()
+            frame = await asyncio.wait_for(chunks_q.get(), timeout=1.0)
+            emit_ms = (time.monotonic() - t_start) * 1000.0
+            assert frame is not None
+            ev_name, payload = _parse_sse_chunk(frame)
+            assert ev_name == "notification"
+            assert payload["notification_id"] == note.notification_id
+            # Frame emission must not wait for the 150ms SQLite lock
+            assert emit_ms < 80.0
+
+            await asyncio.to_thread(holder.join, 2.0)
+            assert await worker.async_flush(timeout=2.0)
+            assert await asyncio.to_thread(ticket_store.notifications, WS_A, status=NotificationStatus.PENDING) == []
+        finally:
+            await close_chat()
+
+        # 2. Staff reviews SSE setup while ReviewStore._lock is held for 150ms
+        rev_lock_acquired = threading.Event()
+
+        def _hold_review_lock() -> None:
+            with review_store._lock:
+                rev_lock_acquired.set()
+                time.sleep(0.15)
+
+        rev_holder = threading.Thread(target=_hold_review_lock)
+        rev_holder.start()
+        assert await asyncio.to_thread(rev_lock_acquired.wait, 2.0)
+
+        staff_status, _, staff_q, close_staff = await _open_asgi_sse_stream(
+            "/api/v1/staff/reviews/events",
+            headers={"X-Workspace-ID": WS_A},
+        )
+        try:
+            assert staff_status == 200
+            snap = await asyncio.wait_for(staff_q.get(), timeout=2.0)
+            assert snap is not None
+            ev_name, _ = _parse_sse_chunk(snap)
+            assert ev_name == "snapshot"
+        finally:
+            await close_staff()
+        await asyncio.to_thread(rev_holder.join, 2.0)
+    finally:
+        stop_monitor.set()
+        await monitor_task
+        ticket_store.close()
+        review_store._conn.close()
+
+    # Event loop must never stall for anywhere near the 150ms lock holds
+    assert lags_ms
+    assert max(lags_ms) < 50.0

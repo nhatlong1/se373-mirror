@@ -1,4 +1,38 @@
+import type { RunStatus, TraceFlag } from "@/types/portalConfig";
+
 /** Friendly, user-facing names for internal codes that must never be shown raw on the UI. */
+
+export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
+  success: "Đạt",
+  pending_review: "Chờ duyệt",
+  flagged: "Cần kiểm tra",
+  degraded: "Suy giảm",
+  error: "Lỗi",
+};
+
+export function getRunStatusLabel(status?: string | null): string {
+  if (!status) return "Trạng thái khác";
+  return RUN_STATUS_LABELS[status as RunStatus] ?? status;
+}
+
+export const TRACE_FLAG_LABELS: Record<TraceFlag, { label: string; tone: "warn" | "fail" }> = {
+  staff_review: { label: "Chuyển nhân viên duyệt", tone: "warn" },
+  uc08_blocked: { label: "Bị kiểm duyệt chặn", tone: "fail" },
+  uc08_revised: { label: "Kiểm duyệt đã sửa câu trả lời", tone: "warn" },
+  no_info: { label: "Không có thông tin trong kho", tone: "warn" },
+  tool_failed: { label: "Công cụ trả lỗi", tone: "fail" },
+  retried: { label: "Có gọi lại", tone: "warn" },
+  flagged: { label: "Phản hồi bị gắn cờ", tone: "warn" },
+  llm_error: { label: "Lỗi gọi LLM", tone: "fail" },
+  missing_intent: { label: "Thiếu phân loại ý định", tone: "warn" },
+  api_unavailable: { label: "API doanh nghiệp lỗi", tone: "fail" },
+  money_guard: { label: "Chặn cam kết tài chính", tone: "warn" },
+};
+
+export function getTraceFlagLabel(flag?: string | null): string {
+  if (!flag) return "Cảnh báo khác";
+  return TRACE_FLAG_LABELS[flag as TraceFlag]?.label ?? flag;
+}
 
 export const USE_CASE_LABELS: Record<string, string> = {
   "UC-01": "Phân loại yêu cầu",

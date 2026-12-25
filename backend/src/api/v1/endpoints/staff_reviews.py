@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from typing import Annotated, Any, Literal
@@ -185,9 +186,15 @@ async def stream_review_events(
     _staff: Annotated[User, Depends(require_staff)],
 ) -> StreamingResponse:
     """Persistent workspace-scoped SSE stream pushing review creation and decision events."""
-    store = chat.get_orchestrator(workspace_id).reviews
-    pending = store.count(workspace_id, ReviewStatus.PENDING.value)
-    total = store.count(workspace_id, None)
+
+    def _load_review_counts() -> tuple[int, int]:
+        store = chat.get_orchestrator(workspace_id).reviews
+        return (
+            store.count(workspace_id, ReviewStatus.PENDING.value),
+            store.count(workspace_id, None),
+        )
+
+    pending, total = await asyncio.to_thread(_load_review_counts)
 
     try:
         queue, unsubscribe = get_sse_event_hub().subscribe_staff_reviews(workspace_id)

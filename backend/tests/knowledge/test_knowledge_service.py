@@ -814,7 +814,7 @@ async def test_ingest_directory_batches_index_updates_and_matches_unbatched_inde
     def _make_pipeline(store: DocumentStore) -> IngestionPipeline:
         embedder = MagicMock()
         embedder.model_name = "test-embed-model"
-        embedder.embed_texts.side_effect = lambda texts, titles=None: [[0.1] * 768 for _ in texts]
+        embedder.embed_texts.side_effect = lambda texts, titles=None, **kwargs: [[0.1] * 768 for _ in texts]
         embedder.embed_sparse_texts.side_effect = lambda texts: [None for _ in texts]
         embedder.slot_gate = MagicMock()
         embedder.slot_gate.capacity = 4
@@ -942,7 +942,7 @@ async def test_ingest_directory_flushes_partial_batch_on_failure_and_cancellatio
 
     embedder = MagicMock()
     embedder.model_name = "test-embed-model"
-    embedder.embed_texts.side_effect = lambda texts, titles=None: [[0.1] * 768 for _ in texts]
+    embedder.embed_texts.side_effect = lambda texts, titles=None, **kwargs: [[0.1] * 768 for _ in texts]
     embedder.embed_sparse_texts.side_effect = lambda texts: [None for _ in texts]
     embedder.slot_gate = MagicMock()
     embedder.slot_gate.capacity = 4
@@ -997,7 +997,7 @@ async def test_ingest_directory_flushes_partial_batch_on_failure_and_cancellatio
     cancel_embedder = MagicMock()
     cancel_embedder.model_name = "test-embed-model"
 
-    def _embed_with_gate(texts, titles=None):
+    def _embed_with_gate(texts, titles=None, **kwargs):
         if any("Second" in t for t in texts):
             second_started.set()
             release_second.wait(timeout=5.0)

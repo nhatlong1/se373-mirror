@@ -1,7 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { TraceRunDetail as Detail } from "@/types/portalConfig";
+import { RunStatus, TraceRunDetail as Detail } from "@/types/portalConfig";
 import { JsonBlock, TraceRunDetail } from "./TraceRunDetail";
 
 const detail: Detail = {
@@ -268,5 +268,264 @@ describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)"
   it("omits the Messenger deliveries section when deliveries is empty or undefined", () => {
     render(<TraceRunDetail detail={{ ...detail, deliveries: [] }} />);
     expect(screen.queryByText("Gửi qua Messenger")).not.toBeInTheDocument();
+  });
+});
+
+describe("TraceRunDetail — observability parity", () => {
+  it.each<[RunStatus, string, string]>([
+    ["success", "Thành công", "text-status-success"],
+    ["error", "Lỗi", "text-status-urgent"],
+    ["flagged", "Cần kiểm tra", "text-status-high"],
+    ["degraded", "Suy giảm", "text-status-high"],
+    ["pending_review", "Chờ nhân viên duyệt", "text-status-high"],
+  ])("renders %s run status in the header with label %s and tone class %s", (status, expectedLabel, expectedToneClass) => {
+    const { container } = render(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          summary: { ...detail.summary, status },
+        }}
+      />
+    );
+
+    const header = container.querySelector("header");
+    expect(header).not.toBeNull();
+    const pill = header?.querySelector("span.inline-flex");
+    expect(pill).toHaveTextContent(expectedLabel);
+    expect(pill?.className).toContain(expectedToneClass);
+    if (status === "flagged" || status === "degraded") {
+      expect(header).not.toHaveTextContent("Chờ nhân viên duyệt");
+    }
+  });
+
+  it("treats sent tool calls as successful with 'Đã gửi' badge and does not mark parent step as failed", () => {
+    const sentDetail: Detail = {
+      ...detail,
+      nodes: [
+        {
+          node: "deliver",
+          latency_ms: 85,
+          status: "success",
+          scope: "workflow",
+          summary: { output: { tool_statuses: ["sent"] } },
+        },
+      ],
+      tool_calls: [
+        {
+          tool_name: "send_message",
+          arguments: { recipient_id: "psid-1", kind: "reply" },
+          output: { status: "sent", message_ids: ["m_1"] },
+          latency_ms: 80,
+          status: "success",
+        },
+      ],
+    };
+
+    const { container } = render(<TraceRunDetail detail={sentDetail} />);
+
+    // Tool card shows green "Đã gửi" badge and stays collapsed by default
+    const sentPill = screen.getByText("Đã gửi");
+    expect(sentPill.className).toContain("text-status-success");
+    expect(sentPill.className).not.toContain("text-status-urgent");
+
+    const toolButton = sentPill.closest("button");
+    expect(toolButton).toHaveAttribute("aria-expanded", "false");
+
+    // Parent step "Gửi câu trả lời" does not get fail/warn styling
+    const stepButton = screen.getByRole("button", { name: /Gửi câu trả lời/ });
+    const stepItem = stepButton.closest("li");
+    expect(stepItem?.className).not.toContain("border-status-urgent");
+    expect(stepItem?.className).not.toContain("border-status-high");
+    expect(container.querySelector("li")?.textContent).not.toContain("Lỗi");
+  });
+
+  it("renders embedding cost row without altering backend totals and warns about every unpriced model", () => {
+    const costDetail: Detail = {
+      ...detail,
+      tokens: {
+        total_tokens: 450,
+        prompt_tokens: 350,
+        completion_tokens: 100,
+        estimated_cost_usd: 0.0025,
+        sources: [
+          {
+            source: "workflow",
+            prompt_tokens: 230,
+            completion_tokens: 100,
+            total_tokens: 330,
+            estimated_cost_usd: 0.0021,
+            llm_calls: 2,
+          },
+        ],
+        embedding_tokens: 120,
+        embedding_cost_usd: 0.0004,
+        has_unpriced_model: true,
+        unpriced_models: ["custom-llm-v2", "custom-embed-v1"],
+      },
+      embedding_calls: [
+        {
+          operation: "embed_query",
+          batch_size: 1,
+          latency_ms: 24.4,
+          status: "success",
+          model_name: "custom-embed-v1",
+          prompt_tokens: 120,
+          total_tokens: 120,
+          estimated_cost_usd: 0.0004,
+          unpriced_model: true,
+        },
+      ],
+    };
+
+    render(<TraceRunDetail detail={costDetail} />);
+
+    // Unpriced model warning banner lists every unpriced model
+    const warning = screen.getByRole("status");
+    expect(warning).toHaveTextContent("custom-llm-v2");
+    expect(warning).toHaveTextContent("custom-embed-v1");
+
+    // Embedding row appears in cost table
+    expect(screen.getByText(/^Embedding/)).toBeInTheDocument();
+    expect(screen.getByText("$0.00040")).toBeInTheDocument();
+
+    // Backend total row remains untouched
+    const totalRow = screen.getByText("Cả lượt").closest("tr");
+    expect(totalRow).toHaveTextContent("350");
+    expect(totalRow).toHaveTextContent("100");
+    expect(totalRow).toHaveTextContent("450");
+    expect(totalRow).toHaveTextContent("$0.00250");
+  });
+
+  it("renders workflow fast_path badge with kind and skipped steps", () => {
+    render(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          fast_path: { kind: "chitchat", skipped: ["uc03", "uc08_review"] },
+        }}
+      />
+    );
+
+    expect(
+      screen.getByText(/Trả lời nhanh: Trò chuyện chung · bỏ qua Tra cứu & tạo ticket, Kiểm tra bản nháp/)
+    ).toBeInTheDocument();
+  });
+
+  it("renders UC-03 fast_path badge with tool, intent, and confidence", () => {
+    render(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          fast_path: { used: true, tool: "get_order", intent: "order_status", confidence: 0.96 },
+        }}
+      />
+    );
+
+    expect(screen.getByText(/Trả lời nhanh: Tra cứu đơn hàng · 96%/)).toBeInTheDocument();
+  });
+
+  it("omits fast_path badge when fast_path is unused or absent", () => {
+    const { rerender } = render(<TraceRunDetail detail={{ ...detail, fast_path: null }} />);
+    expect(screen.queryByText(/Trả lời nhanh:/)).not.toBeInTheDocument();
+
+    rerender(<TraceRunDetail detail={{ ...detail, fast_path: { used: false } }} />);
+    expect(screen.queryByText(/Trả lời nhanh:/)).not.toBeInTheDocument();
+  });
+
+  it("renders llm_errors prominently and folds llm_calls and embedding_calls tables behind TechnicalDetailsDisclosure with accessible headers", () => {
+    const diagDetail: Detail = {
+      ...detail,
+      llm_errors: [
+        {
+          model_name: "gpt-4o-mini",
+          latency_ms: 1540.7,
+          status: "error",
+          error: "APITimeoutError: request timed out after 1.5s",
+        },
+      ],
+      llm_calls: [
+        {
+          model_name: "gpt-4o-mini",
+          latency_ms: 412.2,
+          prompt_tokens: 180,
+          completion_tokens: 65,
+          total_tokens: 245,
+          status: "success",
+        },
+        {
+          model_name: "custom-model-x",
+          latency_ms: 210,
+          prompt_tokens: 50,
+          completion_tokens: 10,
+          total_tokens: 60,
+          status: "success",
+          unpriced_model: true,
+        },
+      ],
+      embedding_calls: [
+        {
+          operation: "embed_query",
+          batch_size: 1,
+          latency_ms: 33.6,
+          status: "error",
+          model_name: "text-embedding-3-small",
+          prompt_tokens: 42,
+          total_tokens: 42,
+          estimated_cost_usd: 0.00001,
+          error: "ConnectionError: embedding endpoint unreachable",
+        },
+      ],
+    };
+
+    const { container } = render(<TraceRunDetail detail={diagDetail} />);
+
+    // llm_errors are visible immediately without opening disclosure
+    const errorNotice = screen.getByRole("alert");
+    expect(errorNotice).toHaveTextContent("gpt-4o-mini");
+    expect(errorNotice).toHaveTextContent("1.541 ms");
+    expect(errorNotice).toHaveTextContent("APITimeoutError: request timed out after 1.5s");
+
+    // Per-call tables are collapsed by default
+    expect(screen.queryByText("Các lượt gọi LLM (2)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Các lượt gọi Embedding (1)")).not.toBeInTheDocument();
+
+    // Expand TechnicalDetailsDisclosure
+    const disclosureButton = screen.getByRole("button", {
+      name: /Chi tiết kỹ thuật \(2 lượt gọi LLM, 1 lượt gọi embedding\)/i,
+    });
+    expect(disclosureButton).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(disclosureButton);
+    expect(disclosureButton).toHaveAttribute("aria-expanded", "true");
+
+    // Verify per-call LLM and embedding rows
+    expect(screen.getByText("Các lượt gọi LLM (2)")).toBeInTheDocument();
+    expect(screen.getByText("custom-model-x")).toBeInTheDocument();
+    expect(screen.getByText("412 ms")).toBeInTheDocument();
+
+    expect(screen.getByText("Các lượt gọi Embedding (1)")).toBeInTheDocument();
+    expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
+    expect(screen.getByText("embed_query")).toBeInTheDocument();
+    expect(screen.getByText("ConnectionError: embedding endpoint unreachable")).toBeInTheDocument();
+
+    // Verify every table (including newly revealed LLM and embedding tables) has caption + scope="col"
+    const tables = container.querySelectorAll("table");
+    expect(tables).toHaveLength(3); // cost table + llm_calls table + embedding_calls table
+    tables.forEach((table) => {
+      const caption = table.querySelector("caption");
+      expect(caption).toBeInTheDocument();
+      expect(caption?.textContent?.trim().length).toBeGreaterThan(0);
+      const headers = table.querySelectorAll("th");
+      expect(headers.length).toBeGreaterThan(0);
+      headers.forEach((th) => {
+        expect(th).toHaveAttribute("scope", "col");
+      });
+    });
+  });
+
+  it("omits diagnostic sections cleanly for legacy trace payloads without new fields", () => {
+    render(<TraceRunDetail detail={detail} />);
+    expect(screen.queryByText("Chẩn đoán LLM & Embedding")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Embedding/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/thiếu bảng giá/)).not.toBeInTheDocument();
   });
 });

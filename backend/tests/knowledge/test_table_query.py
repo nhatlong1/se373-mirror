@@ -63,7 +63,7 @@ def _make_xlsx_bytes(sheets: dict[str, list[list[object]]]) -> bytes:
 def _make_mock_embedder() -> MagicMock:
     emb = MagicMock()
     emb.model_name = "test-embed"
-    emb.embed_texts.side_effect = lambda texts, titles=None: [[0.1] * 768 for _ in texts]
+    emb.embed_texts.side_effect = lambda texts, titles=None, **kwargs: [[0.1] * 768 for _ in texts]
     emb.embed_sparse_texts.side_effect = lambda texts: [SparseVector(indices=[1], values=[1.0]) for _ in texts]
     return emb
 

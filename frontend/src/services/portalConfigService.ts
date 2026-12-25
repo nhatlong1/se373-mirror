@@ -13,11 +13,14 @@ import {
   FanpageCheckResult,
   FanpageUpdate,
   FanpageView,
+  ReadinessResponse,
   StaffCreatePayload,
   StaffDeleteResponse,
   StaffListResponse,
   StaffMember,
   StaffUpdatePayload,
+  TraceExportParams,
+  TraceExportResult,
   TraceListResponse,
   TraceRunDetail,
   WidgetConfigView,
@@ -42,6 +45,38 @@ export class PortalApiError extends Error {
     this.name = "PortalApiError";
     this.status = status;
   }
+}
+
+function extractFilenameFromDisposition(disposition: string | null): string | null {
+  if (!disposition) return null;
+
+  const utf8Match = /filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i.exec(disposition);
+  if (utf8Match?.[1]) {
+    const raw = utf8Match[1].trim().replace(/^["']|["']$/g, "");
+    try {
+      const decoded = decodeURIComponent(raw);
+      const basename = decoded.split(/[\\/]/).pop()?.trim();
+      if (basename) return basename;
+    } catch {
+      const basename = raw.split(/[\\/]/).pop()?.trim();
+      if (basename) return basename;
+    }
+  }
+
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(disposition);
+  if (quotedMatch?.[1]) {
+    const basename = quotedMatch[1].split(/[\\/]/).pop()?.trim();
+    if (basename) return basename;
+  }
+
+  const plainMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(disposition);
+  if (plainMatch?.[1]) {
+    const cleaned = plainMatch[1].trim().replace(/^["']|["']$/g, "");
+    const basename = cleaned.split(/[\\/]/).pop()?.trim();
+    if (basename) return basename;
+  }
+
+  return null;
 }
 
 async function request<T>(
@@ -123,6 +158,20 @@ export const portalConfigService = {
   selfTestWebhook: (ws: string) =>
     request<ConnectionCheck>(ws, "/fanpage/webhook-self-test", "Thử webhook thất bại", { method: "POST" }),
 
+  // Readiness probe (root-mounted GET /health/ready)
+  async getReadiness(): Promise<ReadinessResponse> {
+    const response = await fetch(`${ENV.API_BASE_URL}/health/ready`, {
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new PortalApiError(
+        await parseApiError(response, "Không tải được trạng thái hệ thống", PORTAL_ERROR_OPTIONS),
+        response.status
+      );
+    }
+    return (await response.json()) as ReadinessResponse;
+  },
+
   // S10
   getDashboard: (ws: string, days: number) =>
     request<DashboardData>(ws, `/dashboard?days=${days}`, "Không tải được thống kê"),
@@ -142,6 +191,36 @@ export const portalConfigService = {
   },
   getTrace: (ws: string, runId: string) =>
     request<TraceRunDetail>(ws, `/traces/${encodeURIComponent(runId)}`, "Không tải được trace"),
+  async exportTraces(ws: string, params: TraceExportParams = {}): Promise<TraceExportResult> {
+    const query = new URLSearchParams();
+    if (params.since) query.set("since", params.since);
+    if (params.until) query.set("until", params.until);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+
+    const response = await fetch(`${BASE}/traces/export${suffix}`, {
+      method: "GET",
+      headers: buildAuthHeaders(ws),
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new PortalApiError(
+        await parseApiError(response, "Xuất file trace thất bại", PORTAL_ERROR_OPTIONS),
+        response.status
+      );
+    }
+
+    const rawBlob = await response.blob();
+    const blob =
+      rawBlob.type || rawBlob.size === 0
+        ? rawBlob
+        : new Blob([rawBlob], { type: "application/x-ndjson" });
+    const filename =
+      extractFilenameFromDisposition(response.headers.get("Content-Disposition")) ??
+      `${ws}-traces.jsonl`;
+
+    return { blob, filename };
+  },
 
   // Staff Management (Issue #92)
   listStaff: (ws: string) =>

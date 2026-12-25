@@ -89,10 +89,16 @@ def new_review_id() -> str:
 
 class ReviewStore:
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        path_str = str(path)
+        if path_str != ":memory:":
+            Path(path_str).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path_str, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         with self._lock:
+            if path_str != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
             cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reviews)").fetchall()}
             if "citations_json" not in cols:
