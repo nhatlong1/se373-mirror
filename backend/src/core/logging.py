@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import sys
 import traceback
+from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +16,21 @@ from typing import Any
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=None)
 trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
+
+
+def with_current_context[T](
+    fn: Callable[..., T],
+    *args: Any,
+    **kwargs: Any,
+) -> Callable[[], T]:
+    """Capture the current contextvars.Context and return a zero-arg callable executing ``fn`` inside it."""
+    ctx = contextvars.copy_context()
+
+    def _wrapped() -> T:
+        return ctx.run(fn, *args, **kwargs)
+
+    return _wrapped
+
 
 # Re-entrancy guard preventing recursive logging loops during PII redaction
 _in_pii_redaction: ContextVar[bool] = ContextVar("_in_pii_redaction", default=False)
@@ -86,8 +103,11 @@ class PiiRedactionFilter(logging.Filter):
                 if isinstance(masked_extra, dict):
                     for k, v in masked_extra.items():
                         record.__dict__[k] = v
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                sys.stderr.write(f"PiiRedactionFilter failed: {type(exc).__name__}\n")
+            except Exception:  # noqa: BLE001, S110 - stderr fallback must never recurse or crash logging
+                pass
         finally:
             _in_pii_redaction.reset(token)
 
@@ -204,6 +224,13 @@ def setup_logging(
     handler.addFilter(CorrelationFilter())
     handler.addFilter(PiiRedactionFilter())
     root_logger.addHandler(handler)
+
+    # Route uvicorn and uvicorn.error through the root handler (JSON formatting, correlation, PII redaction)
+    for uvicorn_name in ("uvicorn", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(uvicorn_name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.setLevel(logging.NOTSET)
+        uvicorn_logger.propagate = True
 
     # Prevent duplicate access logs from uvicorn.access (AccessLogMiddleware owns HTTP access logs)
     uvicorn_access = logging.getLogger("uvicorn.access")

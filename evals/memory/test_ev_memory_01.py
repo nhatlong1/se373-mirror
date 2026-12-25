@@ -34,6 +34,7 @@ from memory.compaction import (  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "ev_memory_01_cases.jsonl"
+logger = logging.getLogger(__name__)
 
 
 def load_eval_cases() -> list[dict]:
@@ -140,7 +141,7 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     assert raw_state.summary is not None, f"Compaction must have triggered for {case['id']}"
 
     summary_text = raw_state.summary
-    logging.info("Generated summary for %s:\n%s", case["id"], summary_text)
+    logger.info("Generated summary for %s:\n%s", case["id"], summary_text)
 
     # DoD 1 & 2: 100% of summaries retain all 6 sections and pass automated validation
     val_result = validate_summary(

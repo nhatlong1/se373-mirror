@@ -12,6 +12,7 @@ so the key does not live next to the data.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any
 
@@ -21,6 +22,8 @@ from memory.config import get_checkpoint_base_dir
 
 KEY_ENV = "PENDING_ACTION_KEY"
 KEY_FILE = ".pending_action.key"
+
+logger = logging.getLogger(__name__)
 
 
 class SealBroken(Exception):
@@ -39,8 +42,17 @@ def _fernet() -> Fernet:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as file:
             file.write(Fernet.generate_key())
+        logger.warning(
+            "%s is unset; generated local fallback key file at %s",
+            KEY_ENV,
+            path,
+        )
     except FileExistsError:
-        pass
+        logger.warning(
+            "%s is unset; using existing local fallback key file at %s",
+            KEY_ENV,
+            path,
+        )
     return Fernet(path.read_bytes())
 
 
@@ -52,4 +64,5 @@ def unseal(token: str) -> Any:
     try:
         return json.loads(_fernet().decrypt(token.encode()))
     except (InvalidToken, ValueError) as exc:
+        logger.warning("Failed to unseal ciphertext payload: %s", type(exc).__name__)
         raise SealBroken(str(exc)) from exc

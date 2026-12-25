@@ -1,8 +1,9 @@
 """Centralized Langfuse SDK v3 client lifecycle, callback factory, and shutdown flush.
 
 Maintains a single process-wide ``Langfuse`` client instance configured with
-``mask=mask_sensitive_data`` so background OpenTelemetry batch workers are not
-leaked per request and raw PII/secrets never leave the backend.
+``mask=make_external_trace_masker()`` (routed through ``security.hook.mask_for_trace``)
+so background OpenTelemetry batch workers are not leaked per request and raw PII/secrets
+never leave the backend.
 
 All public helpers fail open: missing credentials, disabled flags, unreachable
 Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startup.
@@ -17,7 +18,7 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 from core.config import AgentConfig, load_agent_config
-from observability.pii_masker import mask_sensitive_data
+from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
                 public_key=public_key,
                 secret_key=secret_key,
                 host=host,
-                mask=mask_sensitive_data,
+                mask=make_external_trace_masker(),
             )
             _client = client
             _client_public_key = public_key
@@ -98,7 +99,10 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             return None
 
 
-def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+def create_langfuse_handler(
+    config: AgentConfig | None = None,
+    trace_id: str | None = None,
+) -> Any | None:
     """Create a Langfuse SDK v3 LangChain ``CallbackHandler`` backed by the singleton client.
 
     Returns ``None`` silently when Langfuse is disabled or unconfigured, and fails open on errors.
@@ -112,6 +116,13 @@ def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
         from langfuse.langchain import CallbackHandler
 
         public_key = (cfg.langfuse_public_key or "").strip() or _client_public_key
+        normalized_trace_id = trace_id.strip() if isinstance(trace_id, str) and trace_id.strip() else None
+        if normalized_trace_id is not None:
+            return CallbackHandler(
+                public_key=public_key,
+                update_trace=True,
+                trace_context={"trace_id": normalized_trace_id},
+            )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         logger.warning(
@@ -217,6 +228,11 @@ def _extract_trace_context_from_callback(trace_callback: Any) -> dict[str, Any] 
     return None
 
 
+def _mask_payload(payload: Any) -> Any:
+    """Mask observation and trace payloads through the central PII security hook."""
+    return make_external_trace_masker()(payload)
+
+
 def update_langfuse_observation(
     observation: Any | None,
     *,
@@ -235,13 +251,13 @@ def update_langfuse_observation(
         return
     kwargs: dict[str, Any] = {}
     if output is not None:
-        kwargs["output"] = mask_sensitive_data(output)
+        kwargs["output"] = _mask_payload(output)
     if metadata is not None:
-        kwargs["metadata"] = mask_sensitive_data(metadata)
+        kwargs["metadata"] = _mask_payload(metadata)
     if level is not None:
         kwargs["level"] = level
     if status_message is not None:
-        kwargs["status_message"] = mask_sensitive_data(status_message)
+        kwargs["status_message"] = _mask_payload(status_message)
     if model is not None:
         kwargs["model"] = model
     if usage_details is not None:
@@ -275,17 +291,17 @@ def update_langfuse_trace(
     if name is not None:
         kwargs["name"] = name
     if user_id is not None:
-        kwargs["user_id"] = mask_sensitive_data(user_id)
+        kwargs["user_id"] = _mask_payload(user_id)
     if session_id is not None:
         kwargs["session_id"] = session_id
     if tags is not None:
         kwargs["tags"] = list(tags)
     if metadata is not None:
-        kwargs["metadata"] = mask_sensitive_data(metadata)
+        kwargs["metadata"] = _mask_payload(metadata)
     if input is not None:
-        kwargs["input"] = mask_sensitive_data(input)
+        kwargs["input"] = _mask_payload(input)
     if output is not None:
-        kwargs["output"] = mask_sensitive_data(output)
+        kwargs["output"] = _mask_payload(output)
     if not kwargs:
         return
     try:
@@ -335,9 +351,9 @@ def langfuse_observation(
         "as_type": as_type,
     }
     if input is not None:
-        start_kwargs["input"] = mask_sensitive_data(input)
+        start_kwargs["input"] = _mask_payload(input)
     if metadata is not None:
-        start_kwargs["metadata"] = mask_sensitive_data(metadata)
+        start_kwargs["metadata"] = _mask_payload(metadata)
     if model is not None:
         start_kwargs["model"] = model
 

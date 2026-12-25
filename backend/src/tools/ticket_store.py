@@ -18,6 +18,7 @@ The file is only opened on first use.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -41,6 +42,8 @@ from schemas.ticket import (
 )
 
 DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
+
+logger = logging.getLogger(__name__)
 
 PROMOTED_TICKET_COLUMNS: tuple[tuple[str, str], ...] = (
     ("priority", "TEXT NOT NULL DEFAULT 'normal'"),
@@ -268,6 +271,20 @@ class TicketStore:
                         return work(db)
             except sqlite3.OperationalError as err:  # lock held past the timeout, disk error...
                 error = err
+                if attempt < self.max_retries:
+                    logger.warning(
+                        "TicketStore SQLite operational error; retrying (attempt=%d/%d, path=%s)",
+                        attempt + 1,
+                        self.max_retries,
+                        self.path,
+                        exc_info=True,
+                    )
+        logger.error(
+            "TicketStore unavailable after %d attempt(s) (path=%s)",
+            self.max_retries + 1,
+            self.path,
+            exc_info=error,
+        )
         raise TicketStoreUnavailable(str(error)) from error
 
     def close(self) -> None:
@@ -426,6 +443,10 @@ class TicketStore:
                 return db.execute(sql, (*params, *extra_params)).fetchall()
             except sqlite3.OperationalError as exc:
                 if search and "fts5" in str(exc).lower():
+                    logger.debug(
+                        "TicketStore FTS5 search failed; falling back to LIKE (workspace_id=%s)",
+                        workspace_id,
+                    )
                     fb_clause, fb_params = self._build_filter_sql(
                         workspace_id,
                         status=status,
@@ -542,6 +563,16 @@ class TicketStore:
             record.model_dump_json(),
         )
         self._run(lambda db: db.execute("INSERT INTO blocked_transitions VALUES (?, ?, ?, ?)", row))
+        logger.warning(
+            "Blocked invalid ticket status transition "
+            "(workspace_id=%s, ticket_id=%s, actor=%s, from=%s, to=%s, reason=%s)",
+            record.workspace_id,
+            record.ticket_id,
+            record.actor.value,
+            record.from_status.value,
+            record.to_status.value,
+            record.reason,
+        )
 
     def blocked(self, workspace_id: str) -> list[BlockedTransition]:
         rows = self._run(

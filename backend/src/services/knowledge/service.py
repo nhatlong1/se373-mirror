@@ -8,18 +8,19 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar
 
 from qdrant_client import QdrantClient
 
 from core.config import get_settings
+from core.logging import with_current_context
 from observability.langfuse_client import (
     langfuse_observation,
     run_with_otel_context,
     update_langfuse_observation,
     update_langfuse_trace,
 )
-from observability.pii_masker import mask_sensitive_data
+from observability.tracer import sanitize_trace_payload
 from services.knowledge.admission import AdmissionGate, QueueFullError
 from services.knowledge.document_store import (
     DEFAULT_AUDIT_EVENTS_LIMIT,
@@ -67,6 +68,8 @@ from services.knowledge.schemas import (
 from services.knowledge.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 __all__ = ["KnowledgeService"]
 
@@ -131,6 +134,16 @@ class KnowledgeService:
             thread_name_prefix=f"{thread_name_prefix}-query",
         )
         self._background_tasks: set[asyncio.Task] = set()
+
+    def _run_in_executor(
+        self,
+        executor: ThreadPoolExecutor,
+        fn: Callable[..., _T],
+        *args: Any,
+    ) -> asyncio.Future[_T]:
+        """Submit ``fn(*args)`` to ``executor`` while preserving the caller's contextvars."""
+        loop = asyncio.get_running_loop()
+        return loop.run_in_executor(executor, with_current_context(fn, *args))
 
     @property
     def executor(self) -> ThreadPoolExecutor:
@@ -336,7 +349,7 @@ class KnowledgeService:
                         loop=loop,
                         on_event=self._operations.record,
                     )
-                    await loop.run_in_executor(
+                    await self._run_in_executor(
                         self._executor,
                         worker,
                         norm_doc_id,
@@ -504,7 +517,7 @@ class KnowledgeService:
                             collected_entries.clear()
                         try:
                             await asyncio.shield(
-                                loop.run_in_executor(
+                                self._run_in_executor(
                                     self._executor,
                                     self._document_store.batch_upsert_index_entries,
                                     workspace_id,
@@ -545,7 +558,7 @@ class KnowledgeService:
                                         on_event=self._operations.record,
                                         parent_id=parent_handle.op_id,
                                     )
-                                    await loop.run_in_executor(
+                                    await self._run_in_executor(
                                         self._executor,
                                         partial(
                                             self._pipeline.ingest,
@@ -711,8 +724,7 @@ class KnowledgeService:
         Returns:
             DirectoryIndex describing the workspace documents.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        return await self._run_in_executor(
             self._executor,
             self.document_store.get_index,
             workspace_id,
@@ -729,8 +741,7 @@ class KnowledgeService:
             DocumentManifest for the document, or None when it does not exist.
         """
         doc_key = self.document_store.get_doc_key(doc_id)
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        return await self._run_in_executor(
             self._executor,
             self.document_store.get_manifest,
             workspace_id,
@@ -770,8 +781,7 @@ class KnowledgeService:
         if not normalized_ids:
             return {}
 
-        loop = asyncio.get_running_loop()
-        bucket_exists = await loop.run_in_executor(
+        bucket_exists = await self._run_in_executor(
             self._executor,
             self.document_store.is_bucket_exists,
             workspace_id,
@@ -784,7 +794,7 @@ class KnowledgeService:
         async def _fetch_one(norm_doc_id: str) -> tuple[str, DocumentError | None]:
             doc_key = self.document_store.get_doc_key(norm_doc_id)
             async with semaphore:
-                err = await loop.run_in_executor(
+                err = await self._run_in_executor(
                     self._executor,
                     partial(
                         self.document_store.get_document_error,
@@ -811,8 +821,7 @@ class KnowledgeService:
         """Update mutable business metadata (source_url, show_quote) directly in S3 without re-indexing."""
         norm_doc_id = normalize_doc_id(doc_id)
         doc_key = self.document_store.get_doc_key(norm_doc_id)
-        loop = asyncio.get_running_loop()
-        existing = await loop.run_in_executor(
+        existing = await self._run_in_executor(
             self._executor,
             self.document_store.get_manifest,
             workspace_id,
@@ -833,7 +842,7 @@ class KnowledgeService:
                 **kwargs,
             )
 
-        return await loop.run_in_executor(self._executor, _update)
+        return await self._run_in_executor(self._executor, _update)
 
     async def list_versions(
         self,
@@ -858,8 +867,7 @@ class KnowledgeService:
             return []
 
         doc_key = self.document_store.get_doc_key(doc_id)
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        return await self._run_in_executor(
             self._executor,
             partial(
                 self.document_store.list_version_metadata,
@@ -886,8 +894,7 @@ class KnowledgeService:
         Returns:
             Raw content bytes of the requested version.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        return await self._run_in_executor(
             self._executor,
             self.document_store.read_version_content,
             workspace_id,
@@ -912,8 +919,7 @@ class KnowledgeService:
         Returns:
             Chronologically ordered list of up to ``limit`` recent AuditEvent records.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        return await self._run_in_executor(
             self._executor,
             partial(
                 self.document_store.list_audit_events,
@@ -952,8 +958,7 @@ class KnowledgeService:
         Returns:
             KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
         """
-        loop = asyncio.get_running_loop()
-        masked_query = mask_sensitive_data(query_text)
+        masked_query = sanitize_trace_payload(query_text, workspace_id=workspace_id)
         base_meta: dict[str, Any] = {
             "workspace_id": workspace_id,
             "method": method,
@@ -985,7 +990,7 @@ class KnowledgeService:
                 )
             )
             try:
-                result = await loop.run_in_executor(self._query_executor, query_call)
+                result = await self._run_in_executor(self._query_executor, query_call)
             except Exception as exc:
                 update_langfuse_observation(
                     lf_obs,
@@ -1107,7 +1112,6 @@ class KnowledgeService:
         Returns:
             Dictionary of reconciliation counters describing the actions taken.
         """
-        loop = asyncio.get_running_loop()
         reconcile_concurrency = resolve_reconcile_workers(
             max_workers=max_workers,
             pool_cap=self._max_workers,
@@ -1117,7 +1121,7 @@ class KnowledgeService:
         workspaces = (
             [workspace_id]
             if workspace_id is not None
-            else await loop.run_in_executor(self._executor, self.document_store.list_workspaces)
+            else await self._run_in_executor(self._executor, self.document_store.list_workspaces)
         )
         documents_checked = 0
         resumed_stored = 0
@@ -1127,7 +1131,7 @@ class KnowledgeService:
 
         for ws in workspaces:
             manifests_by_key: dict[str, DocumentManifest] = {}
-            idx = await loop.run_in_executor(
+            idx = await self._run_in_executor(
                 self._executor,
                 partial(
                     self.document_store.rebuild_index,
@@ -1140,7 +1144,7 @@ class KnowledgeService:
                 continue
 
             collection_exists = bool(
-                await loop.run_in_executor(
+                await self._run_in_executor(
                     self._executor,
                     self.vector_store.collection_exists,
                     ws,
@@ -1159,7 +1163,7 @@ class KnowledgeService:
                 manifest = cached_manifests.get(entry_doc_key)
                 if manifest is None:
                     async with sem:
-                        manifest = await loop.run_in_executor(
+                        manifest = await self._run_in_executor(
                             self._executor,
                             self.document_store.get_manifest,
                             ws_id,
@@ -1174,7 +1178,7 @@ class KnowledgeService:
 
                 if manifest.state == DocumentState.STORED:
                     async with self._gate.admit(ws_id, manifest.doc_id):
-                        await loop.run_in_executor(
+                        await self._run_in_executor(
                             self._executor,
                             partial(
                                 self._pipeline.reindex,
@@ -1189,7 +1193,7 @@ class KnowledgeService:
                     if manifest.active_version is not None:
                         needs_repair = False
                         async with sem:
-                            meta = await loop.run_in_executor(
+                            meta = await self._run_in_executor(
                                 self._executor,
                                 self.document_store.get_version_metadata,
                                 ws_id,
@@ -1200,7 +1204,7 @@ class KnowledgeService:
                                 if not has_collection:
                                     pt_count = 0
                                 else:
-                                    pt_count = await loop.run_in_executor(
+                                    pt_count = await self._run_in_executor(
                                         self._executor,
                                         partial(
                                             self.vector_store.count_points,
@@ -1212,7 +1216,7 @@ class KnowledgeService:
                                 if pt_count != meta.chunk_count:
                                     needs_repair = True
                                 elif has_collection and manifest.active_sha256 is not None:
-                                    total_pt_count = await loop.run_in_executor(
+                                    total_pt_count = await self._run_in_executor(
                                         self._executor,
                                         partial(
                                             self.vector_store.count_points,
@@ -1222,7 +1226,7 @@ class KnowledgeService:
                                         ),
                                     )
                                     if total_pt_count > pt_count:
-                                        await loop.run_in_executor(
+                                        await self._run_in_executor(
                                             self._executor,
                                             self.vector_store.delete_stale_chunks,
                                             ws_id,
@@ -1231,7 +1235,7 @@ class KnowledgeService:
                                         )
                         if needs_repair:
                             async with self._gate.admit(ws_id, manifest.doc_id):
-                                await loop.run_in_executor(
+                                await self._run_in_executor(
                                     self._executor,
                                     partial(
                                         self._pipeline.reindex,
@@ -1245,7 +1249,7 @@ class KnowledgeService:
 
                 if manifest.state == DocumentState.RETRACTED and has_collection:
                     async with sem:
-                        pt_count = await loop.run_in_executor(
+                        pt_count = await self._run_in_executor(
                             self._executor,
                             partial(
                                 self.vector_store.count_points,
@@ -1255,7 +1259,7 @@ class KnowledgeService:
                             ),
                         )
                         if pt_count > 0:
-                            await loop.run_in_executor(
+                            await self._run_in_executor(
                                 self._executor,
                                 self.vector_store.delete_document_chunks,
                                 ws_id,

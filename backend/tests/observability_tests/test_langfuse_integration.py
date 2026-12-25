@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 import warnings
+from dataclasses import dataclass
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,6 +21,7 @@ from agents.uc01_intent_extraction.schemas import Intent, LLMIntentOutput, Senti
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from core.config import load_agent_config
+from core.logging import workspace_id_var
 from main import create_app
 from observability.langfuse_client import (
     create_langfuse_handler,
@@ -28,10 +31,21 @@ from observability.langfuse_client import (
     reset_langfuse_client,
     verify_langfuse_auth,
 )
-from observability.middleware import create_traced_config, extract_callbacks, get_trace_handler
+from observability.middleware import _to_run_uuid, create_traced_config, extract_callbacks, get_trace_handler
 from observability.pii_masker import mask_sensitive_data
 from observability.token_counter import TokenUsageCounter
 from observability.tracer import HelpdeskTraceCallbackHandler, create_langsmith_tracer
+from security.constants import (
+    REDACTED_ADDRESS,
+    REDACTED_CCCD,
+    REDACTED_EMAIL,
+    REDACTED_OTP,
+    REDACTED_PERSON,
+    REDACTED_PHONE,
+    REDACTED_SECRET,
+)
+from security.hook import get_security_hook
+from utils.pii_mask import clear_pii_caches
 
 
 @pytest.fixture(autouse=True)
@@ -55,10 +69,18 @@ def _clean_langfuse_singleton(monkeypatch: pytest.MonkeyPatch):
 class _FakeLangfuseCallbackHandler(BaseCallbackHandler):
     """Minimal fake Langfuse LangChain CallbackHandler for deterministic unit tests."""
 
-    def __init__(self, *, public_key: str | None = None, update_trace: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        public_key: str | None = None,
+        update_trace: bool = False,
+        trace_context: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__()
         self.public_key = public_key
         self.update_trace = update_trace
+        self.trace_context = trace_context
         self.kwargs = kwargs
         self.seen_chains: list[dict[str, Any]] = []
 
@@ -97,15 +119,52 @@ def test_agent_config_langfuse_defaults_and_env_loading(monkeypatch: pytest.Monk
 
 
 # ---------------------------------------------------------------------------
-# 2. Singleton client lifecycle, mask=mask_sensitive_data, and fail-open
+# 2. Singleton client lifecycle, central PII security hook mask, and fail-open
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _FakePiiSpan:
+    start: int
+    end: int
+    label: str
+    score: float = 0.99
+
+
 def test_langfuse_singleton_passes_mask_and_reuses_single_instance(monkeypatch: pytest.MonkeyPatch):
+    clear_pii_caches()
+    hook = get_security_hook()
+    hook.reset_stats()
+
     monkeypatch.setenv("LANGFUSE_ENABLED", "true")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-singleton-12345678")  # pragma: allowlist secret
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-singleton-87654321")  # pragma: allowlist secret
     monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+
+    person_name = "Nguyễn Minh Quân"
+    street_addr = "số 42 đường Lý Tự Trọng, quận 1"
+    phone = "0901234567"
+    email = "khach@example.com"
+    cccd = "079206001234"
+    secret_key = "sk-lf-secretkey12345678"  # pragma: allowlist secret
+
+    def _fake_predict(text: str):
+        spans: list[_FakePiiSpan] = []
+        for token, label in (
+            (person_name, "private_person"),
+            (street_addr, "private_address"),
+            (phone, "private_phone"),
+            (email, "private_email"),
+            (cccd, "cccd"),
+        ):
+            if token in text:
+                idx = text.index(token)
+                spans.append(_FakePiiSpan(idx, idx + len(token), label))
+        return spans, None
+
+    fake_pii_client = MagicMock()
+    fake_pii_client.predict.side_effect = _fake_predict
+    monkeypatch.setattr("utils.pii_mask._get_client", lambda: fake_pii_client)
 
     created_instances: list[dict[str, Any]] = []
 
@@ -122,46 +181,168 @@ def test_langfuse_singleton_passes_mask_and_reuses_single_instance(monkeypatch: 
         def shutdown(self) -> None:
             self.shut_down = True
 
+    try:
+        with patch("langfuse.Langfuse", _FakeLangfuse):
+            c1 = get_langfuse_client()
+            c2 = get_langfuse_client()
+
+        assert c1 is not None
+        assert c1 is c2, "get_langfuse_client must reuse a single process-wide Langfuse instance"
+        assert len(created_instances) == 1
+        assert created_instances[0]["public_key"] == "pk-lf-singleton-12345678"  # pragma: allowlist secret
+        assert created_instances[0]["secret_key"] == "sk-lf-singleton-87654321"  # pragma: allowlist secret
+        assert created_instances[0]["host"] == "https://langfuse.example.com"
+
+        mask_fn = created_instances[0]["mask"]
+        assert callable(mask_fn)
+        assert mask_fn is not mask_sensitive_data
+
+        # Langfuse SDK v3 keyword protocol `mask(data=..., **extra)` routes through security.hook.mask_for_trace
+        intercepts_before = hook.total_intercepts
+        masked = mask_fn(
+            data={
+                "order_id": "123456789012",
+                "ticket_id": "1234567890123456",
+                "run_id": "987654321098765432",
+                "phone": phone,
+                "email": email,
+                "text": f"Khách {person_name} ở {street_addr}, CCCD {cccd}, OTP: 123456, key {secret_key}",
+            },
+            extra_sdk_kwarg="ignored",
+        )
+        assert hook.total_intercepts >= intercepts_before + 1
+
+        # Allowlisted 12-19-digit business IDs remain verbatim
+        assert masked["order_id"] == "123456789012"
+        assert masked["ticket_id"] == "1234567890123456"
+        assert masked["run_id"] == "987654321098765432"
+
+        # Vietnamese NLP PII + credentials are redacted to canonical Vietnamese tags
+        assert masked["phone"] == REDACTED_PHONE
+        assert masked["email"] == REDACTED_EMAIL
+        for raw_pii in (person_name, street_addr, cccd, "123456", secret_key):
+            assert raw_pii not in masked["text"]
+        assert REDACTED_PERSON in masked["text"]
+        assert REDACTED_ADDRESS in masked["text"]
+        assert REDACTED_CCCD in masked["text"]
+        assert REDACTED_OTP in masked["text"]
+        assert REDACTED_SECRET in masked["text"]
+
+        # Positional invocation remains supported for backward compatibility
+        positional_masked = mask_fn({"order_id": "123456789012", "text": f"Khách {person_name}"})
+        assert positional_masked["order_id"] == "123456789012"
+        assert person_name not in positional_masked["text"]
+        assert REDACTED_PERSON in positional_masked["text"]
+
+        # flush_and_shutdown flushes, shuts down, and clears the singleton
+        flush_and_shutdown()
+        assert c1.flushed is True
+        assert c1.shut_down is True
+    finally:
+        clear_pii_caches()
+
+
+def test_langfuse_mask_forwards_workspace_id_var_and_defaults_to_none(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-wsctx-12345678")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-wsctx-87654321")  # pragma: allowlist secret
+
+    captured_mask: dict[str, Any] = {}
+
+    class _FakeLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_mask["mask"] = kwargs["mask"]
+
+        def flush(self) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
     with patch("langfuse.Langfuse", _FakeLangfuse):
-        c1 = get_langfuse_client()
-        c2 = get_langfuse_client()
+        assert get_langfuse_client() is not None
 
-    assert c1 is not None
-    assert c1 is c2, "get_langfuse_client must reuse a single process-wide Langfuse instance"
-    assert len(created_instances) == 1
-    assert created_instances[0]["public_key"] == "pk-lf-singleton-12345678"  # pragma: allowlist secret
-    assert created_instances[0]["secret_key"] == "sk-lf-singleton-87654321"  # pragma: allowlist secret
-    assert created_instances[0]["host"] == "https://langfuse.example.com"
-    assert created_instances[0]["mask"] is mask_sensitive_data
+    mask_fn = captured_mask["mask"]
+    seen_workspace_ids: list[str | None] = []
 
-    # Mask function called with Langfuse v3 keyword protocol `mask(data=...)` redacts PII/secrets
-    mask_fn = created_instances[0]["mask"]
+    def _spy_mask_for_trace(payload: Any, *, workspace_id: str | None = None) -> Any:
+        seen_workspace_ids.append(workspace_id)
+        return payload
+
+    monkeypatch.setattr("observability.tracer.mask_for_trace", _spy_mask_for_trace)
+
+    # 1. Unset workspace_id_var defaults cleanly to None
+    mask_fn(data={"message": "unset context"})
+
+    # 2. Bound request context forwards the active workspace_id
+    token = workspace_id_var.set("moc-mien-florist")
+    try:
+        mask_fn(data={"message": "bound context"})
+    finally:
+        workspace_id_var.reset(token)
+
+    # 3. Background worker thread with no bound context defaults cleanly to None
+    worker_errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            mask_fn(data={"message": "background worker"})
+        except BaseException as exc:  # noqa: BLE001
+            worker_errors.append(exc)
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    thread.join(timeout=5.0)
+
+    assert not worker_errors
+    assert seen_workspace_ids == [None, "moc-mien-florist", None]
+
+
+def test_langfuse_mask_falls_back_to_regex_when_security_hook_errors(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-fallback-12345678")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-fallback-87654321")  # pragma: allowlist secret
+
+    captured_mask: dict[str, Any] = {}
+
+    class _FakeLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_mask["mask"] = kwargs["mask"]
+
+        def flush(self) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
+    with patch("langfuse.Langfuse", _FakeLangfuse):
+        assert get_langfuse_client() is not None
+
+    mask_fn = captured_mask["mask"]
+    monkeypatch.setattr("observability.tracer.mask_for_trace", MagicMock(side_effect=RuntimeError("hook down")))
+
+    secret_key = "sk-lf-fallbackkey12345678"  # pragma: allowlist secret
     masked = mask_fn(
         data={
             "phone": "0901234567",
-            "email": "khach@example.com",
-            "text": "CCCD 079206001234, OTP: 123456, key sk-lf-secretkey12345678",  # pragma: allowlist secret
+            "text": f"CCCD 079206001234, phone 0909888777, key {secret_key}",
         }
     )
-    assert masked["phone"] == "[REDACTED_PHONE]"
-    assert masked["email"] == "[REDACTED_EMAIL]"
-    assert "079206001234" not in masked["text"]
-    assert "123456" not in masked["text"]
-    assert "sk-lf-secretkey12345678" not in masked["text"]  # pragma: allowlist secret
-    assert "[REDACTED_CCCD]" in masked["text"]
-    assert "[REDACTED_OTP]" in masked["text"]
-    assert "[REDACTED_SECRET]" in masked["text"]
 
-    # flush_and_shutdown flushes, shuts down, and clears the singleton
-    flush_and_shutdown()
-    assert c1.flushed is True
-    assert c1.shut_down is True
+    assert masked["phone"] == "[REDACTED_PHONE]"
+    assert "079206001234" not in masked["text"]
+    assert "0909888777" not in masked["text"]
+    assert secret_key not in masked["text"]
+    assert "[REDACTED_CCCD]" in masked["text"]
+    assert "[REDACTED_PHONE]" in masked["text"]
+    assert "[REDACTED_SECRET]" in masked["text"]
 
 
 def test_langfuse_disabled_or_missing_keys_returns_none_silently(monkeypatch: pytest.MonkeyPatch):
     assert is_langfuse_configured() is False
     assert get_langfuse_client() is None
     assert create_langfuse_handler() is None
+    assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
     assert verify_langfuse_auth() is False
 
     # Enabled but missing secret key -> still disabled
@@ -170,6 +351,7 @@ def test_langfuse_disabled_or_missing_keys_returns_none_silently(monkeypatch: py
     assert is_langfuse_configured() is False
     assert get_langfuse_client() is None
     assert create_langfuse_handler() is None
+    assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
 
 
 def test_langfuse_client_fails_open_on_sdk_errors(monkeypatch: pytest.MonkeyPatch):
@@ -180,7 +362,15 @@ def test_langfuse_client_fails_open_on_sdk_errors(monkeypatch: pytest.MonkeyPatc
     with patch("langfuse.Langfuse", side_effect=RuntimeError("network unreachable")):
         assert get_langfuse_client() is None
         assert create_langfuse_handler() is None
+        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
         assert verify_langfuse_auth() is False
+
+    # CallbackHandler construction error also fails open and returns None silently
+    with (
+        patch("langfuse.Langfuse", return_value=MagicMock()),
+        patch("langfuse.langchain.CallbackHandler", side_effect=RuntimeError("callback init failed")),
+    ):
+        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
 
 
 # ---------------------------------------------------------------------------
@@ -219,11 +409,16 @@ def test_create_traced_config_attaches_langfuse_and_preserves_ids_and_metadata(m
             run_id=raw_uuid,
         )
 
+    expected_hex_trace_id = _to_run_uuid("run-a1b2c3d4e5f6").hex
+    assert len(expected_hex_trace_id) == 32
+    assert expected_hex_trace_id == expected_hex_trace_id.lower()
+
     assert isinstance(cfg_hex["run_id"], uuid.UUID)
     assert cfg_hex["configurable"]["thread_id"] == "orchestrator/moc-mien-florist:conv-001/run-a1b2c3d4e5f6"
     assert cfg_hex["metadata"]["workspace_id"] == "moc-mien-florist"
     assert cfg_hex["metadata"]["conversation_id"] == "conv-001"
     assert cfg_hex["metadata"]["run_id"] == "run-a1b2c3d4e5f6"
+    assert cfg_hex["metadata"]["langfuse_trace_id"] == expected_hex_trace_id
     assert cfg_hex["metadata"]["user_id"] == "user-42"
     assert cfg_hex["metadata"]["langfuse_user_id"] == "user-42"
     assert cfg_hex["metadata"]["langfuse_session_id"] == "conv-001"
@@ -238,9 +433,14 @@ def test_create_traced_config_attaches_langfuse_and_preserves_ids_and_metadata(m
     lf_cb = next(cb for cb in callbacks if isinstance(cb, _FakeLangfuseCallbackHandler))
     assert lf_cb.public_key == "pk-lf-traced-12345678"  # pragma: allowlist secret
     assert lf_cb.update_trace is True
+    assert lf_cb.trace_context == {"trace_id": expected_hex_trace_id}
 
-    # Standard UUID is preserved verbatim as UUID
+    # Standard UUID is preserved verbatim as UUID and its 32-char hex is used as trace_id
     assert cfg_uuid["run_id"] == uuid.UUID(raw_uuid)
+    expected_uuid_trace_id = uuid.UUID(raw_uuid).hex
+    assert cfg_uuid["metadata"]["langfuse_trace_id"] == expected_uuid_trace_id
+    lf_uuid_cb = next(cb for cb in extract_callbacks(cfg_uuid) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    assert lf_uuid_cb.trace_context == {"trace_id": expected_uuid_trace_id}
 
 
 def test_create_traced_config_without_langfuse_emits_no_warnings():
@@ -358,7 +558,18 @@ def test_orchestrator_handle_and_decide_attach_langfuse_callback_handler(
         assert cfg["metadata"]["run_id"] == turn.run_id
         assert "ws:moc-mien-florist" in cfg["metadata"]["langfuse_tags"]
 
-    # Both handle and decide share the exact same checkpointer thread_id for resume
+    # Both handle and decide share the exact same checkpointer thread_id and deterministic 32-char hex trace_id
+    expected_trace_id = _to_run_uuid(turn.run_id).hex
+    assert len(expected_trace_id) == 32
+    assert all(c in "0123456789abcdef" for c in expected_trace_id)
+
+    handle_lf = next(cb for cb in extract_callbacks(handle_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    decide_lf = next(cb for cb in extract_callbacks(decide_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    assert handle_lf.trace_context == {"trace_id": expected_trace_id}
+    assert decide_lf.trace_context == {"trace_id": expected_trace_id}
+    assert handle_cfg["metadata"]["langfuse_trace_id"] == expected_trace_id
+    assert decide_cfg["metadata"]["langfuse_trace_id"] == expected_trace_id
+
     assert handle_cfg["configurable"]["thread_id"] == decide_cfg["configurable"]["thread_id"]
     assert decide_cfg["metadata"]["review_id"] == turn.review_id
     assert decide_cfg["metadata"]["decision"] == "approve"
@@ -649,8 +860,8 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     assert err_obs["level"] == "ERROR"
     assert "0901234567" not in (err_obs["status_message"] or "")
     assert "sk-lf-secretkey12345678" not in (err_obs["status_message"] or "")  # pragma: allowlist secret
-    assert "[REDACTED_PHONE]" in (err_obs["status_message"] or "")
-    assert "[REDACTED_SECRET]" in (err_obs["status_message"] or "")
+    assert REDACTED_PHONE in (err_obs["status_message"] or "")
+    assert REDACTED_SECRET in (err_obs["status_message"] or "")
 
     # Backward-compatible callable hook & local JSONL handler both received events
     assert [ev["operation"] for ev in callable_events] == ["embed_query", "embed_sparse_query", "embed_query"]
@@ -751,7 +962,7 @@ def test_retriever_emits_nested_langfuse_spans_for_query_and_read_chunks(
     ret_obs = obs_by_name["kb.retrieve"]
     assert ret_obs["as_type"] == "retriever"
     assert "0901234567" not in str(ret_obs["input"])
-    assert "[REDACTED_PHONE]" in str(ret_obs["input"])
+    assert REDACTED_PHONE in str(ret_obs["input"])
     assert ret_obs["output"]["documents_count"] == 1
     assert ret_obs["metadata"]["scores"] == [1.0]
     assert "RAW_CHUNK_BODY_SHOULD_STAY_OUT_OF_LANGFUSE" not in str(ret_obs)
@@ -1108,7 +1319,7 @@ async def test_knowledge_service_query_propagates_otel_context_across_executor(
     root = kb_queries[0]
     assert root["parent_id"] is None
     assert "0901234567" not in str(root["input"])
-    assert "[REDACTED_PHONE]" in str(root["input"])
+    assert REDACTED_PHONE in str(root["input"])
     assert root["output"]["documents_count"] == 1
 
     # Worker-thread retrieval and embedding spans nested inside root kb.query

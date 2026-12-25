@@ -7,9 +7,12 @@ Requirement (BizCare §3.8.a, §3.8.b bullet 1; de_tai_03 UC-08; Rubric K6):
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_READ_SOURCES: tuple[str, ...] = (
     "draft",
@@ -91,12 +94,29 @@ def assert_readonly_permissions(
     Raises `PermissionError` if the manifest enables write/send capabilities or if any tool is attached.
     """
     if manifest.mode != "read_only":
+        logger.warning(
+            "Reviewer read-only permission violation: invalid mode=%r (role=%s)",
+            manifest.mode,
+            manifest.role,
+        )
         raise PermissionError(f"Reviewer Agent bắt buộc ở chế độ 'read_only', nhận được mode={manifest.mode!r}.")
     if manifest.allow_write_tools or manifest.allow_send_tools or manifest.allow_any_tools:
+        logger.warning(
+            "Reviewer read-only permission violation: tool flags enabled (role=%s, write=%s, send=%s, any=%s)",
+            manifest.role,
+            manifest.allow_write_tools,
+            manifest.allow_send_tools,
+            manifest.allow_any_tools,
+        )
         raise PermissionError(
             "Cấu hình quyền của Reviewer Agent vi phạm nguyên tắc chỉ đọc (allow_write/send_tools=True)."
         )
     if manifest.bound_tools:
+        logger.warning(
+            "Reviewer read-only permission violation: manifest has bound tools (role=%s, tools=%s)",
+            manifest.role,
+            list(manifest.bound_tools),
+        )
         raise PermissionError(
             f"Reviewer Agent không được phép gắn bất kỳ tool nào trong manifest: {manifest.bound_tools!r}."
         )
@@ -104,7 +124,17 @@ def assert_readonly_permissions(
         names = [_tool_name(t) for t in tools]
         write_or_send = [n for n in names if n in FORBIDDEN_WRITE_OR_SEND_TOOLS]
         if write_or_send:
+            logger.warning(
+                "Reviewer blocked forbidden write/send tool binding (role=%s, blocked_tools=%s)",
+                manifest.role,
+                write_or_send,
+            )
             raise PermissionError(f"Reviewer Agent bị chặn gắn tool ghi/gửi trái phép: {write_or_send}.")
+        logger.warning(
+            "Reviewer blocked tool binding in read-only mode (role=%s, tools=%s)",
+            manifest.role,
+            names,
+        )
         raise PermissionError(f"Reviewer Agent chỉ có quyền đọc dữ liệu ngữ cảnh, không được gắn tool: {names}.")
 
 

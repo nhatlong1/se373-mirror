@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import logging
 import sqlite3
 import threading
 import uuid
@@ -20,6 +21,8 @@ from typing import Any
 from memory.config import get_checkpoint_dir
 from schemas.ticket import Channel, conversation_channel
 from services.sse_events import get_sse_event_hub
+
+logger = logging.getLogger(__name__)
 
 
 class ReviewStatus(StrEnum):
@@ -105,6 +108,12 @@ class ReviewStore:
             parsed_cites = json.loads(raw_cites) if raw_cites else []
             data["citations"] = parsed_cites if isinstance(parsed_cites, list) else []
         except (TypeError, ValueError):
+            logger.warning(
+                "Malformed citations_json in review record (review_id=%s, workspace_id=%s)",
+                data.get("review_id"),
+                data.get("workspace_id"),
+                exc_info=True,
+            )
             data["citations"] = []
         return Review(**data)
 
@@ -124,6 +133,14 @@ class ReviewStore:
         if inserted:
             pending = self.count(saved.workspace_id, ReviewStatus.PENDING.value)
             total = self.count(saved.workspace_id, None)
+            logger.info(
+                "Review queued for staff approval (workspace_id=%s, review_id=%s, intent=%s, pending=%d, total=%d)",
+                saved.workspace_id,
+                saved.review_id,
+                saved.intent,
+                pending,
+                total,
+            )
             get_sse_event_hub().publish_staff_review(
                 saved.workspace_id,
                 "review_created",
@@ -208,6 +225,12 @@ class ReviewStore:
         if updated:
             review = self.get(review_id)
             if review is not None:
+                logger.info(
+                    "Review decision persisted (workspace_id=%s, review_id=%s, status=%s)",
+                    review.workspace_id,
+                    review.review_id,
+                    review.status,
+                )
                 hub = get_sse_event_hub()
                 pending = self.count(review.workspace_id, ReviewStatus.PENDING.value)
                 total = self.count(review.workspace_id, None)
@@ -238,6 +261,12 @@ class ReviewStore:
                             "citations": review.citations if review.status != ReviewStatus.REJECTED.value else [],
                         },
                     )
+        else:
+            logger.warning(
+                "Review decision skipped: review not pending or not found (review_id=%s, target_status=%s)",
+                review_id,
+                status.value,
+            )
         return updated
 
     def mark_delivered(self, review_ids: builtins.list[str]) -> None:
@@ -249,6 +278,7 @@ class ReviewStore:
                 f"UPDATE reviews SET delivered = 1 WHERE review_id IN ({', '.join('?' for _ in review_ids)})",
                 review_ids,
             )
+        logger.debug("Marked %d review(s) as delivered (review_ids=%s)", len(review_ids), review_ids)
 
     def take_undelivered(self, workspace_id: str, session_id: str) -> builtins.list[Review]:
         """Approved replies the customer has not received yet; marked as delivered once fetched."""
@@ -264,6 +294,13 @@ class ReviewStore:
                     f"UPDATE reviews SET delivered = 1 WHERE review_id IN ({', '.join('?' for _ in ids)})",
                     ids,
                 )
+        if ids:
+            logger.debug(
+                "Delivered %d pending review update(s) (workspace_id=%s, session_id=%s)",
+                len(ids),
+                workspace_id,
+                session_id,
+            )
         return [r for r in (self._row(x) for x in rows) if r]
 
 
