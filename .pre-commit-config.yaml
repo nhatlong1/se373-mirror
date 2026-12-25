@@ -53,6 +53,13 @@ repos:
         additional_dependencies: [pyyaml==6.0.5]
         files: (^\.dockerignore$|^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md|Dockerfile\.(backend|frontend|demo))$)
         pass_filenames: false
+      - id: validate-backend-compose
+        name: Validate backend Compose
+        entry: python backend/scripts/validate_backend_compose.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.5]
+        files: ^backend/(compose\.yml|deployment\.env\.example|scripts/validate_backend_compose\.py)$
+        pass_filenames: false
       - id: actionlint
         name: Lint GitHub Actions workflows
         entry: actionlint

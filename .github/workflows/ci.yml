@@ -89,6 +89,24 @@ jobs:
       - name: Validate Portainer 2.45 LTS GitOps Compose and .env.example
         run: python3 deploy/validate_portainer_gitops.py --require-docker
 
+  validate-backend-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".github/requirements-gitops.txt"
+
+      - name: Install PyYAML
+        run: pip install -r .github/requirements-gitops.txt
+
+      - name: Validate backend infrastructure Compose and deployment.env.example
+        run: python3 backend/scripts/validate_backend_compose.py --require-docker
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15

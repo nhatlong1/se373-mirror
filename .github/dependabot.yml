@@ -25,3 +25,8 @@ updates:
       - dependency-name: "nginxinc/nginx-unprivileged"
         update-types:
           - "version-update:semver-major"
+  - package-ecosystem: "docker-compose"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
