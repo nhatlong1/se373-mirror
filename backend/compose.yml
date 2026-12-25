@@ -47,7 +47,7 @@ name: bizcare
 services:
   qdrant:
     container_name: bizcare-qdrant
-    image: qdrant/qdrant:v1.19.2@sha256:b7b0444c4c351c970b98e90a6f89c2ee4287c65b44e52b4cb503fa5b2aa927ad
+    image: qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23
     restart: unless-stopped
     stop_grace_period: 60s
     cap_drop:
