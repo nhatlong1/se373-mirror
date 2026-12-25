@@ -304,6 +304,49 @@ export interface TraceRetrievalDoc {
   show_quote?: boolean | null;
 }
 
+export interface TraceEmbeddingCall {
+  operation?: string;
+  batch_size?: number;
+  latency_ms?: number;
+  status?: string;
+  model_name?: string;
+  error?: string;
+  metadata?: Record<string, unknown>;
+  prompt_tokens?: number;
+  total_tokens?: number;
+  estimated_cost_usd?: number;
+  unpriced_model?: boolean;
+}
+
+export interface TraceLlmCall {
+  model_name?: string;
+  latency_ms?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  status?: string;
+  unpriced_model?: boolean;
+  error?: string;
+}
+
+export interface TraceLlmError {
+  model_name?: string;
+  latency_ms?: number;
+  status?: string;
+  error?: string;
+}
+
+export interface TraceFastPath {
+  /** Workflow fast_reply shape (agents/orchestrator/graph.py) */
+  kind?: string;
+  skipped?: string[];
+  /** UC-03 deterministic read fast path shape (agents/uc03_agent/agent.py) */
+  used?: boolean;
+  tool?: string;
+  intent?: string | null;
+  confidence?: number | null;
+}
+
 export interface TraceRunDetail {
   summary: TraceRunSummary;
   workspace_id: string;
@@ -346,12 +389,20 @@ export interface TraceRunDetail {
     completion_tokens: number;
     estimated_cost_usd: number;
     sources: TraceTokenSource[];
+    embedding_tokens?: number;
+    embedding_cost_usd?: number;
+    has_unpriced_model?: boolean;
+    unpriced_models?: string[];
   };
   memory: { history_turns?: number } | null;
   compaction: Record<string, unknown> | null;
   ticket_branch: Record<string, unknown>[];
   money_guard: Record<string, unknown> | null;
   confirmations: Record<string, unknown>[];
+  embedding_calls?: TraceEmbeddingCall[];
+  llm_calls?: TraceLlmCall[];
+  llm_errors?: TraceLlmError[];
+  fast_path?: TraceFastPath | null;
   errors: string[];
   input_message: string | null;
   final_response: string | null;

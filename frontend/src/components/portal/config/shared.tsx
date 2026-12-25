@@ -171,7 +171,7 @@ export function FieldGroup({
   );
 }
 
-export type NoticeKind = "success" | "error" | "info";
+export type NoticeKind = "success" | "error" | "warn" | "info";
 
 function NoticeIcon({ kind }: { kind: NoticeKind }) {
   const cls = "mt-0.5 h-3.5 w-3.5 shrink-0";
@@ -185,6 +185,11 @@ function NoticeIcon({ kind }: { kind: NoticeKind }) {
       <XCircle className={cls} strokeWidth={2} aria-hidden="true" />
     );
   }
+  if (kind === "warn") {
+    return (
+      <AlertTriangle className={cls} strokeWidth={2} aria-hidden="true" />
+    );
+  }
   return (
     <Info className={cls} strokeWidth={2} aria-hidden="true" />
   );
@@ -194,6 +199,7 @@ export function Notice({ kind, children, onClose }: { kind: NoticeKind; children
   const styles: Record<NoticeKind, string> = {
     success: "border-status-success/30 bg-status-success/10 text-status-success",
     error: "border-status-urgent/30 bg-status-urgent/[0.08] text-status-urgent",
+    warn: "border-status-high/35 bg-status-high/10 text-status-high",
     info: "border-edgeHair bg-surface-subtle text-ink-soft",
   };
   return (

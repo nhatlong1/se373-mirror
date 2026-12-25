@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, MessageSquare } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { USE_CASE_LABELS } from "@/config/labels";
+import { getRunStatusMeta } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
   TraceListResponse,
@@ -114,11 +115,8 @@ function ChatCount({ count }: { count: number }) {
 }
 
 function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
-  if (status === "success") return <StatusPill state="ok" label="đạt" />;
-  if (status === "error") return <StatusPill state="fail" label="lỗi" />;
-  if (status === "flagged") return <StatusPill state="warn" label="cần kiểm tra" />;
-  if (status === "degraded") return <StatusPill state="warn" label="suy giảm" />;
-  return <StatusPill state="warn" label="chờ duyệt" />;
+  const meta = getRunStatusMeta(status);
+  return <StatusPill state={meta.tone} label={meta.label} />;
 }
 
 const PAGE_SIZE_OPTIONS = [8, 15, 30] as const;

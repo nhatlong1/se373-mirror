@@ -22,6 +22,7 @@ export {
   SEND_REASON_LABELS,
 } from "./labels";
 
+import type { RunStatus } from "@/types/portalConfig";
 import {
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
@@ -154,11 +155,33 @@ export function getApiToolStateLabel(state?: boolean | string | null): string {
   return API_TOOL_STATE_LABELS[key] ?? "Chưa hỗ trợ";
 }
 
+/** Trace run statuses (backend TraceStatus: services/trace_explorer.py). */
+export type RunStatusTone = "ok" | "warn" | "fail";
+
+export interface RunStatusMeta {
+  label: string;
+  tone: RunStatusTone;
+}
+
+export const RUN_STATUS_META: Record<RunStatus, RunStatusMeta> = {
+  success: { label: "Thành công", tone: "ok" },
+  error: { label: "Lỗi", tone: "fail" },
+  flagged: { label: "Cần kiểm tra", tone: "warn" },
+  degraded: { label: "Suy giảm", tone: "warn" },
+  pending_review: { label: "Chờ nhân viên duyệt", tone: "warn" },
+};
+
+export function getRunStatusMeta(status?: string | null): RunStatusMeta {
+  const key = normalizeLower(status) as RunStatus;
+  return RUN_STATUS_META[key] ?? RUN_STATUS_META.pending_review;
+}
+
 /** Trace tool execution result statuses. */
 export const TOOL_RESULT_STATUS_LABELS: Record<string, string> = {
   ok: "Thành công",
   success: "Thành công",
   done: "Hoàn tất",
+  sent: "Đã gửi",
   confirmation_required: "Chờ xác nhận",
   pending_approval: "Chờ duyệt",
   error: "Lỗi",
