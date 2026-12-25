@@ -1393,6 +1393,29 @@ class IngestionPipeline:
         Raises:
             RuntimeError: If the document store or vector store is not configured.
         """
+        return self._run_traced_operation(
+            operation="retract_document",
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            actor=actor,
+            fn=lambda: self._retract_impl(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                actor=actor,
+                reason=reason,
+                reporter=reporter,
+            ),
+        )
+
+    def _retract_impl(
+        self,
+        *,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for retract operation.")
         if self.vector_store is None:
@@ -1479,6 +1502,29 @@ class IngestionPipeline:
         Raises:
             RuntimeError: If the document store is not configured.
         """
+        return self._run_traced_operation(
+            operation="delete_document",
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            actor=actor,
+            fn=lambda: self._delete_impl(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                actor=actor,
+                reason=reason,
+                reporter=reporter,
+            ),
+        )
+
+    def _delete_impl(
+        self,
+        *,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for delete operation.")
 

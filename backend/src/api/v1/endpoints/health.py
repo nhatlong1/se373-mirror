@@ -1,11 +1,13 @@
-"""Health probe endpoint handler."""
+"""Health and readiness probe endpoint handlers."""
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter
 
 from core.config import get_settings
-from schemas.common import HealthResponse
+from observability.langfuse_client import get_langfuse_status
+from schemas.common import HealthResponse, LangfuseTelemetryStatus, ReadinessResponse
 
 router = APIRouter(tags=["health"])
 
@@ -21,4 +23,28 @@ def health_check() -> HealthResponse:
         status="ok",
         version=get_settings().app_version,
         timestamp=datetime.now(UTC),
+    )
+
+
+@router.get(
+    "/health/ready",
+    summary="Readiness Check Probe",
+    description="Readiness probe returning application version, timestamp, and Langfuse telemetry status.",
+)
+def readiness_check() -> ReadinessResponse:
+    """Return service readiness status, version, UTC timestamp, and sanitized Langfuse telemetry snapshot."""
+    snapshot = get_langfuse_status()
+    telemetry = LangfuseTelemetryStatus(
+        enabled=bool(snapshot["enabled"]),
+        auth_verified=snapshot["auth_verified"],
+        error_count=int(snapshot["error_count"]),
+        last_error=snapshot["last_error"],
+    )
+    is_degraded = telemetry.error_count > 0 or (telemetry.enabled and telemetry.auth_verified is False)
+    status: Literal["ok", "degraded"] = "degraded" if is_degraded else "ok"
+    return ReadinessResponse(
+        status=status,
+        version=get_settings().app_version,
+        timestamp=datetime.now(UTC),
+        telemetry=telemetry,
     )

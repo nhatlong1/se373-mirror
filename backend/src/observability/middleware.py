@@ -5,7 +5,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
-from observability.langfuse_client import create_langfuse_handler
+from observability.langfuse_client import create_langfuse_handler, record_langfuse_error
 from observability.tracer import HelpdeskTraceCallbackHandler
 
 
@@ -119,7 +119,15 @@ def create_traced_config(
     # Native Langfuse SDK v3 CallbackHandler (Dual-Tracing) — must remain offline-safe
     try:
         langfuse_handler = create_langfuse_handler(trace_id=langfuse_trace_id)
-    except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
+    except Exception as exc:  # noqa: BLE001 - external tracer errors must never break local execution
+        record_langfuse_error(
+            "traced_config_handler",
+            exc,
+            message=(
+                "Langfuse callback handler creation failed in create_traced_config; "
+                "continuing with local tracing only"
+            ),
+        )
         langfuse_handler = None
     if langfuse_handler is not None:
         callbacks.append(langfuse_handler)
