@@ -98,6 +98,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.knowledge_service = knowledge_service
 
     await knowledge_service.startup()
+    from services.sse_delivery_worker import get_sse_delivery_worker
+
+    sse_delivery_worker = get_sse_delivery_worker()
+    sse_delivery_worker.start()
     auth_verified = False
     try:
         auth_verified = bool(await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0))
@@ -129,6 +133,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(flush_external_trace_clients)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Error flushing external trace clients: %s", exc, exc_info=True)
+        try:
+            await asyncio.to_thread(sse_delivery_worker.stop)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error draining SSE delivery worker: %s", exc, exc_info=True)
         try:
             from api.v1.endpoints.chat import close_all_orchestrators
             from memory.customer_profile import close_default_profile_store
