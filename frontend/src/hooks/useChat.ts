@@ -23,9 +23,9 @@ import { chatService } from "@/services/chatService";
 import { ChatStreamPart } from "@/services/apiChatClient";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
-import { startManagedSse } from "@/utils/managedSse";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { useSendMessage } from "./useSendMessage";
+import { useSseSubscription } from "./useSseSubscription";
 
 interface UseChatOptions {
   workspaceId?: string;
@@ -211,7 +211,6 @@ export function useChat({
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
   const isOpenRef = useRef<boolean>(isOpen);
   const pendingReviewsRef = useRef<string[]>(pendingReviews);
-  const [sseConnected, setSseConnected] = useState<boolean>(false);
   const deliveredNotificationIdsRef = useRef<Set<string>>(new Set());
   const deliveredReviewIdsRef = useRef<Set<string>>(new Set());
   const [typingStatus, setTypingStatus] = useState<string | null>(null);
@@ -470,65 +469,42 @@ export function useChat({
 
   const shouldStream =
     isReady && Boolean(sessionId) && !ENV.USE_MOCK && (isOpen || pendingReviews.length > 0);
-  const effectiveSseConnected = shouldStream && sseConnected;
 
   // Real-time SSE push stream: open ONLY while widget is expanded or has pending staff reviews.
-  useEffect(() => {
-    if (!shouldStream || typeof chatService.subscribeEvents !== "function") {
-      return;
-    }
-
-    let isDisposed = false;
-
-    const handleEvent = (event: ChatSessionEvent) => {
-      if (isDisposed) return;
-      if (event.type === "notification") {
-        applyNotifications([event]);
-      } else if (event.type === "review_update") {
-        applyReviewUpdates([event]);
-      }
-    };
-
-    const stop = startManagedSse({
-      connect: ({ signal, onOpen, onError }) =>
-        chatService.subscribeEvents(resolvedWorkspaceId, sessionId, handleEvent, {
-          signal,
-          onOpen,
-          onError,
-        }),
-      onOpen: ({ isReconnect }) => {
-        if (isDisposed) return;
-        setSseConnected(true);
-        if (isReconnect) {
-          void chatService
-            .fetchNotifications(resolvedWorkspaceId, sessionId)
-            .then((notes) => {
-              if (!isDisposed) applyNotifications(notes);
-            })
-            .catch(() => {});
-          if (pendingReviewsRef.current.length > 0) {
-            void chatService
-              .fetchUpdates(resolvedWorkspaceId, sessionId)
-              .then((updates) => {
-                if (!isDisposed) applyReviewUpdates(updates);
-              })
-              .catch(() => {});
+  const { connected: effectiveSseConnected } = useSseSubscription({
+    enabled: shouldStream && typeof chatService.subscribeEvents === "function",
+    subscriptionKey: `${resolvedWorkspaceId}:${sessionId}`,
+    subscribe: ({ signal, onOpen, onError, isActive }) =>
+      chatService.subscribeEvents(
+        resolvedWorkspaceId,
+        sessionId,
+        (event: ChatSessionEvent) => {
+          if (!isActive()) return;
+          if (event.type === "notification") {
+            applyNotifications([event]);
+          } else if (event.type === "review_update") {
+            applyReviewUpdates([event]);
           }
-        }
-      },
-      onDisconnect: () => {
-        if (!isDisposed) {
-          setSseConnected(false);
-        }
-      },
-    });
-
-    return () => {
-      isDisposed = true;
-      stop();
-      setSseConnected(false);
-    };
-  }, [shouldStream, resolvedWorkspaceId, sessionId, applyNotifications, applyReviewUpdates]);
+        },
+        { signal, onOpen, onError }
+      ),
+    onReconnect: ({ isActive }) => {
+      void chatService
+        .fetchNotifications(resolvedWorkspaceId, sessionId)
+        .then((notes) => {
+          if (isActive()) applyNotifications(notes);
+        })
+        .catch(() => {});
+      if (pendingReviewsRef.current.length > 0) {
+        void chatService
+          .fetchUpdates(resolvedWorkspaceId, sessionId)
+          .then((updates) => {
+            if (isActive()) applyReviewUpdates(updates);
+          })
+          .catch(() => {});
+      }
+    },
+  });
 
   // Fallback notification polling ONLY while widget is active (open or pending review) AND SSE is disconnected.
   useEffect(() => {
