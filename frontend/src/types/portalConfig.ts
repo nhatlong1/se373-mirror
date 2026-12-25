@@ -251,6 +251,17 @@ export interface TraceListResponse {
   runs: TraceRunSummary[];
 }
 
+export interface TraceExportParams {
+  since?: string;
+  until?: string;
+  limit?: number;
+}
+
+export interface TraceExportResult {
+  blob: Blob;
+  filename: string;
+}
+
 export interface TraceNode {
   node: string;
   latency_ms?: number;
