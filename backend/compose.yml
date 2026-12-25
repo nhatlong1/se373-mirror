@@ -47,9 +47,13 @@ name: bizcare
 services:
   qdrant:
     container_name: bizcare-qdrant
-    image: qdrant/qdrant:v1.19.2
+    image: qdrant/qdrant:v1.19.2@sha256:b7b0444c4c351c970b98e90a6f89c2ee4287c65b44e52b4cb503fa5b2aa927ad
     restart: unless-stopped
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     ports:
       # 6333 = REST
@@ -113,10 +117,20 @@ services:
   #     condition: service_healthy
 
   fs-master:
-    image: chrislusf/seaweedfs:4.35
+    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
     container_name: bizcare-fs-master
     restart: unless-stopped
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    # SeaweedFS /entrypoint.sh starts as root, fixes /data ownership if needed,
+    # and drops to the non-root `seaweed` user via `su-exec`.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
 
     # -ip is the advertised hostname other components register against.
     # It MUST match the Docker Compose service name (fs-master), not the
@@ -150,9 +164,20 @@ services:
         max-file: 3
 
   fs-admin:
-    image: chrislusf/seaweedfs:4.35
+    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
     container_name: bizcare-fs-admin
     restart: unless-stopped
+    stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    # SeaweedFS /entrypoint.sh starts as root, fixes /data ownership if needed,
+    # and drops to the non-root `seaweed` user via `su-exec`.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
 
     command: >
       admin
@@ -172,11 +197,40 @@ services:
       fs-master:
         condition: service_healthy
 
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:23646/health
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
   fs-volume:
-    image: chrislusf/seaweedfs:4.35
+    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
     container_name: bizcare-fs-volume
     restart: unless-stopped
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    # SeaweedFS /entrypoint.sh starts as root, fixes /data ownership if needed,
+    # and drops to the non-root `seaweed` user via `su-exec`.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
 
     # -ip=fs-volume: what this volume server tells the master to advertise.
     # -master=fs-master:9333: Docker DNS resolves the service name.
@@ -209,10 +263,20 @@ services:
         max-file: 3
 
   fs-filer:
-    image: chrislusf/seaweedfs:4.35
+    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
     container_name: bizcare-fs-filer
     restart: unless-stopped
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    # SeaweedFS /entrypoint.sh starts as root, fixes /data ownership if needed,
+    # and drops to the non-root `seaweed` user via `su-exec`.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
 
     command: "filer -ip=fs-filer -master=fs-master:9333 -ip.bind=0.0.0.0 -defaultStoreDir=/data"
 
@@ -247,9 +311,19 @@ services:
         max-file: 3
 
   fs-s3:
-    image: chrislusf/seaweedfs:4.35
+    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
     container_name: bizcare-fs-s3
     restart: unless-stopped
+    stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    # SeaweedFS /entrypoint.sh starts as root and drops to the non-root `seaweed`
+    # user via `su-exec` (no /data volume mounted, so CHOWN is not required).
+    cap_add:
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     command: "s3 -filer=fs-filer:8888 -ip.bind=0.0.0.0"
 
     environment:
@@ -266,11 +340,34 @@ services:
       fs-filer:
         condition: service_healthy
 
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8333/status
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
   valkey:
     container_name: bizcare-valkey
-    image: valkey/valkey:8.1-alpine
+    image: valkey/valkey:8.1.13-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
     restart: unless-stopped
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
     ports:
       # Bind to loopback/private interface only; set VALKEY_PASSWORD when exposing beyond 127.0.0.1.

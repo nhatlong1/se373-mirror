@@ -10,6 +10,7 @@ from pydantic import Field, ValidationError
 
 from core.base_schema import BaseSchema
 from core.config import load_agent_config
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import get_trace_handler, supports_kwarg
 from observability.pii_masker import mask_sensitive_data
 from security import mask_for_log
@@ -49,6 +50,19 @@ class _ChunkPinMetadata(BaseSchema):
     index_generation: str | None = None
 
 
+def _bounded_langfuse_docs(chunks: Sequence[RetrievedChunk]) -> list[dict[str, Any]]:
+    """Return bounded document summaries (without raw chunk bodies) for Langfuse retrieval spans."""
+    return [
+        {
+            "doc_id": chunk.chunk_metadata.doc_id,
+            "title": mask_sensitive_data(chunk.chunk_metadata.title),
+            "section": mask_sensitive_data(chunk.chunk_metadata.location or ""),
+            "score": round(chunk.similarity, 4),
+        }
+        for chunk in chunks
+    ]
+
+
 def _emit_retrieval_trace(
     trace_callback: Any,
     *,
@@ -57,8 +71,43 @@ def _emit_retrieval_trace(
     latency_ms: float,
     status: str = "success",
     error: BaseException | str | None = None,
+    operation: str = "retrieve",
+    _emit_langfuse: bool = True,
 ) -> None:
-    """Emit structured retrieval telemetry to a HelpdeskTraceCallbackHandler, RunnableConfig, or callable hook."""
+    """Emit structured retrieval telemetry to Langfuse, HelpdeskTraceCallbackHandler,
+    RunnableConfig, or a callable hook.
+    """
+    if _emit_langfuse:
+        bounded_docs = _bounded_langfuse_docs(chunks)
+        scores = [doc["score"] for doc in bounded_docs]
+        lf_meta: dict[str, Any] = {
+            "operation": operation,
+            "documents_count": len(bounded_docs),
+            "scores": scores,
+            "latency_ms": round(latency_ms, 2),
+            "status": status,
+        }
+        if error is not None:
+            lf_meta["error"] = mask_sensitive_data(str(error))
+        with langfuse_observation(
+            f"kb.{operation}",
+            as_type="retriever",
+            input={"query": mask_sensitive_data(query)},
+            metadata=lf_meta,
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            update_langfuse_observation(
+                lf_obs,
+                output={
+                    "documents_count": len(bounded_docs),
+                    "documents": bounded_docs,
+                    "status": status,
+                },
+                metadata=lf_meta,
+                level="ERROR" if status == "error" or error is not None else None,
+                status_message=str(error) if error is not None else None,
+            )
+
     if trace_callback is None:
         return
     docs = [
@@ -255,7 +304,7 @@ def _extract_candidate_dense_vector(
         )
         return None
 
-    if not isinstance(raw_dense, (list, tuple, np.ndarray)):
+    if not isinstance(raw_dense, list | tuple | np.ndarray):
         logger.warning(
             "Skipping candidate point '%s': dense vector has unsupported type %s",
             point_id,
@@ -275,7 +324,7 @@ def _extract_candidate_dense_vector(
     try:
         candidate_dense: list[float] = []
         for coord in raw_dense:
-            if isinstance(coord, (int, float, np.number)):
+            if isinstance(coord, int | float | np.number):
                 candidate_dense.append(float(coord))
             else:
                 raise TypeError("dense coordinate must be numeric")
@@ -383,7 +432,7 @@ class KnowledgeRetriever:
             raise ValueError(f"top_k must be an integer >= 1, got {top_k!r}")
         if (
             isinstance(relevance_threshold, bool)
-            or not isinstance(relevance_threshold, (int, float))
+            or not isinstance(relevance_threshold, int | float)
             or not (0.0 <= float(relevance_threshold) <= 1.0)
         ):
             raise ValueError(f"relevance_threshold must be between 0 and 1, got {relevance_threshold!r}")
@@ -426,111 +475,175 @@ class KnowledgeRetriever:
         doc_id_kwargs: dict[str, list[str]] = {"doc_ids": normalized_doc_ids} if normalized_doc_ids is not None else {}
 
         t0 = time.perf_counter()
-        try:
-            needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
-            dense_query_vec: list[float] | None = None
-            if needs_dense_query:
-                if trace_callback is not None and supports_kwarg(self.embedder.embed_query, "trace_callback"):
-                    dense_query_vec = self.embedder.embed_query(query_text, task=task, trace_callback=trace_callback)
-                else:
-                    dense_query_vec = self.embedder.embed_query(query_text, task=task)
+        with langfuse_observation(
+            "kb.retrieve",
+            as_type="retriever",
+            input={
+                "query": mask_sensitive_data(query_text),
+                "workspace_id": valid_ws,
+                "method": method,
+                "top_k": top_k,
+            },
+            metadata={
+                "workspace_id": valid_ws,
+                "method": method,
+                "top_k": top_k,
+                "relevance_threshold": relevance_threshold,
+            },
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            try:
+                needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
+                dense_query_vec: list[float] | None = None
+                if needs_dense_query:
+                    if trace_callback is not None and supports_kwarg(self.embedder.embed_query, "trace_callback"):
+                        dense_query_vec = self.embedder.embed_query(
+                            query_text, task=task, trace_callback=trace_callback
+                        )
+                    else:
+                        dense_query_vec = self.embedder.embed_query(query_text, task=task)
 
-            if method == "dense":
-                # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
-                # Assert is used to narrow typing inference for static type checkers.
-                assert dense_query_vec is not None
-                candidates = self.vector_store.dense_query(
-                    workspace_id=valid_ws,
-                    dense_vector=dense_query_vec,
-                    limit=prefetch_limit,
-                    **doc_id_kwargs,
+                if method == "dense":
+                    # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
+                    # Assert is used to narrow typing inference for static type checkers.
+                    assert dense_query_vec is not None
+                    candidates = self.vector_store.dense_query(
+                        workspace_id=valid_ws,
+                        dense_vector=dense_query_vec,
+                        limit=prefetch_limit,
+                        **doc_id_kwargs,
+                    )
+                elif method == "sparse":
+                    if trace_callback is not None and supports_kwarg(
+                        self.embedder.embed_sparse_query, "trace_callback"
+                    ):
+                        sparse_query_vec = self.embedder.embed_sparse_query(query_text, trace_callback=trace_callback)
+                    else:
+                        sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                    candidates = self.vector_store.sparse_query(
+                        workspace_id=valid_ws,
+                        sparse_vector=sparse_query_vec,
+                        limit=prefetch_limit,
+                        **doc_id_kwargs,
+                    )
+                else:  # hybrid
+                    # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
+                    # Assert is used to narrow typing inference for static type checkers.
+                    assert dense_query_vec is not None
+                    if trace_callback is not None and supports_kwarg(
+                        self.embedder.embed_sparse_query, "trace_callback"
+                    ):
+                        sparse_query_vec = self.embedder.embed_sparse_query(query_text, trace_callback=trace_callback)
+                    else:
+                        sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                    candidates = self.vector_store.hybrid_query(
+                        workspace_id=valid_ws,
+                        dense_vector=dense_query_vec,
+                        sparse_vector=sparse_query_vec,
+                        prefetch_limit=prefetch_limit,
+                        **doc_id_kwargs,
+                    )
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"documents_count": 0, "status": "error"},
+                    metadata={
+                        "workspace_id": valid_ws,
+                        "method": method,
+                        "documents_count": 0,
+                        "scores": [],
+                        "latency_ms": round(elapsed_ms, 2),
+                        "status": "error",
+                        "error": mask_sensitive_data(str(exc)),
+                    },
+                    level="ERROR",
+                    status_message=str(exc),
                 )
-            elif method == "sparse":
-                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-                candidates = self.vector_store.sparse_query(
-                    workspace_id=valid_ws,
-                    sparse_vector=sparse_query_vec,
-                    limit=prefetch_limit,
-                    **doc_id_kwargs,
+                _emit_retrieval_trace(
+                    trace_callback,
+                    query=query_text,
+                    chunks=(),
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    error=exc,
+                    _emit_langfuse=False,
                 )
-            else:  # hybrid
-                # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
-                # Assert is used to narrow typing inference for static type checkers.
-                assert dense_query_vec is not None
-                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-                candidates = self.vector_store.hybrid_query(
-                    workspace_id=valid_ws,
-                    dense_vector=dense_query_vec,
-                    sparse_vector=sparse_query_vec,
-                    prefetch_limit=prefetch_limit,
-                    **doc_id_kwargs,
+                logger.error(
+                    "Knowledge query failed for workspace '%s' (method='%s')",
+                    valid_ws,
+                    method,
+                    exc_info=True,
                 )
-        except Exception as exc:
+                raise
+
+            kept_chunks: list[RetrievedChunk] = []
+            for fused_rank, point in enumerate(candidates):
+                if dense_query_vec is None:
+                    # Pure CPU sparse mode (method="sparse", relevance_threshold=0.0):
+                    # bypass dense cosine gating and keep similarity bounded at 0.0.
+                    similarity = 0.0
+                else:
+                    candidate_dense = _extract_candidate_dense_vector(point, len(dense_query_vec))
+                    if candidate_dense is None:
+                        continue
+                    similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
+                    if similarity < relevance_threshold:
+                        continue
+
+                try:
+                    chunk = RetrievedChunk.from_scored_point(
+                        point=point,
+                        similarity=similarity,
+                        fused_rank=fused_rank,
+                    )
+                except (ValueError, ValidationError) as exc:
+                    logger.warning(
+                        "Skipping candidate point '%s': payload deserialization failed: %s",
+                        getattr(point, "id", None),
+                        exc,
+                    )
+                    continue
+
+                if allowed_doc_ids is not None and chunk.chunk_metadata.doc_id not in allowed_doc_ids:
+                    continue
+
+                kept_chunks.append(chunk)
+
+            if coalesce:
+                coalesced = coalesce_retrieved_chunks(kept_chunks, max_chunks_per_doc=max_chunks_per_doc)
+                final_chunks = coalesced[:top_k]
+            else:
+                final_chunks = pin_single_version_per_doc(kept_chunks)[:top_k]
+
+            status = QueryStatus.RETRIEVED if final_chunks else QueryStatus.INSUFFICIENT_KNOWLEDGE
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            bounded_docs = _bounded_langfuse_docs(final_chunks)
+            update_langfuse_observation(
+                lf_obs,
+                output={
+                    "documents_count": len(bounded_docs),
+                    "documents": bounded_docs,
+                    "status": status.value,
+                },
+                metadata={
+                    "workspace_id": valid_ws,
+                    "method": method,
+                    "documents_count": len(bounded_docs),
+                    "scores": [doc["score"] for doc in bounded_docs],
+                    "latency_ms": round(elapsed_ms, 2),
+                    "status": "success",
+                    "query_status": status.value,
+                },
+            )
             _emit_retrieval_trace(
                 trace_callback,
                 query=query_text,
-                chunks=(),
+                chunks=final_chunks,
                 latency_ms=elapsed_ms,
-                status="error",
-                error=exc,
+                status="success",
+                _emit_langfuse=False,
             )
-            logger.error(
-                "Knowledge query failed for workspace '%s' (method='%s')",
-                valid_ws,
-                method,
-                exc_info=True,
-            )
-            raise
-
-        kept_chunks: list[RetrievedChunk] = []
-        for fused_rank, point in enumerate(candidates):
-            if dense_query_vec is None:
-                # Pure CPU sparse mode (method="sparse", relevance_threshold=0.0):
-                # bypass dense cosine gating and keep similarity bounded at 0.0.
-                similarity = 0.0
-            else:
-                candidate_dense = _extract_candidate_dense_vector(point, len(dense_query_vec))
-                if candidate_dense is None:
-                    continue
-                similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
-                if similarity < relevance_threshold:
-                    continue
-
-            try:
-                chunk = RetrievedChunk.from_scored_point(
-                    point=point,
-                    similarity=similarity,
-                    fused_rank=fused_rank,
-                )
-            except (ValueError, ValidationError) as exc:
-                logger.warning(
-                    "Skipping candidate point '%s': payload deserialization failed: %s",
-                    getattr(point, "id", None),
-                    exc,
-                )
-                continue
-
-            if allowed_doc_ids is not None and chunk.chunk_metadata.doc_id not in allowed_doc_ids:
-                continue
-
-            kept_chunks.append(chunk)
-
-        if coalesce:
-            coalesced = coalesce_retrieved_chunks(kept_chunks, max_chunks_per_doc=max_chunks_per_doc)
-            final_chunks = coalesced[:top_k]
-        else:
-            final_chunks = pin_single_version_per_doc(kept_chunks)[:top_k]
-
-        status = QueryStatus.RETRIEVED if final_chunks else QueryStatus.INSUFFICIENT_KNOWLEDGE
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        _emit_retrieval_trace(
-            trace_callback,
-            query=query_text,
-            chunks=final_chunks,
-            latency_ms=elapsed_ms,
-            status="success",
-        )
         logger.debug(
             "Completed knowledge query for workspace '%s' (status=%s, candidates=%d, returned=%d, elapsed_ms=%.1f)",
             valid_ws,
@@ -597,173 +710,275 @@ class KnowledgeRetriever:
             safe_start,
             limit,
         )
-        try:
-            # Phase 1: lightweight metadata-only scan to pin active version identity
-            # and compute exact total_chunks without fetching full text payloads.
-            meta_records = self.vector_store.scroll_document_chunks(
-                workspace_id=valid_ws,
-                doc_id=cleaned_doc_id,
-                with_payload=READ_PIN_PAYLOAD_FIELDS,
-            )
-        except Exception as exc:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _emit_retrieval_trace(
-                trace_callback,
-                query=trace_query,
-                chunks=(),
-                latency_ms=elapsed_ms,
-                status="error",
-                error=exc,
-            )
-            logger.error(
-                "read_chunks failed for workspace '%s' (doc_id='%s')",
-                valid_ws,
-                cleaned_doc_id,
-                exc_info=True,
-            )
-            raise
-
-        pin_entries: list[_ChunkPinMetadata] = []
-        for record in meta_records:
-            raw_payload = record.payload
-            if not raw_payload:
-                logger.warning(
-                    "Skipping record '%s' during read_chunks: missing payload",
-                    record.id,
-                )
-                continue
-            subset = {key: raw_payload[key] for key in READ_PIN_PAYLOAD_FIELDS if key in raw_payload}
+        with langfuse_observation(
+            "kb.read_chunks",
+            as_type="retriever",
+            input={
+                "query": mask_sensitive_data(trace_query),
+                "workspace_id": valid_ws,
+                "doc_id": cleaned_doc_id,
+                "start_chunk": safe_start,
+                "limit": limit,
+            },
+            metadata={
+                "workspace_id": valid_ws,
+                "doc_id": cleaned_doc_id,
+                "start_chunk": safe_start,
+                "limit": limit,
+            },
+            trace_callback=trace_callback,
+        ) as lf_obs:
             try:
-                pin_meta = _ChunkPinMetadata.model_validate(subset)
-            except ValidationError as exc:
-                logger.warning(
-                    "Skipping record '%s' during read_chunks: metadata deserialization failed: %s",
-                    record.id,
-                    exc,
+                # Phase 1: lightweight metadata-only scan to pin active version identity
+                # and compute exact total_chunks without fetching full text payloads.
+                meta_records = self.vector_store.scroll_document_chunks(
+                    workspace_id=valid_ws,
+                    doc_id=cleaned_doc_id,
+                    with_payload=READ_PIN_PAYLOAD_FIELDS,
                 )
-                continue
-            if pin_meta.doc_id != cleaned_doc_id:
-                continue
-            pin_entries.append(pin_meta)
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"documents_count": 0, "status": "error"},
+                    metadata={
+                        "workspace_id": valid_ws,
+                        "doc_id": cleaned_doc_id,
+                        "documents_count": 0,
+                        "scores": [],
+                        "latency_ms": round(elapsed_ms, 2),
+                        "status": "error",
+                        "error": mask_sensitive_data(str(exc)),
+                    },
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                _emit_retrieval_trace(
+                    trace_callback,
+                    query=trace_query,
+                    chunks=(),
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    error=exc,
+                    operation="read_chunks",
+                    _emit_langfuse=False,
+                )
+                logger.error(
+                    "read_chunks failed for workspace '%s' (doc_id='%s')",
+                    valid_ws,
+                    cleaned_doc_id,
+                    exc_info=True,
+                )
+                raise
 
-        if not pin_entries:
+            pin_entries: list[_ChunkPinMetadata] = []
+            for record in meta_records:
+                raw_payload = record.payload
+                if not raw_payload:
+                    logger.warning(
+                        "Skipping record '%s' during read_chunks: missing payload",
+                        record.id,
+                    )
+                    continue
+                subset = {key: raw_payload[key] for key in READ_PIN_PAYLOAD_FIELDS if key in raw_payload}
+                try:
+                    pin_meta = _ChunkPinMetadata.model_validate(subset)
+                except ValidationError as exc:
+                    logger.warning(
+                        "Skipping record '%s' during read_chunks: metadata deserialization failed: %s",
+                        record.id,
+                        exc,
+                    )
+                    continue
+                if pin_meta.doc_id != cleaned_doc_id:
+                    continue
+                pin_entries.append(pin_meta)
+
+            if not pin_entries:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"documents_count": 0, "documents": [], "status": "success"},
+                    metadata={
+                        "workspace_id": valid_ws,
+                        "doc_id": cleaned_doc_id,
+                        "documents_count": 0,
+                        "scores": [],
+                        "latency_ms": round(elapsed_ms, 2),
+                        "status": "success",
+                    },
+                )
+                _emit_retrieval_trace(
+                    trace_callback,
+                    query=trace_query,
+                    chunks=(),
+                    latency_ms=elapsed_ms,
+                    status="success",
+                    operation="read_chunks",
+                    _emit_langfuse=False,
+                )
+                return ChunkReadResult(
+                    workspace_id=valid_ws,
+                    doc_id=cleaned_doc_id,
+                    start_chunk=safe_start,
+                    limit=limit,
+                    total_chunks=0,
+                    chunks=[],
+                )
+
+            # Sort newest indexed_at first (primary) so rollback cutovers (v2 -> v1 where
+            # v1 carries a newer indexed_at) select the active rolled-back version; break
+            # ties by version descending (secondary) and chunk_index ascending (tertiary).
+            pin_entries.sort(key=lambda m: m.chunk_index)
+            pin_entries.sort(key=lambda m: m.version, reverse=True)
+            pin_entries.sort(key=lambda m: m.indexed_at, reverse=True)
+            pinned_sha = pin_entries[0].content_sha256
+            pinned_gen = pin_entries[0].index_generation
+            pinned_identity = (pinned_sha, pinned_gen)
+            pinned_meta = [m for m in pin_entries if (m.content_sha256, m.index_generation) == pinned_identity]
+            total_chunks = len(pinned_meta)
+
+            if not any(safe_start <= m.chunk_index < end_chunk for m in pinned_meta):
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"documents_count": 0, "documents": [], "status": "success"},
+                    metadata={
+                        "workspace_id": valid_ws,
+                        "doc_id": cleaned_doc_id,
+                        "documents_count": 0,
+                        "total_chunks": total_chunks,
+                        "scores": [],
+                        "latency_ms": round(elapsed_ms, 2),
+                        "status": "success",
+                    },
+                )
+                _emit_retrieval_trace(
+                    trace_callback,
+                    query=trace_query,
+                    chunks=(),
+                    latency_ms=elapsed_ms,
+                    status="success",
+                    operation="read_chunks",
+                    _emit_langfuse=False,
+                )
+                logger.debug(
+                    "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, "
+                    "returned=0, elapsed_ms=%.1f)",
+                    valid_ws,
+                    cleaned_doc_id,
+                    total_chunks,
+                    elapsed_ms,
+                )
+                return ChunkReadResult(
+                    workspace_id=valid_ws,
+                    doc_id=cleaned_doc_id,
+                    start_chunk=safe_start,
+                    limit=limit,
+                    total_chunks=total_chunks,
+                    chunks=[],
+                )
+
+            try:
+                # Phase 2: fetch full payloads only for the requested bounded slice.
+                slice_records = self.vector_store.scroll_document_chunks(
+                    workspace_id=valid_ws,
+                    doc_id=cleaned_doc_id,
+                    start_chunk=safe_start,
+                    end_chunk=end_chunk,
+                    content_sha256=pinned_sha,
+                    index_generation=pinned_gen,
+                    with_payload=True,
+                )
+            except Exception as exc:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"documents_count": 0, "status": "error"},
+                    metadata={
+                        "workspace_id": valid_ws,
+                        "doc_id": cleaned_doc_id,
+                        "documents_count": 0,
+                        "scores": [],
+                        "latency_ms": round(elapsed_ms, 2),
+                        "status": "error",
+                        "error": mask_sensitive_data(str(exc)),
+                    },
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                _emit_retrieval_trace(
+                    trace_callback,
+                    query=trace_query,
+                    chunks=(),
+                    latency_ms=elapsed_ms,
+                    status="error",
+                    error=exc,
+                    operation="read_chunks",
+                    _emit_langfuse=False,
+                )
+                logger.error(
+                    "read_chunks failed for workspace '%s' (doc_id='%s')",
+                    valid_ws,
+                    cleaned_doc_id,
+                    exc_info=True,
+                )
+                raise
+
+            sliced_chunks: list[RetrievedChunk] = []
+            for record in slice_records:
+                try:
+                    chunk = RetrievedChunk.from_record(
+                        record=record,
+                        similarity=0.0,
+                        fused_rank=0,
+                    )
+                except (ValueError, ValidationError) as exc:
+                    logger.warning(
+                        "Skipping record '%s' during read_chunks: payload deserialization failed: %s",
+                        record.id,
+                        exc,
+                    )
+                    continue
+                if chunk.chunk_metadata.doc_id != cleaned_doc_id:
+                    continue
+                if _chunk_version_identity(chunk) != pinned_identity:
+                    continue
+                if not (safe_start <= chunk.chunk_metadata.chunk_index < end_chunk):
+                    continue
+                sliced_chunks.append(chunk)
+
+            sliced_chunks.sort(key=lambda c: c.chunk_metadata.chunk_index)
+            page_chunks = [chunk.model_copy(update={"fused_rank": idx}) for idx, chunk in enumerate(sliced_chunks)]
+
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            bounded_docs = _bounded_langfuse_docs(page_chunks)
+            update_langfuse_observation(
+                lf_obs,
+                output={
+                    "documents_count": len(bounded_docs),
+                    "documents": bounded_docs,
+                    "status": "success",
+                },
+                metadata={
+                    "workspace_id": valid_ws,
+                    "doc_id": cleaned_doc_id,
+                    "documents_count": len(bounded_docs),
+                    "total_chunks": total_chunks,
+                    "scores": [doc["score"] for doc in bounded_docs],
+                    "latency_ms": round(elapsed_ms, 2),
+                    "status": "success",
+                },
+            )
             _emit_retrieval_trace(
                 trace_callback,
                 query=trace_query,
-                chunks=(),
+                chunks=page_chunks,
                 latency_ms=elapsed_ms,
                 status="success",
+                operation="read_chunks",
+                _emit_langfuse=False,
             )
-            return ChunkReadResult(
-                workspace_id=valid_ws,
-                doc_id=cleaned_doc_id,
-                start_chunk=safe_start,
-                limit=limit,
-                total_chunks=0,
-                chunks=[],
-            )
-
-        # Sort newest indexed_at first (primary) so rollback cutovers (v2 -> v1 where
-        # v1 carries a newer indexed_at) select the active rolled-back version; break
-        # ties by version descending (secondary) and chunk_index ascending (tertiary).
-        pin_entries.sort(key=lambda m: m.chunk_index)
-        pin_entries.sort(key=lambda m: m.version, reverse=True)
-        pin_entries.sort(key=lambda m: m.indexed_at, reverse=True)
-        pinned_sha = pin_entries[0].content_sha256
-        pinned_gen = pin_entries[0].index_generation
-        pinned_identity = (pinned_sha, pinned_gen)
-        pinned_meta = [m for m in pin_entries if (m.content_sha256, m.index_generation) == pinned_identity]
-        total_chunks = len(pinned_meta)
-
-        if not any(safe_start <= m.chunk_index < end_chunk for m in pinned_meta):
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _emit_retrieval_trace(
-                trace_callback,
-                query=trace_query,
-                chunks=(),
-                latency_ms=elapsed_ms,
-                status="success",
-            )
-            logger.debug(
-                "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=0, elapsed_ms=%.1f)",
-                valid_ws,
-                cleaned_doc_id,
-                total_chunks,
-                elapsed_ms,
-            )
-            return ChunkReadResult(
-                workspace_id=valid_ws,
-                doc_id=cleaned_doc_id,
-                start_chunk=safe_start,
-                limit=limit,
-                total_chunks=total_chunks,
-                chunks=[],
-            )
-
-        try:
-            # Phase 2: fetch full payloads only for the requested bounded slice.
-            slice_records = self.vector_store.scroll_document_chunks(
-                workspace_id=valid_ws,
-                doc_id=cleaned_doc_id,
-                start_chunk=safe_start,
-                end_chunk=end_chunk,
-                content_sha256=pinned_sha,
-                index_generation=pinned_gen,
-                with_payload=True,
-            )
-        except Exception as exc:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _emit_retrieval_trace(
-                trace_callback,
-                query=trace_query,
-                chunks=(),
-                latency_ms=elapsed_ms,
-                status="error",
-                error=exc,
-            )
-            logger.error(
-                "read_chunks failed for workspace '%s' (doc_id='%s')",
-                valid_ws,
-                cleaned_doc_id,
-                exc_info=True,
-            )
-            raise
-
-        sliced_chunks: list[RetrievedChunk] = []
-        for record in slice_records:
-            try:
-                chunk = RetrievedChunk.from_record(
-                    record=record,
-                    similarity=0.0,
-                    fused_rank=0,
-                )
-            except (ValueError, ValidationError) as exc:
-                logger.warning(
-                    "Skipping record '%s' during read_chunks: payload deserialization failed: %s",
-                    record.id,
-                    exc,
-                )
-                continue
-            if chunk.chunk_metadata.doc_id != cleaned_doc_id:
-                continue
-            if _chunk_version_identity(chunk) != pinned_identity:
-                continue
-            if not (safe_start <= chunk.chunk_metadata.chunk_index < end_chunk):
-                continue
-            sliced_chunks.append(chunk)
-
-        sliced_chunks.sort(key=lambda c: c.chunk_metadata.chunk_index)
-        page_chunks = [chunk.model_copy(update={"fused_rank": idx}) for idx, chunk in enumerate(sliced_chunks)]
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        _emit_retrieval_trace(
-            trace_callback,
-            query=trace_query,
-            chunks=page_chunks,
-            latency_ms=elapsed_ms,
-            status="success",
-        )
         logger.debug(
             "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=%d, elapsed_ms=%.1f)",
             valid_ws,

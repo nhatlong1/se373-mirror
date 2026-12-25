@@ -35,8 +35,8 @@ REFRESH_COMMAND = "uv run ty check --baseline ty-baseline.json --update-baseline
 
 # Ratchet ceilings: prevent growing backend/ty-baseline.json via --update-baseline.
 # Lower these constants whenever baseline debt is burned down further.
-MAX_TOTAL_DIAGNOSTICS = 158
-MAX_SRC_DIAGNOSTICS = 24
+MAX_TOTAL_DIAGNOSTICS = 157
+MAX_SRC_DIAGNOSTICS = 23
 
 DiagnosticKey = tuple[str, int, int, int]
 BaselineMap = dict[str, Counter[DiagnosticKey]]

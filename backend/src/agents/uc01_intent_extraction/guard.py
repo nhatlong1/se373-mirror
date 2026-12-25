@@ -14,6 +14,7 @@ manipulated even if the model is successfully tricked.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 
@@ -21,6 +22,8 @@ from tools.workspace import known_workspace_names
 from utils.text import fold, mask_phones
 
 from .validators import strip_accents
+
+logger = logging.getLogger(__name__)
 
 PLACEHOLDER = "[đã loại bỏ nội dung yêu cầu thay đổi hướng dẫn]"
 
@@ -79,6 +82,11 @@ def sanitize(message: str) -> GuardResult:
     text = "".join(pieces).strip()
     remainder = text.replace(PLACEHOLDER, "")
     empty = not re.search(r"\w", remainder)
+    logger.warning(
+        "Prompt-injection guard sanitized customer message (removed_spans=%d, empty_remainder=%s)",
+        len(removed),
+        empty,
+    )
     return GuardResult(text=text, flagged=True, removed=removed, empty=empty)
 
 
@@ -92,5 +100,10 @@ def cross_workspace_mention(message: str, current_workspace_id: str) -> str | No
     folded = fold(message)
     for name in known_workspace_names(exclude=current_workspace_id).values():
         if name and fold(name) in folded:
+            logger.info(
+                "Cross-workspace mention detected (current_workspace_id=%s, mentioned_workspace=%s)",
+                current_workspace_id,
+                name,
+            )
             return name
     return None

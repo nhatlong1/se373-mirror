@@ -32,6 +32,7 @@ import logging
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -41,6 +42,8 @@ from typing import Any
 import httpx
 
 from core.config import load_agent_config
+from core.logging import trace_id_var, workspace_id_var
+from observability.middleware import supports_kwarg
 from schemas.portal_config import has_ai_notice
 from schemas.ticket import (
     MESSENGER_SESSION_PREFIX,
@@ -252,6 +255,7 @@ def greeting_text(workspace_id: str) -> str:
 
 def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome | None:
     """One customer message, start to end. Runs after the webhook has answered Meta (background task)."""
+    ws_token = workspace_id_var.set(workspace_id)
     try:
         with _conversation_lock(f"{workspace_id}/{event.conversation_id}"):
             return _handle(workspace_id, event, orchestrator_for)
@@ -262,36 +266,47 @@ def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: Orche
             workspace_id,
         )
         return None
+    finally:
+        workspace_id_var.reset(ws_token)
 
 
 def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome:
     conversation_id = event.conversation_id
-    previous = _last_inbound(workspace_id, conversation_id)
-    default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
-    if not messenger_window_open(previous, datetime.now(UTC)):
-        # New conversation, or the first message after the window closed.
-        send_text(
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    trace_token = trace_id_var.set(run_id)
+    try:
+        previous = _last_inbound(workspace_id, conversation_id)
+        default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
+        if not messenger_window_open(previous, datetime.now(UTC)):
+            # New conversation, or the first message after the window closed.
+            send_text(
+                workspace_id,
+                event.psid,
+                greeting_text(workspace_id),
+                kind=SendKind.GREETING,
+            )
+        if event.kind == EventKind.UNSUPPORTED:
+            return send_text(workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE)
+        typing_on(workspace_id, event.psid)
+        try:
+            orchestrator = orchestrator_for(workspace_id)
+            if supports_kwarg(orchestrator.handle, "run_id"):
+                result = orchestrator.handle(message=event.text, session_id=conversation_id, run_id=run_id)
+            else:
+                result = orchestrator.handle(message=event.text, session_id=conversation_id)
+        except Exception:  # noqa: BLE001 - the customer still gets an answer
+            logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
+            return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
+        # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
+        return send_text(
             workspace_id,
             event.psid,
-            greeting_text(workspace_id),
-            kind=SendKind.GREETING,
+            result.reply or EMPTY_REPLY,
+            kind=SendKind.REPLY,
+            run_id=result.run_id,
         )
-    if event.kind == EventKind.UNSUPPORTED:
-        return send_text(workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE)
-    typing_on(workspace_id, event.psid)
-    try:
-        result = orchestrator_for(workspace_id).handle(message=event.text, session_id=conversation_id)
-    except Exception:  # noqa: BLE001 - the customer still gets an answer
-        logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
-        return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
-    # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
-    return send_text(
-        workspace_id,
-        event.psid,
-        result.reply or EMPTY_REPLY,
-        kind=SendKind.REPLY,
-        run_id=result.run_id,
-    )
+    finally:
+        trace_id_var.reset(trace_token)
 
 
 # ---------------------------------------------------------------------------------------------- Send API

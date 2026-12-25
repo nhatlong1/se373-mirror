@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -34,6 +35,7 @@ from services.sse_events import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class ReviewOut(BaseSchema):
@@ -189,6 +191,11 @@ async def stream_review_events(
     try:
         queue, unsubscribe = get_sse_event_hub().subscribe_staff_reviews(workspace_id)
     except StreamLimitExceededError as exc:
+        logger.warning(
+            "Staff review SSE stream rejected due to limit (workspace_id=%s, staff_id=%s)",
+            workspace_id,
+            _staff.user_id,
+        )
         raise AppException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             title="Too Many Requests",
@@ -241,9 +248,32 @@ def decide_review(
     try:
         review = orchestrator.decide(review_id, payload.decision, payload.reply, payload.note)
     except LookupError as exc:
+        logger.warning(
+            "Staff review decision failed: review not found (workspace_id=%s, review_id=%s, decision=%s, staff_id=%s)",
+            workspace_id,
+            review_id,
+            payload.decision,
+            _staff.user_id,
+        )
         raise NotFoundError(detail=str(exc)) from exc
     except ValueError as exc:
+        logger.warning(
+            "Staff review decision rejected: invalid state or payload "
+            "(workspace_id=%s, review_id=%s, decision=%s, staff_id=%s)",
+            workspace_id,
+            review_id,
+            payload.decision,
+            _staff.user_id,
+        )
         raise BadRequestError(detail=str(exc)) from exc
+    logger.info(
+        "Staff review action recorded (workspace_id=%s, review_id=%s, decision=%s, status=%s, staff_id=%s)",
+        workspace_id,
+        review_id,
+        payload.decision,
+        review.status,
+        _staff.user_id,
+    )
     if conversation_channel(review.session_id) == Channel.MESSENGER:
         messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)
         review = orchestrator.reviews.get(review_id) or review

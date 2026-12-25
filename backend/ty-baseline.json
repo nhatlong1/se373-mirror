@@ -109,12 +109,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 21,
-        "lineCount": 1
-      },
-      {
         "rule": "unsupported-operator",
         "startColumn": 36,
         "endColumn": 92,

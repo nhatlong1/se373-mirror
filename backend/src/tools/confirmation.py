@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import operator
 import sqlite3
 import threading
@@ -46,6 +47,8 @@ from security.sealed import SealBroken, seal, unseal
 from tools.result import ToolResult, ToolStatus, tool_result
 from utils.pii_mask import mask_args, mask_text
 from utils.text import fold, words
+
+logger = logging.getLogger(__name__)
 
 Verdict = Literal["confirm", "reject", "unclear"]
 ReplyVerdict = Literal["confirm", "reject", "unclear", "expired", "recovered"]
@@ -556,18 +559,32 @@ class ConfirmationGate:
         if action is None:
             raise RuntimeError(f"Missing pending action {state['action_id']}")
         # Ghi nhận quyết định TRƯỚC khi chạy, để trace còn sự kiện kể cả khi API lỗi.
-        self.store.transition(
-            action.model_copy(
-                update={
-                    "status": DECIDED_STATUS[decision["verdict"]],
-                    "decided_turn": decision["turn"],
-                    "decided_run_id": decision["run_id"],
-                    "decided_at": self._clock(),
-                    "customer_message": decision["customer_message"],
-                }
-            ),
-            expected="pending",
+        next_status = DECIDED_STATUS[decision["verdict"]]
+        updated_action = action.model_copy(
+            update={
+                "status": next_status,
+                "decided_turn": decision["turn"],
+                "decided_run_id": decision["run_id"],
+                "decided_at": self._clock(),
+                "customer_message": decision["customer_message"],
+            }
         )
+        transitioned = self.store.transition(updated_action, expected="pending")
+        if transitioned:
+            logger.info(
+                "Write confirmation transitioned (action_id=%s, workspace_id=%s, tool=%s, from=pending, to=%s)",
+                updated_action.action_id,
+                updated_action.workspace_id,
+                updated_action.tool_name,
+                next_status,
+            )
+        else:
+            logger.warning(
+                "Write confirmation transition rejected (action_id=%s, workspace_id=%s, expected=pending, target=%s)",
+                updated_action.action_id,
+                updated_action.workspace_id,
+                next_status,
+            )
         return {"decision": decision}
 
     def _execute_write(self, state: WriteGateState) -> dict[str, Any]:
@@ -599,8 +616,21 @@ class ConfirmationGate:
             result = self._executor(ctx, action.tool_name, args)
             self._record_result(claimed, result)
         elif action.result is not None:  # bên khác đã chạy xong: dùng lại kết quả đó
+            logger.debug(
+                "Write confirmation reusing recorded result (action_id=%s, workspace_id=%s, tool=%s)",
+                action_id,
+                claimed.workspace_id,
+                claimed.tool_name,
+            )
             result = ToolResult.model_validate(action.result)
         else:  # lần chạy trước chết giữa chừng: không biết đã ghi chưa nên KHÔNG gọi lại
+            logger.warning(
+                "Write confirmation outcome unknown after interrupted execution "
+                "(action_id=%s, workspace_id=%s, tool=%s)",
+                action_id,
+                claimed.workspace_id,
+                claimed.tool_name,
+            )
             result = tool_result("api_unavailable", OUTCOME_UNKNOWN, error_code="WRITE_OUTCOME_UNKNOWN")
             self._record_result(claimed, result)
         return {
@@ -617,6 +647,17 @@ class ConfirmationGate:
             "error_code": result.error_code,
         }
         self.store.save(action)
+        log_fn = logger.info if action.status == "executed" else logger.warning
+        log_fn(
+            "Write confirmation finished "
+            "(action_id=%s, workspace_id=%s, tool=%s, status=%s, tool_status=%s, error_code=%s)",
+            action.action_id,
+            action.workspace_id,
+            action.tool_name,
+            action.status,
+            result.status,
+            result.error_code,
+        )
 
     def _config(self, ctx: TurnContext, callbacks: Any = None) -> dict[str, Any]:
         thread_id = build_write_gate_thread_id(ctx.workspace_id, ctx.conversation_id)
@@ -646,6 +687,12 @@ class ConfirmationGate:
         try:
             return action, unseal(snapshot.values["sealed_request"])
         except SealBroken:
+            logger.warning(
+                "Pending write sealed request cannot be opened (action_id=%s, workspace_id=%s, tool=%s)",
+                action.action_id,
+                action.workspace_id,
+                action.tool_name,
+            )
             return action, None
 
     def _is_stale(self, action: PendingAction, request: dict | None) -> bool:
@@ -659,6 +706,12 @@ class ConfirmationGate:
             return None
         action, request = paused
         if request is None or self._is_stale(action, request):
+            logger.warning(
+                "Pending write proposal expired before confirmation (action_id=%s, workspace_id=%s, tool=%s)",
+                action.action_id,
+                action.workspace_id,
+                action.tool_name,
+            )
             self._resume(ctx, "expired", callbacks=callbacks)
             return None
         return PendingWrite(action, request["args"], request["summary"])
@@ -723,6 +776,13 @@ class ConfirmationGate:
             self._config(ctx, callbacks=callbacks),
             durability="sync",
         )
+        logger.info(
+            "Write confirmation proposed (action_id=%s, workspace_id=%s, tool=%s, turn=%d)",
+            action.action_id,
+            ctx.workspace_id,
+            tool_name,
+            ctx.turn_id,
+        )
         return PendingWrite(action, args, summary)
 
     def answer(self, ctx: TurnContext, *, callbacks: Any = None) -> ReplyOutcome | None:
@@ -735,10 +795,22 @@ class ConfirmationGate:
             return None
         action, request = paused
         if request is None or self._is_stale(action, request):
+            logger.warning(
+                "Write confirmation rejected: proposal expired (action_id=%s, workspace_id=%s, tool=%s)",
+                action.action_id,
+                action.workspace_id,
+                action.tool_name,
+            )
             self._resume(ctx, "expired", callbacks=callbacks)
             return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
         verdict = classify_confirmation(ctx.customer_message, action.tool_name)
         if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
+            logger.debug(
+                "Write confirmation verdict unclear; keeping gate paused (action_id=%s, workspace_id=%s, tool=%s)",
+                action.action_id,
+                action.workspace_id,
+                action.tool_name,
+            )
             return ReplyOutcome("unclear", action, summary=request["summary"])
         values = self._resume(ctx, verdict, callbacks=callbacks)
         if verdict == "reject":

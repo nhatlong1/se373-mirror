@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 INDEX_FILE = "trace_index.db"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 BUSY_TIMEOUT_MS = 5000
 HEAD_HASH_BYTES = 256
 _WRITE_RETRIES = 8

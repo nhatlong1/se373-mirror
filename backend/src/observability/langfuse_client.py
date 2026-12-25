@@ -1,8 +1,9 @@
 """Centralized Langfuse SDK v3 client lifecycle, callback factory, and shutdown flush.
 
 Maintains a single process-wide ``Langfuse`` client instance configured with
-``mask=mask_sensitive_data`` so background OpenTelemetry batch workers are not
-leaked per request and raw PII/secrets never leave the backend.
+``mask=make_external_trace_masker()`` (routed through ``security.hook.mask_for_trace``)
+so background OpenTelemetry batch workers are not leaked per request and raw PII/secrets
+never leave the backend.
 
 All public helpers fail open: missing credentials, disabled flags, unreachable
 Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startup.
@@ -12,12 +13,26 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from typing import Any, Literal
 
 from core.config import AgentConfig, load_agent_config
-from observability.pii_masker import mask_sensitive_data
+from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
+
+ObservationType = Literal[
+    "span",
+    "generation",
+    "embedding",
+    "agent",
+    "tool",
+    "chain",
+    "retriever",
+    "evaluator",
+    "guardrail",
+]
 
 _lock = threading.Lock()
 _client: Any | None = None
@@ -71,7 +86,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
                 public_key=public_key,
                 secret_key=secret_key,
                 host=host,
-                mask=mask_sensitive_data,
+                mask=make_external_trace_masker(),
             )
             _client = client
             _client_public_key = public_key
@@ -84,7 +99,10 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             return None
 
 
-def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+def create_langfuse_handler(
+    config: AgentConfig | None = None,
+    trace_id: str | None = None,
+) -> Any | None:
     """Create a Langfuse SDK v3 LangChain ``CallbackHandler`` backed by the singleton client.
 
     Returns ``None`` silently when Langfuse is disabled or unconfigured, and fails open on errors.
@@ -98,6 +116,13 @@ def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
         from langfuse.langchain import CallbackHandler
 
         public_key = (cfg.langfuse_public_key or "").strip() or _client_public_key
+        normalized_trace_id = trace_id.strip() if isinstance(trace_id, str) and trace_id.strip() else None
+        if normalized_trace_id is not None:
+            return CallbackHandler(
+                public_key=public_key,
+                update_trace=True,
+                trace_context={"trace_id": normalized_trace_id},
+            )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         logger.warning(
@@ -161,3 +186,247 @@ def flush_and_shutdown() -> None:
 def reset_langfuse_client() -> None:
     """Reset the cached Langfuse singleton (intended for unit tests)."""
     flush_and_shutdown()
+
+
+def has_active_langfuse_trace(client: Any | None = None) -> bool:
+    """Return True when an active Langfuse/OpenTelemetry trace exists in the current context."""
+    lf = client if client is not None else get_langfuse_client()
+    if lf is None:
+        return False
+    try:
+        getter = getattr(lf, "get_current_trace_id", None)
+        if not callable(getter):
+            return False
+        trace_id = getter()
+        return isinstance(trace_id, str) and bool(trace_id.strip())
+    except Exception:  # noqa: BLE001 - fail open on telemetry inspection errors
+        logger.debug("Failed to inspect active Langfuse trace", exc_info=True)
+        return False
+
+
+def _iter_callback_objects(trace_callback: Any) -> list[Any]:
+    """Extract callback objects from a RunnableConfig, CallbackManager, list, or single handler."""
+    if trace_callback is None:
+        return []
+    raw = trace_callback.get("callbacks") if isinstance(trace_callback, Mapping) else trace_callback
+    if raw is None:
+        return []
+    if isinstance(raw, list | tuple):
+        return list(raw)
+    handlers = getattr(raw, "handlers", None)
+    if isinstance(handlers, list | tuple):
+        return list(handlers)
+    return [raw]
+
+
+def _extract_trace_context_from_callback(trace_callback: Any) -> dict[str, Any] | None:
+    """Extract a fallback Langfuse TraceContext from a Langfuse CallbackHandler if available."""
+    for cb in _iter_callback_objects(trace_callback):
+        last_trace_id = getattr(cb, "last_trace_id", None)
+        if isinstance(last_trace_id, str) and last_trace_id.strip():
+            return {"trace_id": last_trace_id.strip()}
+    return None
+
+
+def _mask_payload(payload: Any) -> Any:
+    """Mask observation and trace payloads through the central PII security hook."""
+    return make_external_trace_masker()(payload)
+
+
+def update_langfuse_observation(
+    observation: Any | None,
+    *,
+    output: Any = None,
+    metadata: dict[str, Any] | None = None,
+    level: Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"] | None = None,
+    status_message: str | None = None,
+    model: str | None = None,
+    usage_details: dict[str, int] | None = None,
+) -> None:
+    """Safely update an active Langfuse SDK v3 observation with PII-masked payloads."""
+    if observation is None:
+        return
+    update_fn = getattr(observation, "update", None)
+    if not callable(update_fn):
+        return
+    kwargs: dict[str, Any] = {}
+    if output is not None:
+        kwargs["output"] = _mask_payload(output)
+    if metadata is not None:
+        kwargs["metadata"] = _mask_payload(metadata)
+    if level is not None:
+        kwargs["level"] = level
+    if status_message is not None:
+        kwargs["status_message"] = _mask_payload(status_message)
+    if model is not None:
+        kwargs["model"] = model
+    if usage_details is not None:
+        kwargs["usage_details"] = usage_details
+    if not kwargs:
+        return
+    try:
+        update_fn(**kwargs)
+    except Exception:  # noqa: BLE001 - fail open on telemetry update errors
+        logger.debug("Langfuse observation update failed", exc_info=True)
+
+
+def update_langfuse_trace(
+    observation: Any | None,
+    *,
+    name: str | None = None,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    tags: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+    input: Any = None,
+    output: Any = None,
+) -> None:
+    """Safely update trace-level attributes on a Langfuse SDK v3 observation."""
+    if observation is None:
+        return
+    update_trace_fn = getattr(observation, "update_trace", None)
+    if not callable(update_trace_fn):
+        return
+    kwargs: dict[str, Any] = {}
+    if name is not None:
+        kwargs["name"] = name
+    if user_id is not None:
+        kwargs["user_id"] = _mask_payload(user_id)
+    if session_id is not None:
+        kwargs["session_id"] = session_id
+    if tags is not None:
+        kwargs["tags"] = list(tags)
+    if metadata is not None:
+        kwargs["metadata"] = _mask_payload(metadata)
+    if input is not None:
+        kwargs["input"] = _mask_payload(input)
+    if output is not None:
+        kwargs["output"] = _mask_payload(output)
+    if not kwargs:
+        return
+    try:
+        update_trace_fn(**kwargs)
+    except Exception:  # noqa: BLE001 - fail open on telemetry trace update errors
+        logger.debug("Langfuse trace update failed", exc_info=True)
+
+
+@contextmanager
+def langfuse_observation(
+    name: str,
+    *,
+    as_type: ObservationType = "span",
+    input: Any = None,
+    metadata: dict[str, Any] | None = None,
+    model: str | None = None,
+    trace_callback: Any = None,
+    trace_name: str | None = None,
+    trace_tags: list[str] | None = None,
+    trace_user_id: str | None = None,
+    trace_session_id: str | None = None,
+    trace_metadata: dict[str, Any] | None = None,
+    only_if_no_active_trace: bool = False,
+) -> Generator[Any | None, None, None]:
+    """Open a fail-open Langfuse SDK v3 observation bound to the current OpenTelemetry context.
+
+    Reuses the process-wide singleton client from ``get_langfuse_client()`` and masks
+    input/metadata payloads defensively. If Langfuse is disabled or raises any error during
+    enter/exit, yields ``None`` (or swallows telemetry exit errors) without affecting callers.
+    """
+    client = get_langfuse_client()
+    if client is None:
+        yield None
+        return
+
+    if only_if_no_active_trace and has_active_langfuse_trace(client):
+        yield None
+        return
+
+    start_fn = getattr(client, "start_as_current_observation", None)
+    if not callable(start_fn):
+        yield None
+        return
+
+    start_kwargs: dict[str, Any] = {
+        "name": name,
+        "as_type": as_type,
+    }
+    if input is not None:
+        start_kwargs["input"] = _mask_payload(input)
+    if metadata is not None:
+        start_kwargs["metadata"] = _mask_payload(metadata)
+    if model is not None:
+        start_kwargs["model"] = model
+
+    if not has_active_langfuse_trace(client):
+        fallback_ctx = _extract_trace_context_from_callback(trace_callback)
+        if fallback_ctx is not None:
+            start_kwargs["trace_context"] = fallback_ctx
+
+    cm: Any | None = None
+    observation: Any | None = None
+    try:
+        cm = start_fn(**start_kwargs)
+        observation = cm.__enter__()
+    except Exception:  # noqa: BLE001 - fail open on telemetry start errors
+        logger.debug("Failed to start Langfuse observation '%s'", name, exc_info=True)
+        cm = None
+        observation = None
+
+    if observation is not None and any(
+        val is not None for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata)
+    ):
+        update_langfuse_trace(
+            observation,
+            name=trace_name,
+            user_id=trace_user_id,
+            session_id=trace_session_id,
+            tags=trace_tags,
+            metadata=trace_metadata,
+            input=input,
+        )
+
+    exc_info: tuple[Any, Any, Any] = (None, None, None)
+    try:
+        yield observation
+    except BaseException as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+        raise
+    finally:
+        if cm is not None:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception:  # noqa: BLE001 - fail open on telemetry exit errors
+                logger.debug("Failed to close Langfuse observation '%s'", name, exc_info=True)
+
+
+def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:
+    """Capture the current OpenTelemetry context and return a callable that restores it in a worker thread."""
+    try:
+        from opentelemetry import context as otel_context
+
+        captured = otel_context.get_current()
+    except Exception:  # noqa: BLE001 - fail open when OpenTelemetry context is unavailable
+        captured = None
+
+    def _wrapped() -> R:
+        if captured is None:
+            return fn(*args, **kwargs)
+        token: Any | None = None
+        try:
+            from opentelemetry import context as otel_context
+
+            token = otel_context.attach(captured)
+        except Exception:  # noqa: BLE001 - fail open on context attach errors
+            token = None
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                try:
+                    from opentelemetry import context as otel_context
+
+                    otel_context.detach(token)
+                except Exception:  # noqa: BLE001 - fail open on context detach errors
+                    logger.debug("Failed to detach OpenTelemetry context in worker thread", exc_info=True)
+
+    return _wrapped

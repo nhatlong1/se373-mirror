@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ from core.config import (
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from memory.config import get_checkpoint_base_dir
 from schemas.ticket import Channel, conversation_channel
+
+logger = logging.getLogger(__name__)
 
 WIDGET_SESSION_TOKEN_VERSION = 1
 WIDGET_SESSION_TOKEN_TYPE = "widget_session"
@@ -158,10 +161,18 @@ def verify_widget_access(
     """
     config = get_workspace_security_config(workspace_id)
     if config is None:
+        logger.warning(
+            "Widget access rejected: workspace not found or widget inactive (workspace_id=%s)",
+            workspace_id,
+        )
         raise ForbiddenError(detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget.")
 
     # 1. Verify public key (constant-time comparison)
     if not public_key or not hmac.compare_digest(public_key.strip(), config.public_key):
+        logger.warning(
+            "Widget access rejected: invalid public key (workspace_id=%s)",
+            workspace_id,
+        )
         raise UnauthorizedError(
             detail=(
                 f"Public key không hợp lệ cho workspace '{workspace_id}'. Vui lòng kiểm tra thuộc tính data-public-key."
@@ -180,6 +191,10 @@ def verify_widget_access(
     elif query_domain:
         domains_to_verify.append(query_domain)
     else:
+        logger.warning(
+            "Widget access rejected: missing embed domain (workspace_id=%s)",
+            workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Thiếu tên miền nhúng (domain) hợp lệ cho workspace '{workspace_id}' "
@@ -189,6 +204,11 @@ def verify_widget_access(
 
     for candidate in domains_to_verify:
         if not is_domain_allowed(candidate, config.allowed_domains):
+            logger.warning(
+                "Widget access rejected: disallowed embed domain (workspace_id=%s, domain=%s)",
+                workspace_id,
+                candidate,
+            )
             raise ForbiddenError(
                 detail=(
                     f"Tên miền '{candidate}' không nằm trong danh sách được phép nhúng (domain allowlist) "
@@ -228,8 +248,17 @@ def _get_widget_signing_key() -> bytes:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as file:
             file.write(secrets.token_hex(32).encode("ascii"))
+        logger.warning(
+            "%s is unset; generated local widget signing key file at %s",
+            WIDGET_SESSION_SECRET_ENV,
+            path,
+        )
     except FileExistsError:
-        pass
+        logger.warning(
+            "%s is unset; using existing local widget signing key file at %s",
+            WIDGET_SESSION_SECRET_ENV,
+            path,
+        )
     return path.read_bytes().strip()
 
 

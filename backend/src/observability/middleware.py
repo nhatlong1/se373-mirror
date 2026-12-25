@@ -91,6 +91,7 @@ def create_traced_config(
     extra_callbacks: list[Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     thread_id: str | None = None,
+    phase: str = "turn",
 ) -> RunnableConfig:
     """
     Construct a standardized RunnableConfig for LangGraph .invoke() or .stream().
@@ -102,6 +103,8 @@ def create_traced_config(
     - Legacy LangSmith tracing fallback (deprecated, when LANGCHAIN_TRACING_V2=true).
     """
     resolved_run_id = run_id or str(uuid.uuid4())
+    run_uuid = _to_run_uuid(resolved_run_id)
+    langfuse_trace_id = run_uuid.hex
     resolved_ws = workspace_id or "default"
     resolved_conv = conversation_id or "default"
     resolved_thread = thread_id or resolved_conv
@@ -112,13 +115,14 @@ def create_traced_config(
         conversation_id=resolved_conv,
         run_id=resolved_run_id,
         base_dir=base_dir,
+        phase=phase,
     )
 
     callbacks: list[Any] = [local_handler]
 
     # Native Langfuse SDK v3 CallbackHandler (Dual-Tracing) — must remain offline-safe
     try:
-        langfuse_handler = create_langfuse_handler()
+        langfuse_handler = create_langfuse_handler(trace_id=langfuse_trace_id)
     except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
         langfuse_handler = None
     if langfuse_handler is not None:
@@ -142,6 +146,7 @@ def create_traced_config(
         "workspace_id": resolved_ws,
         "conversation_id": resolved_conv,
         "run_id": resolved_run_id,
+        "langfuse_trace_id": langfuse_trace_id,
         "langfuse_session_id": resolved_conv,
         "langfuse_tags": list(tags),
     }
@@ -152,7 +157,7 @@ def create_traced_config(
         metadata.update(extra_metadata)
 
     config: RunnableConfig = {
-        "run_id": _to_run_uuid(resolved_run_id),
+        "run_id": run_uuid,
         "configurable": {
             "thread_id": resolved_thread,
             "workspace_id": resolved_ws,

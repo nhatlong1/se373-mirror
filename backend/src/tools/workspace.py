@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import stat
 from collections.abc import Callable
@@ -34,6 +35,8 @@ from core.config import (
 )
 from core.url_validation import UnsafeUrlError, validate_outbound_url
 from tools.api_client import BusinessApiClient
+
+logger = logging.getLogger(__name__)
 
 # Businesses that have not declared their industry in /meta yet: the platform only knows it is customer support.
 DEFAULT_MINIMAL_INDUSTRY = "Dịch vụ khách hàng"
@@ -157,7 +160,7 @@ def known_workspace_names(exclude: str | None = None) -> dict[str, str]:
     try:
         ids.update(configured_workspaces())
     except Exception:  # noqa: BLE001 - discovery must not break classification
-        pass
+        logger.warning("Failed to discover configured workspaces", exc_info=True)
     names: dict[str, str] = {}
     for ws in sorted(ids):
         if ws == exclude:

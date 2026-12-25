@@ -27,6 +27,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from core.config import WORKSPACE_ID_RE, get_settings
+from core.logging import with_current_context
 from services.knowledge.schemas import (
     AuditEvent,
     AuditEventType,
@@ -618,12 +619,11 @@ class DocumentStore:
             fetched = [self._get_version_metadata_from_bucket(bucket, doc_key, v) for v in versions]
         else:
             with ThreadPoolExecutor(max_workers=worker_count) as pool:
-                fetched = list(
-                    pool.map(
-                        lambda v: self._get_version_metadata_from_bucket(bucket, doc_key, v),
-                        versions,
-                    )
-                )
+                futures = [
+                    pool.submit(with_current_context(self._get_version_metadata_from_bucket, bucket, doc_key, v))
+                    for v in versions
+                ]
+                fetched = [future.result() for future in futures]
         return [meta for meta in fetched if meta is not None]
 
     def get_index(self, workspace_id: str) -> DirectoryIndex:
@@ -1748,7 +1748,8 @@ class DocumentStore:
             events = [_fetch_audit_event(key) for key in selected_keys]
         else:
             with ThreadPoolExecutor(max_workers=worker_count) as pool:
-                events = list(pool.map(_fetch_audit_event, selected_keys))
+                futures = [pool.submit(with_current_context(_fetch_audit_event, key)) for key in selected_keys]
+                events = [future.result() for future in futures]
 
         events.sort(key=lambda e: (e.at, e.event_id))
         return events
@@ -1819,7 +1820,9 @@ class DocumentStore:
                     max_workers=worker_count,
                     thread_name_prefix="kb-index-rebuild",
                 ) as pool:
-                    futures = [pool.submit(self._get_manifest_from_bucket, bucket, dk) for dk in doc_keys]
+                    futures = [
+                        pool.submit(with_current_context(self._get_manifest_from_bucket, bucket, dk)) for dk in doc_keys
+                    ]
                     loaded_manifests = [future.result() for future in futures]
 
         entries: list[IndexDocumentEntry] = []

@@ -75,15 +75,15 @@ from .prompt import (
     load_workspace_policy,
 )
 
+logger = logging.getLogger(__name__)
+
 if "PYTEST_CURRENT_TEST" not in os.environ:
     try:
         import dotenv
 
         dotenv.load_dotenv()
-    except Exception:  # noqa: BLE001, S110
-        pass
-
-logger = logging.getLogger(__name__)
+    except Exception:  # noqa: BLE001
+        logger.debug("Optional dotenv.load_dotenv() failed during uc08_reviewer import", exc_info=True)
 _ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
 MAX_REVISION_ROUNDS = 2
@@ -937,9 +937,22 @@ class ReviewerAgent:
         finally:
             _ACTIVE_REVIEW_CONFIG.reset(token)
 
-    def review_context(self, ctx: ReviewContext) -> ReplyReview:
+    def review_context(self, ctx: ReviewContext, *, config: RunnableConfig | None = None) -> ReplyReview:
         """Run all 4 inspection groups on `ReviewContext` and build a validated `ReplyReview`."""
-        config = _ACTIVE_REVIEW_CONFIG.get()
+        effective_config = config if config is not None else _ACTIVE_REVIEW_CONFIG.get()
+        token = _ACTIVE_REVIEW_CONFIG.set(effective_config) if config is not None else None
+        try:
+            return self._review_context_impl(ctx, config=effective_config)
+        finally:
+            if token is not None:
+                _ACTIVE_REVIEW_CONFIG.reset(token)
+
+    def _review_context_impl(
+        self,
+        ctx: ReviewContext,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> ReplyReview:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = ctx.workspace_id or self.workspace_id
         loaded_policy = ctx.policy if ctx.policy else load_workspace_policy(ws)
@@ -978,7 +991,7 @@ class ReviewerAgent:
         findings.extend(self._check_safety(ctx))
         findings.extend(self._check_policy(ctx, config=config))
         findings.extend(self._check_grounded(ctx))
-        findings.extend(self._check_brand_voice(ctx))
+        findings.extend(self._check_brand_voice(ctx, config=config))
 
         if self._llm is not None:
             llm_findings = (
@@ -1384,14 +1397,21 @@ class ReviewerAgent:
     # ------------------------------------------------------------------
     # Group 3: Brand Voice (`rule = "brand_voice"`) — driven by `brand_voice.md`
     # ------------------------------------------------------------------
-    def _check_brand_voice(self, ctx: ReviewContext) -> list[ReviewFinding]:
+    def _check_brand_voice(
+        self,
+        ctx: ReviewContext,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
+        effective_config = config if config is not None else _ACTIVE_REVIEW_CONFIG.get()
         voice_rules: ExtractedBrandVoiceRules = ctx.extracted_brand_voice or extract_brand_voice_rules(
             ctx.workspace_id,
             ctx.brand_voice,
             llm=self._llm,
             session_id=ctx.session_id,
+            config=effective_config,
         )
         draft_tokens = words(draft)
         evidence = _entity_evidence(ctx)
