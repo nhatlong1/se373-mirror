@@ -62,11 +62,11 @@ def load_uc02_factory() -> Callable[..., Any] | None:
 
 
 def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
-    """Fetch doc_id -> source_url mapping from S3 document store; fails fast and returns {} if unavailable."""
+    """Fetch doc_id -> source_url mapping from the shared S3 document store; fails fast to {} if unavailable."""
     try:
-        from services.knowledge.document_store import DocumentStore
+        from services.knowledge.document_store import get_shared_document_store
 
-        store = DocumentStore(timeout=1.5, max_attempts=1)
+        store = get_shared_document_store()
         return store.get_source_url_map(workspace_id)
     except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
         logger.warning(
@@ -78,11 +78,11 @@ def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
 
 
 def _resolve_citation_settings(workspace_id: str) -> tuple[dict[str, str], dict[str, bool]]:
-    """Fetch (source_url_map, show_quote_map) from S3 index.json; fails fast to ({}, {}) if unavailable."""
+    """Fetch (source_url_map, show_quote_map) from the shared S3 document store; fails fast to ({}, {})."""
     try:
-        from services.knowledge.document_store import DocumentStore
+        from services.knowledge.document_store import get_shared_document_store
 
-        store = DocumentStore(timeout=1.5, max_attempts=1)
+        store = get_shared_document_store()
         return store.get_citation_settings_map(workspace_id)
     except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
         logger.warning(
