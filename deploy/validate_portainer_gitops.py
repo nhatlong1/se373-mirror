@@ -18,6 +18,7 @@ COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
 HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
 ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
 GITOPS_DOC_FILE = REPO_ROOT / "deploy" / "PORTAINER_GITOPS.md"
+DOCKERIGNORE_FILE = REPO_ROOT / ".dockerignore"
 PRODUCTION_DOCKERFILES = (
     REPO_ROOT / "deploy" / "Dockerfile.backend",
     REPO_ROOT / "deploy" / "Dockerfile.frontend",
@@ -29,6 +30,15 @@ EXPECTED_GITOPS_REF = "refs/heads/main"
 DISALLOWED_GITOPS_REF = "refs/heads/staging"
 EXPECTED_SERVICES = ("api", "mock-moc", "mock-gym", "web", "demo")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DOCKERIGNORE_ENV_NEGATION_RE = re.compile(r"(^|[/*])\.env")
+REQUIRED_DOCKERIGNORE_DB_PATTERNS = (
+    "**/*.db",
+    "**/*.db-shm",
+    "**/*.db-wal",
+    "**/*.sqlite",
+    "**/*.sqlite3",
+)
+REQUIRED_DOCKERIGNORE_LOG_PATTERNS = ("**/*.log",)
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -230,6 +240,47 @@ def validate_dockerfiles(
             errors.append(f"{rel}: final build stage `USER {final_stage_user}` must be non-root")
 
 
+def validate_dockerignore(
+    errors: list[str],
+    path: Path = DOCKERIGNORE_FILE,
+) -> None:
+    """Ensure .dockerignore recursively excludes .env* secrets, local databases, and logs."""
+    try:
+        rel = path.relative_to(REPO_ROOT)
+    except ValueError:
+        rel = path
+
+    if not path.is_file():
+        errors.append(f"{rel}: .dockerignore file not found")
+        return
+
+    rules = [
+        stripped
+        for raw_line in path.read_text(encoding="utf-8").splitlines()
+        if (stripped := raw_line.strip()) and not stripped.startswith("#")
+    ]
+    positive_rules = {rule for rule in rules if not rule.startswith("!")}
+    negation_rules = [rule for rule in rules if rule.startswith("!")]
+
+    if "**/.env*" not in positive_rules:
+        errors.append(
+            f"{rel}: must include recursive `**/.env*` exclusion (root-only `.env*` does not exclude nested env files)"
+        )
+
+    for rule in negation_rules:
+        negated = rule[1:].strip()
+        if DOCKERIGNORE_ENV_NEGATION_RE.search(negated) or negated in {"*", "**", "**/*", "/**"}:
+            errors.append(f"{rel}: unsafe negation rule `{rule}` must not re-expose `.env` files")
+
+    for pattern in REQUIRED_DOCKERIGNORE_DB_PATTERNS:
+        if pattern not in positive_rules:
+            errors.append(f"{rel}: missing recursive local database exclusion `{pattern}`")
+
+    for pattern in REQUIRED_DOCKERIGNORE_LOG_PATTERNS:
+        if pattern not in positive_rules:
+            errors.append(f"{rel}: missing recursive local log exclusion `{pattern}`")
+
+
 def validate_gitops_branch_refs(errors: list[str]) -> None:
     """Ensure Portainer GitOps config and docs track refs/heads/main rather than staging."""
     for path in (COMPOSE_FILE, ENV_EXAMPLE_FILE, GITOPS_DOC_FILE):
@@ -333,6 +384,7 @@ def main() -> int:
     compose_data = load_yaml(COMPOSE_FILE)
     validate_raw_compose(compose_data, errors)
     validate_dockerfiles(errors)
+    validate_dockerignore(errors)
     validate_env_example(ENV_EXAMPLE_FILE, errors)
     validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)

@@ -93,7 +93,7 @@ pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only:
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, production Dockerfile non-root `USER`, `.dockerignore` build-context hygiene, `deploy/.env.example`, and GitOps branch-reference validation only:
 
 ```bash
 python3 deploy/validate_portainer_gitops.py

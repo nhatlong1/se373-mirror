@@ -100,3 +100,103 @@ def test_dockerfile_root_then_non_root_user_passes(tmp_path: Path) -> None:
     errors: list[str] = []
     validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
     assert errors == []
+
+
+def test_repo_dockerignore_passes_validation() -> None:
+    validator = _load_validator()
+    errors: list[str] = []
+    validator.validate_dockerignore(errors)
+    assert errors == []
+
+
+def test_dockerignore_missing_file_fails(tmp_path: Path) -> None:
+    validator = _load_validator()
+    errors: list[str] = []
+    validator.validate_dockerignore(errors, path=tmp_path / ".dockerignore")
+    assert len(errors) == 1
+    assert "not found" in errors[0]
+
+
+def test_dockerignore_root_only_env_fails(tmp_path: Path) -> None:
+    validator = _load_validator()
+    dockerignore = tmp_path / ".dockerignore"
+    dockerignore.write_text(
+        "\n".join(
+            [
+                "backend/.env",
+                ".env*",
+                "**/*.db",
+                "**/*.db-shm",
+                "**/*.db-wal",
+                "**/*.sqlite",
+                "**/*.sqlite3",
+                "**/*.log",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerignore(errors, path=dockerignore)
+    assert any("**/.env*" in err for err in errors)
+
+
+@pytest.mark.parametrize(
+    "negation",
+    ["!.env", "!.env.local", "!frontend/.env.local", "!**/.env*", "!**/*.env", "!*"],
+)
+def test_dockerignore_unsafe_env_negation_fails(tmp_path: Path, negation: str) -> None:
+    validator = _load_validator()
+    dockerignore = tmp_path / ".dockerignore"
+    dockerignore.write_text(
+        "\n".join(
+            [
+                "**/.env*",
+                negation,
+                "**/*.db",
+                "**/*.db-shm",
+                "**/*.db-wal",
+                "**/*.sqlite",
+                "**/*.sqlite3",
+                "**/*.log",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerignore(errors, path=dockerignore)
+    assert any("negation" in err and negation in err for err in errors)
+
+
+@pytest.mark.parametrize(
+    "missing_pattern",
+    [
+        "**/*.db",
+        "**/*.db-shm",
+        "**/*.db-wal",
+        "**/*.sqlite",
+        "**/*.sqlite3",
+        "**/*.log",
+    ],
+)
+def test_dockerignore_missing_db_or_log_exclusion_fails(tmp_path: Path, missing_pattern: str) -> None:
+    validator = _load_validator()
+    patterns = [
+        "**/.env*",
+        "**/*.db",
+        "**/*.db-shm",
+        "**/*.db-wal",
+        "**/*.sqlite",
+        "**/*.sqlite3",
+        "**/*.log",
+    ]
+    patterns.remove(missing_pattern)
+    dockerignore = tmp_path / ".dockerignore"
+    dockerignore.write_text("\n".join(patterns) + "\n", encoding="utf-8")
+
+    errors: list[str] = []
+    validator.validate_dockerignore(errors, path=dockerignore)
+    assert any(missing_pattern in err for err in errors)
