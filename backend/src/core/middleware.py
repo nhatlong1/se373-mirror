@@ -72,8 +72,14 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             duration_ms = (time.perf_counter() - start_time) * 1000
             req_id = getattr(request.state, "request_id", "unknown")
             sanitized_path = self._sanitize_path(request.url.path)
+            log_level = (
+                logging.DEBUG
+                if request.method == "GET" and sanitized_path == "/health" and status_code < 400
+                else logging.INFO
+            )
 
-            logger.info(
+            logger.log(
+                log_level,
                 "%s %s -> %d (%.2fms) [request_id=%s]",
                 request.method,
                 sanitized_path,

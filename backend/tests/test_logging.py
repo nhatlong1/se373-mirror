@@ -553,3 +553,150 @@ def test_auth_register_does_not_log_raw_email(tmp_path, caplog: pytest.LogCaptur
     for rec in caplog.records:
         assert raw_email_1 not in rec.getMessage()
         assert raw_email_2 not in rec.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# Requirement 8: Early Uvicorn JSON logging bootstrap & quiet /health probes
+# ---------------------------------------------------------------------------
+
+
+def test_bootstrap_logging_emits_redacted_json_on_settings_failure(restore_logging):
+    """When get_settings() fails at import time, _bootstrap_logging() falls back to env vars with JSON & PII masking."""
+    import main as main_module
+
+    buf = io.StringIO()
+    env = {"APP_ENV": "production"}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(main_module, "get_settings", side_effect=RuntimeError("missing QDRANT_URL")),
+        patch("sys.stdout", buf),
+    ):
+        main_module._bootstrap_logging()
+        logging.getLogger("uvicorn").info("Early boot for alice@example.com phone 0912345678")
+        logging.getLogger("uvicorn.access").info("suppressed uvicorn access")
+
+    raw_stdout = buf.getvalue()
+    assert "alice@example.com" not in raw_stdout
+    assert "0912345678" not in raw_stdout
+    assert "suppressed uvicorn access" not in raw_stdout
+
+    lines = [json.loads(line) for line in raw_stdout.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["logger"] == "uvicorn"
+    assert lines[0]["level"] == "INFO"
+    assert REDACTED_EMAIL in lines[0]["message"]
+    assert REDACTED_PHONE in lines[0]["message"]
+
+
+def test_bootstrap_logging_fallback_respects_debug_level_and_format_env_vars(restore_logging):
+    """Fallback bootstrap honors APP_DEBUG, LOG_LEVEL, and LOG_FORMAT when get_settings() raises."""
+    import main as main_module
+
+    # APP_DEBUG=true with LOG_FORMAT=text in production enables DEBUG text output
+    buf = io.StringIO()
+    env = {"APP_ENV": "production", "APP_DEBUG": "true", "LOG_FORMAT": "text"}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(main_module, "get_settings", side_effect=ValueError("invalid config")),
+        patch("sys.stdout", buf),
+    ):
+        main_module._bootstrap_logging()
+        logging.getLogger("bizcare.bootstrap.debug").debug("boot debug details")
+
+    output = buf.getvalue()
+    assert "[DEBUG]" in output
+    assert "boot debug details" in output
+
+    # Explicit LOG_LEVEL overrides APP_DEBUG=true
+    buf_warn = io.StringIO()
+    env_warn = {"APP_ENV": "staging", "APP_DEBUG": "true", "LOG_LEVEL": "WARNING"}
+    with (
+        patch.dict(os.environ, env_warn, clear=True),
+        patch.object(main_module, "get_settings", side_effect=ValueError("invalid config")),
+        patch("sys.stdout", buf_warn),
+    ):
+        main_module._bootstrap_logging()
+        test_logger = logging.getLogger("bizcare.bootstrap.warn")
+        test_logger.info("suppressed info")
+        test_logger.warning("emitted warning")
+
+    lines = [json.loads(line) for line in buf_warn.getvalue().splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["level"] == "WARNING"
+    assert lines[0]["message"] == "emitted warning"
+
+
+def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_info(restore_logging):
+    """AccessLogMiddleware logs GET /health <400 at DEBUG, >=400 at INFO, and other paths at INFO."""
+    from fastapi.responses import JSONResponse
+
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+
+    health_status = {"code": 200}
+
+    @app.get("/health")
+    def health():
+        return JSONResponse(
+            {"status": "ok" if health_status["code"] == 200 else "error"},
+            status_code=health_status["code"],
+        )
+
+    @app.get("/health/ready")
+    def health_ready():
+        return {"status": "ready"}
+
+    @app.get("/api/items")
+    def list_items():
+        return {"items": []}
+
+    # At INFO level: GET /health -> 200 is quiet; GET /health -> 500 and other paths log at INFO
+    info_buf = io.StringIO()
+    with patch("sys.stdout", info_buf):
+        setup_logging(level="INFO", log_format="json")
+        client = TestClient(app, raise_server_exceptions=False)
+
+        assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-ok"}).status_code == 200
+
+        health_status["code"] = 500
+        assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-500"}).status_code == 500
+
+        health_status["code"] = 400
+        assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-400"}).status_code == 400
+
+        assert client.get("/health/ready", headers={HEADER_REQUEST_ID: "req-ready-200"}).status_code == 200
+        assert client.get("/api/items", headers={HEADER_REQUEST_ID: "req-items-200"}).status_code == 200
+
+    info_records = [
+        json.loads(line)
+        for line in info_buf.getvalue().splitlines()
+        if line.strip() and json.loads(line)["logger"] == "core.middleware"
+    ]
+    assert [r["request_id"] for r in info_records] == [
+        "req-health-500",
+        "req-health-400",
+        "req-ready-200",
+        "req-items-200",
+    ]
+    assert all(r["level"] == "INFO" for r in info_records)
+    assert "GET /health -> 500" in info_records[0]["message"]
+    assert "GET /health -> 400" in info_records[1]["message"]
+
+    # At DEBUG level: GET /health -> 200 is emitted at DEBUG
+    health_status["code"] = 200
+    debug_buf = io.StringIO()
+    with patch("sys.stdout", debug_buf):
+        setup_logging(level="DEBUG", log_format="json")
+        client = TestClient(app, raise_server_exceptions=False)
+        assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-debug"}).status_code == 200
+
+    debug_records = [
+        json.loads(line)
+        for line in debug_buf.getvalue().splitlines()
+        if line.strip() and json.loads(line)["logger"] == "core.middleware"
+    ]
+    assert len(debug_records) == 1
+    assert debug_records[0]["level"] == "DEBUG"
+    assert debug_records[0]["request_id"] == "req-health-debug"
+    assert "GET /health -> 200" in debug_records[0]["message"]
