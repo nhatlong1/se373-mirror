@@ -1708,7 +1708,10 @@ class BizCareOrchestrator:
             no_info=no_info,
         )
         try:
-            review = self.reviewer.review_context(ctx)
+            if config is not None and supports_kwarg(self.reviewer.review_context, "config"):
+                review = self.reviewer.review_context(ctx, config=config)
+            else:
+                review = self.reviewer.review_context(ctx)
         except Exception:  # noqa: BLE001 - fail closed so unreviewed text is never streamed
             logger.debug("Branch-scoped UC-08 partial check failed", exc_info=True)
             return False

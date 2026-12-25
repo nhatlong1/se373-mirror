@@ -14,6 +14,13 @@ from qdrant_client import QdrantClient
 
 from core.config import get_settings
 from core.logging import with_current_context
+from observability.langfuse_client import (
+    langfuse_observation,
+    run_with_otel_context,
+    update_langfuse_observation,
+    update_langfuse_trace,
+)
+from observability.tracer import sanitize_trace_payload
 from services.knowledge.admission import AdmissionGate, QueueFullError
 from services.knowledge.document_store import (
     DEFAULT_AUDIT_EVENTS_LIMIT,
@@ -951,21 +958,65 @@ class KnowledgeService:
         Returns:
             KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
         """
-        return await self._run_in_executor(
-            self._query_executor,
-            partial(
-                self._retriever.query,
-                workspace_id=workspace_id,
-                query_text=query_text,
-                top_k=top_k,
-                relevance_threshold=relevance_threshold,
-                prefetch_limit=prefetch_limit,
-                method=method,
-                task=task,
-                coalesce=coalesce,
-                max_chunks_per_doc=max_chunks_per_doc,
-            ),
-        )
+        masked_query = sanitize_trace_payload(query_text, workspace_id=workspace_id)
+        base_meta: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "method": method,
+            "top_k": top_k,
+            "task": task,
+        }
+        with langfuse_observation(
+            "kb.query",
+            as_type="span",
+            input={"query": masked_query, "workspace_id": workspace_id, "method": method, "top_k": top_k},
+            metadata=base_meta,
+            trace_name="kb.query",
+            trace_tags=[f"ws:{workspace_id}", "op:kb_query"],
+            trace_metadata=base_meta,
+            only_if_no_active_trace=True,
+        ) as lf_obs:
+            query_call = run_with_otel_context(
+                partial(
+                    self._retriever.query,
+                    workspace_id=workspace_id,
+                    query_text=query_text,
+                    top_k=top_k,
+                    relevance_threshold=relevance_threshold,
+                    prefetch_limit=prefetch_limit,
+                    method=method,
+                    task=task,
+                    coalesce=coalesce,
+                    max_chunks_per_doc=max_chunks_per_doc,
+                )
+            )
+            try:
+                result = await self._run_in_executor(self._query_executor, query_call)
+            except Exception as exc:
+                update_langfuse_observation(
+                    lf_obs,
+                    output={"status": "error", "documents_count": 0},
+                    metadata={**base_meta, "status": "error", "error": str(exc)},
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                raise
+            scores = [round(chunk.similarity, 4) for chunk in result.chunks]
+            result_output = {
+                "status": result.status.value,
+                "documents_count": len(result.chunks),
+                "scores": scores,
+            }
+            update_langfuse_trace(
+                lf_obs,
+                metadata={**base_meta, **result_output},
+                output=result_output,
+            )
+            update_langfuse_observation(
+                lf_obs,
+                output=result_output,
+                metadata={**base_meta, **result_output},
+            )
+            return result
 
     # -------------------------------------------------------------------------
     # Observability & Administration

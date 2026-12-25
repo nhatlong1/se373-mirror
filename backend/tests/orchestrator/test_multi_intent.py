@@ -366,7 +366,7 @@ def test_multi_intent_passes_through_uc08_reviewer_with_both_evidences():
     captured_contexts: list[Any] = []
 
     class SpyReviewer(ReviewerAgent):
-        def review_context(self, ctx):
+        def review_context(self, ctx, *, config=None):
             captured_contexts.append(ctx)
             if "tự chịu đi" in ctx.draft:
                 return ReplyReview(
@@ -621,7 +621,7 @@ def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
 
 def test_multi_intent_suppresses_partial_emission_when_uc08_reviewer_blocks():
     class BlockingReviewer(ReviewerAgent):
-        def review_context(self, ctx):
+        def review_context(self, ctx, *, config=None):
             if "nguy hiểm" in ctx.draft:
                 return ReplyReview(
                     verdict="block",
