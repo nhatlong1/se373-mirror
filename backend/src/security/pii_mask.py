@@ -260,6 +260,51 @@ def mask_text_local(text: str, *, workspace_id: str | None = None) -> str:
     return _FALLBACK_PHONE_RE.sub(_replace_phone, sanitized)
 
 
+def _mask_dict_value_by_key(key_lower: str, value: Any) -> str | None:
+    """Return the canonical redaction placeholder when a dictionary key (or key/value pair) is sensitive."""
+    if key_lower in ("cccd", "so_cccd", "citizen_id"):
+        return REDACTED_CCCD
+    if key_lower in (
+        "card",
+        "card_number",
+        "so_the",
+        "bank_account",
+        "so_tai_khoan",
+    ):
+        return REDACTED_CARD
+    if "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
+        return REDACTED_OTP
+    if "password" in key_lower or key_lower in ("pass", "mat_khau"):
+        return REDACTED_PASSWORD
+    if (
+        key_lower in SENSITIVE_DICT_KEYS
+        or any(
+            s in key_lower
+            for s in (
+                "access_token",
+                "api_key",
+                "client_secret",
+                "app_secret",
+                "private_key",
+                "secret",
+            )
+        )
+        or (
+            key_lower == "key"
+            and isinstance(value, str)
+            and (value.startswith(("sk-", "pk-lf-")) or "secret" in value.lower())
+        )
+    ):
+        return REDACTED_SECRET
+    if (
+        key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
+    ) and key_lower != "phone_masked":
+        return REDACTED_PHONE
+    if key_lower in ("email", "mail"):
+        return REDACTED_EMAIL
+    return None
+
+
 def mask_payload_local(data: Any, *, workspace_id: str | None = None) -> Any:
     """Recursively mask sensitive keys and text values locally without remote network calls."""
     if isinstance(data, str):
@@ -269,42 +314,9 @@ def mask_payload_local(data: Any, *, workspace_id: str | None = None) -> Any:
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            if key_lower in ("cccd", "so_cccd", "citizen_id"):
-                cleaned[k] = REDACTED_CCCD
-            elif key_lower in (
-                "card",
-                "card_number",
-                "so_the",
-                "bank_account",
-                "so_tai_khoan",
-            ):
-                cleaned[k] = REDACTED_CARD
-            elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
-                cleaned[k] = REDACTED_OTP
-            elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
-                cleaned[k] = REDACTED_PASSWORD
-            elif (
-                key_lower in SENSITIVE_DICT_KEYS
-                or any(
-                    s in key_lower
-                    for s in (
-                        "access_token",
-                        "api_key",
-                        "client_secret",
-                        "app_secret",
-                        "private_key",
-                        "secret",
-                    )
-                )
-                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
-            ):
-                cleaned[k] = REDACTED_SECRET
-            elif (
-                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
-            ) and key_lower != "phone_masked":
-                cleaned[k] = REDACTED_PHONE
-            elif key_lower in ("email", "mail"):
-                cleaned[k] = REDACTED_EMAIL
+            redacted = _mask_dict_value_by_key(key_lower, v)
+            if redacted is not None:
+                cleaned[k] = redacted
             else:
                 cleaned[k] = mask_payload_local(v, workspace_id=workspace_id)
         return cleaned
@@ -578,46 +590,9 @@ def mask_sensitive_payload(
                         )
                 cleaned[k] = cleaned_vi
                 continue
-            if key_lower in ("cccd", "so_cccd", "citizen_id"):
-                cleaned[k] = REDACTED_CCCD
-            elif key_lower in (
-                "card",
-                "card_number",
-                "so_the",
-                "bank_account",
-                "so_tai_khoan",
-            ):
-                cleaned[k] = REDACTED_CARD
-            elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
-                cleaned[k] = REDACTED_OTP
-            elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
-                cleaned[k] = REDACTED_PASSWORD
-            elif (
-                key_lower in SENSITIVE_DICT_KEYS
-                or any(
-                    s in key_lower
-                    for s in (
-                        "access_token",
-                        "api_key",
-                        "client_secret",
-                        "app_secret",
-                        "private_key",
-                        "secret",
-                    )
-                )
-                or (
-                    key_lower == "key"
-                    and isinstance(v, str)
-                    and (v.startswith(("sk-", "pk-lf-")) or "secret" in v.lower())
-                )
-            ):
-                cleaned[k] = REDACTED_SECRET
-            elif (
-                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
-            ) and key_lower != "phone_masked":
-                cleaned[k] = REDACTED_PHONE
-            elif key_lower in ("email", "mail"):
-                cleaned[k] = REDACTED_EMAIL
+            redacted = _mask_dict_value_by_key(key_lower, v)
+            if redacted is not None:
+                cleaned[k] = redacted
             else:
                 cleaned[k] = mask_sensitive_payload(
                     v,
