@@ -4,7 +4,15 @@ import { RefreshCw } from "lucide-react";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
-import { REVIEW_VERDICT_LABELS, USE_CASE_LABELS, getUseCaseLabel } from "@/config/labels";
+import {
+  REVIEW_VERDICT_LABELS,
+  RUN_STATUS_LABELS,
+  TRACE_FLAG_LABELS,
+  USE_CASE_LABELS,
+  getRunStatusLabel,
+  getTraceFlagLabel,
+  getUseCaseLabel,
+} from "@/config/labels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { DashboardData } from "@/types/portalConfig";
 import { LoadingRow, Notice, Panel, formatNumber, formatUsd } from "./shared";
@@ -106,6 +114,22 @@ const HANDLER_LABELS: Record<string, string> = {
   khác: "Khác",
 };
 
+const RUN_STATUS_ORDER = ["success", "pending_review", "flagged", "degraded", "error"] as const;
+const RUN_STATUS_TONES: Record<string, string> = {
+  success: "bg-status-success",
+  pending_review: "bg-status-info",
+  flagged: "bg-status-high",
+  degraded: "bg-status-urgent/70",
+  error: "bg-status-urgent",
+};
+
+const TRACE_FLAG_BAR_TONES: Record<string, string> = Object.fromEntries(
+  Object.entries(TRACE_FLAG_LABELS).map(([key, meta]) => [
+    key,
+    meta.tone === "fail" ? "bg-status-urgent" : "bg-status-high",
+  ])
+);
+
 /** Order a breakdown by a fixed lifecycle order, then append any unknown keys. */
 function orderedEntries(
   data: Record<string, number>,
@@ -143,6 +167,7 @@ function InsightCard({
   metaText,
   ctaLabel,
   onOpen,
+  className,
   children,
 }: {
   title: string;
@@ -150,12 +175,16 @@ function InsightCard({
   metaText: React.ReactNode;
   ctaLabel: string;
   onOpen: () => void;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
     <section
       onClick={onOpen}
-      className="group flex cursor-pointer flex-col justify-between rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint] motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-within:ring-2 focus-within:ring-focus"
+      className={cn(
+        "group flex cursor-pointer flex-col justify-between rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint] motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-within:ring-2 focus-within:ring-focus",
+        className
+      )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-edgeHair px-4 py-3">
         <h3 className="text-[13px] font-semibold tracking-tight text-ink">{title}</h3>
@@ -282,13 +311,19 @@ function DetailBarList({
 }
 
 /** Two-up summary strip for the top of a drill-down drawer. */
-function SummaryStrip({ items }: { items: { label: string; value: string }[] }) {
+function SummaryStrip({
+  items,
+}: {
+  items: { label: string; value: string; valueClassName?: string }[];
+}) {
   return (
     <div className="grid grid-cols-2 gap-3">
       {items.map((item) => (
         <div key={item.label} className="rounded-xl border border-edgeHair bg-surface-subtle/60 px-3.5 py-2.5">
           <div className="text-[11px] text-ink-mute">{item.label}</div>
-          <div className="mt-1 text-lg font-semibold tabular-nums text-ink">{item.value}</div>
+          <div className={cn("mt-1 text-lg font-semibold tabular-nums text-ink", item.valueClassName)}>
+            {item.value}
+          </div>
         </div>
       ))}
     </div>
@@ -518,7 +553,7 @@ export function DailyChart({ series }: { series: DashboardData["series"] }) {
   );
 }
 
-type DashboardDrawerView = "intents" | "channels" | "tickets" | "handlers";
+type DashboardDrawerView = "intents" | "channels" | "tickets" | "handlers" | "health";
 
 export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
   const [days, setDays] = useState(14);
@@ -626,6 +661,32 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
     [useCaseEntries]
   );
 
+  const statusEntries = useMemo<[string, number][]>(
+    () =>
+      data?.by_status
+        ? orderedEntries(data.by_status, RUN_STATUS_ORDER).filter(([, v]) => v > 0)
+        : [],
+    [data]
+  );
+  const statusTotal = useMemo(
+    () => statusEntries.reduce((s, [, v]) => s + v, 0),
+    [statusEntries]
+  );
+
+  const flagEntries = useMemo<[string, number][]>(
+    () =>
+      data?.by_flag
+        ? Object.entries(data.by_flag)
+            .filter(([, v]) => v > 0)
+            .sort((a, b) => b[1] - a[1])
+        : [],
+    [data]
+  );
+  const flagTotal = useMemo(
+    () => flagEntries.reduce((s, [, v]) => s + v, 0),
+    [flagEntries]
+  );
+
   const activeTicketsCount = data
     ? (data.tickets.by_status.open ?? 0) +
       (data.tickets.by_status.in_progress ?? 0) +
@@ -639,9 +700,14 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
       ? "Chi tiết tình trạng Ticket"
       : displayView === "handlers"
       ? "Chi tiết bộ xử lý & Chức năng"
+      : displayView === "health"
+      ? "Chi tiết sức khỏe lượt chạy"
       : "Chi tiết chủ đề khách hỏi";
 
   const t = data?.totals;
+  const flaggedCount = t?.flagged ?? 0;
+  const degradedCount = t?.degraded ?? 0;
+  const apiUnavailableCount = t?.api_unavailable_tool_calls ?? 0;
 
   return (
     <div className="space-y-5">
@@ -970,6 +1036,146 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
                   </div>
                 </div>
               </InsightCard>
+
+              {/* Card 5 — run health (spans full width in 2-col grid) */}
+              <InsightCard
+                className="md:col-span-2"
+                title="Sức khỏe lượt chạy"
+                totalText={`${formatNumber(statusTotal)} lượt`}
+                metaText={
+                  <>
+                    <span className={flaggedCount > 0 ? "font-medium text-status-high" : undefined}>
+                      {formatNumber(flaggedCount)} cần kiểm tra
+                    </span>
+                    {" · "}
+                    <span className={degradedCount > 0 ? "font-medium text-status-high" : undefined}>
+                      {formatNumber(degradedCount)} suy giảm
+                    </span>
+                    {" · "}
+                    <span className={apiUnavailableCount > 0 ? "font-medium text-status-urgent" : undefined}>
+                      {formatNumber(apiUnavailableCount)} lỗi API doanh nghiệp
+                    </span>
+                  </>
+                }
+                ctaLabel={
+                  flagEntries.length > 0
+                    ? `Xem chi tiết (${flagEntries.length} cảnh báo) →`
+                    : "Xem chi tiết →"
+                }
+                onOpen={() => setDrawerView("health")}
+              >
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {/* Left: status distribution + key health counters */}
+                  <div className="space-y-3.5">
+                    <div>
+                      <MicroRow label="Phân bổ trạng thái" />
+                      {statusTotal === 0 ? (
+                        <p className="mt-2 text-xs text-ink-mute">Chưa có dữ liệu trạng thái lượt chạy.</p>
+                      ) : (
+                        <>
+                          <StackedBar
+                            className="mt-1.5 h-2.5"
+                            segments={statusEntries.map(([key, value]) => ({
+                              key,
+                              value,
+                              tone: RUN_STATUS_TONES[key] ?? "bg-status-neutral",
+                            }))}
+                          />
+                          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
+                            {statusEntries.map(([key, value]) => (
+                              <span key={key} className="inline-flex items-center gap-1.5 text-ink-soft">
+                                <span
+                                  aria-hidden="true"
+                                  className={cn("h-2 w-2 rounded-full", RUN_STATUS_TONES[key] ?? "bg-status-neutral")}
+                                />
+                                <span>{getRunStatusLabel(key)}</span>
+                                <span className="font-semibold text-ink tabular-nums">{pctOf(value, statusTotal)}%</span>
+                                <span className="text-ink-mute tabular-nums">({formatNumber(value)})</span>
+                              </span>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="border-t border-edgeHair pt-3">
+                      <MicroRow label="Chỉ số cần chú ý" />
+                      <div className="mt-2 grid grid-cols-3 gap-2">
+                        <div className="rounded-lg border border-edgeHair bg-surface-subtle/60 px-2.5 py-1.5">
+                          <div
+                            className={cn(
+                              "text-sm font-semibold tabular-nums",
+                              flaggedCount > 0 ? "text-status-high" : "text-ink"
+                            )}
+                          >
+                            {formatNumber(flaggedCount)}
+                          </div>
+                          <div className="text-[10.5px] text-ink-mute">Cần kiểm tra</div>
+                        </div>
+                        <div className="rounded-lg border border-edgeHair bg-surface-subtle/60 px-2.5 py-1.5">
+                          <div
+                            className={cn(
+                              "text-sm font-semibold tabular-nums",
+                              degradedCount > 0 ? "text-status-high" : "text-ink"
+                            )}
+                          >
+                            {formatNumber(degradedCount)}
+                          </div>
+                          <div className="text-[10.5px] text-ink-mute">Suy giảm</div>
+                        </div>
+                        <div className="rounded-lg border border-edgeHair bg-surface-subtle/60 px-2.5 py-1.5">
+                          <div
+                            className={cn(
+                              "text-sm font-semibold tabular-nums",
+                              apiUnavailableCount > 0 ? "text-status-urgent" : "text-ink"
+                            )}
+                          >
+                            {formatNumber(apiUnavailableCount)}
+                          </div>
+                          <div className="text-[10.5px] text-ink-mute">Lỗi API doanh nghiệp</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: top trace flags */}
+                  <div className="border-t border-edgeHair pt-3 md:border-l md:border-t-0 md:pl-4 md:pt-0">
+                    <MicroRow
+                      label="Cảnh báo thường gặp"
+                      right={flagTotal > 0 ? `${formatNumber(flagTotal)} lượt gắn cờ` : undefined}
+                    />
+                    {flagEntries.length === 0 ? (
+                      <p className="mt-2 text-xs text-ink-mute">Không có cảnh báo bất thường.</p>
+                    ) : (
+                      <ul className="mt-2 space-y-2">
+                        {flagEntries.slice(0, 4).map(([key, value]) => {
+                          const label = getTraceFlagLabel(key);
+                          const pct = pctOf(value, flagTotal);
+                          return (
+                            <li key={key}>
+                              <div className="flex items-baseline justify-between gap-3">
+                                <span className="truncate text-xs font-medium text-ink-soft" title={label}>
+                                  {label}
+                                </span>
+                                <span className="shrink-0 tabular-nums">
+                                  <span className="font-semibold text-ink">{formatNumber(value)}</span>
+                                  <span className="ml-1.5 text-[11px] text-ink-mute">({pct}%)</span>
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle">
+                                <span
+                                  className={cn("block h-full rounded-full", TRACE_FLAG_BAR_TONES[key] ?? "bg-status-high")}
+                                  style={{ width: `${value > 0 ? Math.max(4, pct) : 0}%` }}
+                                />
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </InsightCard>
             </div>
           </div>
         ) : null}
@@ -1104,6 +1310,60 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
               formatLabel={getUseCaseLabel}
               emptyText="Chưa có dữ liệu chức năng."
               right={`${formatNumber(useCaseTotal)} lượt`}
+            />
+          </>
+        )}
+
+        {displayView === "health" && (
+          <>
+            <SummaryStrip
+              items={[
+                {
+                  label: "Cần kiểm tra",
+                  value: formatNumber(flaggedCount),
+                  valueClassName: flaggedCount > 0 ? "text-status-high" : undefined,
+                },
+                {
+                  label: "Suy giảm",
+                  value: formatNumber(degradedCount),
+                  valueClassName: degradedCount > 0 ? "text-status-high" : undefined,
+                },
+                {
+                  label: "Lỗi",
+                  value: formatNumber(t?.errors ?? 0),
+                  valueClassName: (t?.errors ?? 0) > 0 ? "text-status-urgent" : undefined,
+                },
+                {
+                  label: "Lỗi API doanh nghiệp",
+                  value: formatNumber(apiUnavailableCount),
+                  valueClassName: apiUnavailableCount > 0 ? "text-status-urgent" : undefined,
+                },
+              ]}
+            />
+            {apiUnavailableCount > 0 && (
+              <div
+                role="alert"
+                className="rounded-lg border border-status-urgent/30 bg-status-urgent/10 px-3.5 py-2.5 text-xs text-status-urgent"
+              >
+                Có <span className="font-semibold tabular-nums">{formatNumber(apiUnavailableCount)}</span> lượt gọi công cụ gặp lỗi không kết nối được API doanh nghiệp.
+              </div>
+            )}
+            <DetailBarList
+              title="Theo trạng thái lượt chạy"
+              entries={statusEntries}
+              labels={RUN_STATUS_LABELS}
+              formatLabel={getRunStatusLabel}
+              tones={RUN_STATUS_TONES}
+              emptyText="Chưa có dữ liệu trạng thái lượt chạy."
+              right={`${formatNumber(statusTotal)} lượt`}
+            />
+            <DetailBarList
+              title="Theo cảnh báo phát sinh"
+              entries={flagEntries}
+              formatLabel={getTraceFlagLabel}
+              tones={TRACE_FLAG_BAR_TONES}
+              emptyText="Không có cảnh báo bất thường."
+              right={`${formatNumber(flagTotal)} lượt`}
             />
           </>
         )}
