@@ -328,6 +328,7 @@ class VectorStore:
                 ("content_sha256", models.PayloadSchemaType.KEYWORD),
                 ("index_generation", models.PayloadSchemaType.KEYWORD),
                 ("is_staging", models.PayloadSchemaType.BOOL),
+                ("chunk_index", models.PayloadSchemaType.INTEGER),
             ]
             for field, schema_type in payload_indexes:
                 self._client.create_payload_index(
@@ -613,10 +614,11 @@ class VectorStore:
         workspace_id: str,
         doc_id: str | None = None,
         content_sha256: str | None = None,
+        index_generation: str | None = None,
         *,
         include_staging: bool = False,
     ) -> int:
-        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection.
+        """Count exact points matching optional doc_id, content_sha256, and index_generation filters.
 
         By default excludes staged points (is_staging=True) so completeness checks count
         only active indexed points (including legacy points lacking is_staging).
@@ -625,6 +627,7 @@ class VectorStore:
             workspace_id: Tenant workspace identifier.
             doc_id: Optional document identifier filter.
             content_sha256: Optional content hash filter.
+            index_generation: Optional index generation filter.
             include_staging: Whether staged points are included in the count.
 
         Returns:
@@ -650,6 +653,16 @@ class VectorStore:
                 models.FieldCondition(
                     key="content_sha256",
                     match=models.MatchValue(value=content_sha256),
+                )
+            )
+        if index_generation is not None:
+            cleaned_gen = index_generation.strip()
+            if not cleaned_gen:
+                return 0
+            must_conditions.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=cleaned_gen),
                 )
             )
 

@@ -667,7 +667,7 @@ def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
 
     assert mock_client.create_collection.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
     index_calls = mock_client.create_payload_index.call_args_list
-    assert len(index_calls) == 4
+    assert len(index_calls) == 5
     assert all(call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls)
     index_schemas = {call.kwargs["field_name"]: call.kwargs["field_schema"] for call in index_calls}
     assert index_schemas == {
@@ -675,6 +675,7 @@ def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
         "content_sha256": models.PayloadSchemaType.KEYWORD,
         "index_generation": models.PayloadSchemaType.KEYWORD,
         "is_staging": models.PayloadSchemaType.BOOL,
+        "chunk_index": models.PayloadSchemaType.INTEGER,
     }
 
 
@@ -802,23 +803,23 @@ def test_ensure_collection_exists_caches_payload_index_readiness_per_collection(
     store = VectorStore(client=mock_client)
 
     store.ensure_collection_exists("tenant-a")
-    assert mock_client.create_payload_index.call_count == 4
+    assert mock_client.create_payload_index.call_count == 5
 
     # Second call and upsert on same collection skip create_payload_index
     store.ensure_collection_exists("tenant-a")
     store.upsert_chunks("tenant-a", [_make_chunk("c1", "doc1", "sha1")])
-    assert mock_client.create_payload_index.call_count == 4
+    assert mock_client.create_payload_index.call_count == 5
 
     # Different collection still initializes its own payload indexes once
     store.ensure_collection_exists("tenant-b")
-    assert mock_client.create_payload_index.call_count == 8
+    assert mock_client.create_payload_index.call_count == 10
     store.ensure_collection_exists("tenant-b")
-    assert mock_client.create_payload_index.call_count == 8
+    assert mock_client.create_payload_index.call_count == 10
 
     # If collection disappears and is recreated, payload indexes are recreated
     mock_client.collection_exists.return_value = False
     store.ensure_collection_exists("tenant-a")
-    assert mock_client.create_payload_index.call_count == 12
+    assert mock_client.create_payload_index.call_count == 15
 
 
 def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_methods(in_memory_qdrant, vector_store):
@@ -1258,3 +1259,70 @@ def test_scroll_document_chunks_bounded_range_version_filter_and_payload_project
         mock_store.scroll_document_chunks(ws, "manual.pdf", start_chunk=-1)
     with pytest.raises(ValueError, match="end_chunk"):
         mock_store.scroll_document_chunks(ws, "manual.pdf", end_chunk=True)
+
+
+def test_ensure_collection_exists_creates_chunk_index_integer_index_on_cold_cache(
+    in_memory_qdrant: QdrantClient,
+):
+    """Pre-existing collections receive the chunk_index INTEGER payload index idempotently on cold cache."""
+    ws = "tenant-cold-index"
+    col_name = VectorStore.get_workspace_collection_name(ws)
+    in_memory_qdrant.create_collection(
+        collection_name=col_name,
+        vectors_config={"dense": models.VectorParams(size=TARGET_VECTOR_DIMENSION, distance=models.Distance.COSINE)},
+    )
+    mock_client = MagicMock(wraps=in_memory_qdrant)
+    store = VectorStore(client=mock_client)
+
+    store.ensure_collection_exists(ws)
+    index_schemas = {
+        call.kwargs["field_name"]: call.kwargs["field_schema"]
+        for call in mock_client.create_payload_index.call_args_list
+    }
+    assert index_schemas["chunk_index"] == models.PayloadSchemaType.INTEGER
+    assert index_schemas == {
+        "doc_id": models.PayloadSchemaType.KEYWORD,
+        "content_sha256": models.PayloadSchemaType.KEYWORD,
+        "index_generation": models.PayloadSchemaType.KEYWORD,
+        "is_staging": models.PayloadSchemaType.BOOL,
+        "chunk_index": models.PayloadSchemaType.INTEGER,
+    }
+
+
+def test_count_points_filters_by_index_generation_and_excludes_staging(
+    in_memory_qdrant: QdrantClient, vector_store: VectorStore
+):
+    """count_points filters by index_generation, excludes staged points by default, and short-circuits blank gen."""
+    ws = "tenant-count-gen"
+    gen1_chunks = [_make_chunk(f"g1-{i}", "policy.md", "sha-same", chunk_index=i, chunk_count=3) for i in range(3)]
+    for c in gen1_chunks:
+        c.metadata.index_generation = "gen-1"
+
+    gen2_chunks = [_make_chunk(f"g2-{i}", "policy.md", "sha-same", chunk_index=i, chunk_count=2) for i in range(2)]
+    for c in gen2_chunks:
+        c.metadata.index_generation = "gen-2"
+
+    staged_gen2 = _make_chunk("g2-staged", "policy.md", "sha-same", chunk_index=2, chunk_count=3)
+    staged_gen2.metadata.index_generation = "gen-2"
+
+    legacy_chunk = _make_chunk("legacy-0", "legacy.md", "sha-legacy", chunk_index=0, chunk_count=1)
+    legacy_chunk.metadata.index_generation = None
+
+    vector_store.upsert_chunks(ws, gen1_chunks + gen2_chunks + [legacy_chunk])
+    vector_store.upsert_chunks(ws, [staged_gen2], staging=True)
+
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-same", index_generation="gen-1") == 3
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-same", index_generation="gen-2") == 2
+    assert (
+        vector_store.count_points(
+            ws, doc_id="policy.md", content_sha256="sha-same", index_generation="gen-2", include_staging=True
+        )
+        == 3
+    )
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-same", index_generation="gen-9") == 0
+    assert vector_store.count_points(ws, doc_id="legacy.md", content_sha256="sha-legacy", index_generation=None) == 1
+
+    mock_client = MagicMock()
+    mock_store = VectorStore(client=mock_client)
+    assert mock_store.count_points(ws, doc_id="policy.md", index_generation="   ") == 0
+    mock_client.count.assert_not_called()
