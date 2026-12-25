@@ -14,6 +14,7 @@ import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
 import { SseHttpError } from "@/utils/managedSse";
+import { ParsedSseFrame, readSseStream, subscribeSseStream } from "./sseClient";
 
 export const WIDGET_SESSION_HEADER = "X-Widget-Session-Token";
 const WIDGET_SESSION_STORAGE_PREFIX = "bizcare:widget-session:";
@@ -218,41 +219,6 @@ function isChatResponse(data: unknown): data is ChatResponsePayload {
   );
 }
 
-interface ParsedSseFrame {
-  event: string;
-  data: string;
-}
-
-/** Extract complete SSE frames delimited by blank lines, keeping any trailing partial frame. */
-function extractSseFrames(buffer: string): { frames: ParsedSseFrame[]; remainder: string } {
-  const normalized = buffer.replace(/\r\n/g, "\n");
-  const blocks = normalized.split("\n\n");
-  const remainder = blocks.pop() ?? "";
-  const frames: ParsedSseFrame[] = [];
-
-  for (const block of blocks) {
-    if (!block.trim()) continue;
-    let eventName = "message";
-    const dataLines: string[] = [];
-
-    for (const rawLine of block.split("\n")) {
-      if (!rawLine || rawLine.startsWith(":")) continue;
-      if (rawLine.startsWith("event:")) {
-        eventName = rawLine.slice(6).trim() || "message";
-      } else if (rawLine.startsWith("data:")) {
-        const value = rawLine.slice(5);
-        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
-      }
-    }
-
-    if (dataLines.length > 0) {
-      frames.push({ event: eventName, data: dataLines.join("\n") });
-    }
-  }
-
-  return { frames, remainder };
-}
-
 async function sendLegacyChatMessage(
   payload: ChatRequestPayload,
   signal: AbortSignal,
@@ -386,9 +352,6 @@ export async function sendApiChatMessage(
       return data;
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
     let finalResponse: ChatResponsePayload | null = null;
 
     const handleFrame = (frame: ParsedSseFrame) => {
@@ -454,26 +417,7 @@ export async function sendApiChatMessage(
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        buffer += decoder.decode();
-        break;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      const { frames, remainder } = extractSseFrames(buffer);
-      buffer = remainder;
-      for (const frame of frames) {
-        handleFrame(frame);
-      }
-    }
-
-    if (buffer.trim()) {
-      const { frames } = extractSseFrames(`${buffer}\n\n`);
-      for (const frame of frames) {
-        handleFrame(frame);
-      }
-    }
+    await readSseStream(response.body, handleFrame, { flushTrailing: true });
 
     if (!finalResponse) {
       throw new Error("Chat API error: luồng phản hồi kết thúc khi chưa có kết quả");
@@ -594,89 +538,67 @@ export async function subscribeApiChatEvents(
     });
   };
 
-  try {
-    let response = await doConnect(activeSid, currentAuth?.token);
-    if (response.status === 401 && !signal?.aborted) {
-      const refreshed = await bootstrapWidgetSession(workspaceId, {
-        previousToken: currentAuth?.token,
-      });
-      if (refreshed && !signal?.aborted) {
-        response = await doConnect(refreshed.sessionId, refreshed.token);
-      }
-    }
-
-    if (!response.ok) {
-      throw new SseHttpError(
-        `Chat events SSE error: ${response.status} ${response.statusText}`,
-        response.status
-      );
-    }
-
-    if (!response.body) {
-      return;
-    }
-
-    onOpen?.();
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      const { frames, remainder } = extractSseFrames(buffer);
-      buffer = remainder;
-
-      for (const frame of frames) {
-        try {
-          const parsed = JSON.parse(frame.data) as Record<string, unknown>;
-          const eventType =
-            typeof parsed.type === "string" ? parsed.type : frame.event;
-          if (eventType === "connected") {
-            onEvent({
-              type: "connected",
-              workspace_id: String(parsed.workspace_id ?? workspaceId),
-              session_id: String(parsed.session_id ?? activeSid),
-            });
-          } else if (eventType === "notification" && typeof parsed.text === "string") {
-            onEvent({
-              type: "notification",
-              notification_id: String(parsed.notification_id ?? ""),
-              ticket_id: String(parsed.ticket_id ?? ""),
-              text: parsed.text,
-              created_at: String(parsed.created_at ?? ""),
-            });
-          } else if (
-            eventType === "review_update" &&
-            typeof parsed.review_id === "string" &&
-            typeof parsed.reply === "string"
-          ) {
-            onEvent({
-              type: "review_update",
-              review_id: parsed.review_id,
-              reply: parsed.reply,
-              status: String(parsed.status ?? "approved"),
-              timestamp: String(parsed.timestamp ?? ""),
-              citations: Array.isArray(parsed.citations)
-                ? (parsed.citations as ChatCitation[])
-                : undefined,
-            });
-          }
-        } catch {
-          // Skip malformed SSE frame
+  await subscribeSseStream({
+    loadResponse: async (reqSignal) => {
+      let response = await doConnect(activeSid, currentAuth?.token);
+      if (response.status === 401 && !reqSignal?.aborted) {
+        const refreshed = await bootstrapWidgetSession(workspaceId, {
+          previousToken: currentAuth?.token,
+        });
+        if (refreshed && !reqSignal?.aborted) {
+          response = await doConnect(refreshed.sessionId, refreshed.token);
         }
       }
-    }
-  } catch (err: unknown) {
-    if (signal?.aborted) {
-      return;
-    }
-    onError?.(err);
-  }
+      return response;
+    },
+    signal,
+    onOpen,
+    onError,
+    buildHttpError: (response) =>
+      new SseHttpError(
+        `Chat events SSE error: ${response.status} ${response.statusText}`,
+        response.status
+      ),
+    onFrame: (frame) => {
+      try {
+        const parsed = JSON.parse(frame.data) as Record<string, unknown>;
+        const eventType =
+          typeof parsed.type === "string" ? parsed.type : frame.event;
+        if (eventType === "connected") {
+          onEvent({
+            type: "connected",
+            workspace_id: String(parsed.workspace_id ?? workspaceId),
+            session_id: String(parsed.session_id ?? activeSid),
+          });
+        } else if (eventType === "notification" && typeof parsed.text === "string") {
+          onEvent({
+            type: "notification",
+            notification_id: String(parsed.notification_id ?? ""),
+            ticket_id: String(parsed.ticket_id ?? ""),
+            text: parsed.text,
+            created_at: String(parsed.created_at ?? ""),
+          });
+        } else if (
+          eventType === "review_update" &&
+          typeof parsed.review_id === "string" &&
+          typeof parsed.reply === "string"
+        ) {
+          onEvent({
+            type: "review_update",
+            review_id: parsed.review_id,
+            reply: parsed.reply,
+            status: String(parsed.status ?? "approved"),
+            timestamp: String(parsed.timestamp ?? ""),
+            citations: Array.isArray(parsed.citations)
+              ? (parsed.citations as ChatCitation[])
+              : undefined,
+          });
+        }
+      } catch {
+        // Skip malformed SSE frame
+      }
+    },
+  });
 }
 
 /**
