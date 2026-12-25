@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import { TRACE_FLAG_LABELS } from "@/config/labels";
 import {
   TraceFastPath,
   TraceFlag,
@@ -139,19 +140,7 @@ function formatCallLatency(ms?: number | null): string {
   return `${formatNumber(Math.round(ms))} ms`;
 }
 
-export const TRACE_FLAG_LABELS: Record<TraceFlag, { label: string; tone: "warn" | "fail" }> = {
-  staff_review: { label: "Chuyển nhân viên duyệt", tone: "warn" },
-  uc08_blocked: { label: "Bị kiểm duyệt chặn", tone: "fail" },
-  uc08_revised: { label: "Kiểm duyệt đã sửa câu trả lời", tone: "warn" },
-  no_info: { label: "Không có thông tin trong kho", tone: "warn" },
-  tool_failed: { label: "Công cụ trả lỗi", tone: "fail" },
-  retried: { label: "Có gọi lại", tone: "warn" },
-  flagged: { label: "Phản hồi bị gắn cờ", tone: "warn" },
-  llm_error: { label: "Lỗi gọi LLM", tone: "fail" },
-  missing_intent: { label: "Thiếu phân loại ý định", tone: "warn" },
-  api_unavailable: { label: "API doanh nghiệp lỗi", tone: "fail" },
-  money_guard: { label: "Chặn cam kết tài chính", tone: "warn" },
-};
+export { TRACE_FLAG_LABELS };
 
 export function TraceFlagBadges({ flags }: { flags?: TraceFlag[] }) {
   if (!flags || flags.length === 0) return null;
@@ -713,7 +702,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       <Section title="Lượng xử lý & chi phí">
         <div className="space-y-2.5">
           {detail.tokens.has_unpriced_model && (
-            <Notice kind="warn">
+            <Notice kind="warning">
               {unpricedModels.length > 0 ? (
                 <>
                   Chi phí ước tính chưa đầy đủ vì thiếu bảng giá cho mô hình:{" "}

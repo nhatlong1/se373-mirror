@@ -13,10 +13,12 @@ import logging
 import tempfile
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.logging import with_current_context
 from observability.langfuse_client import (
     langfuse_observation,
     update_langfuse_observation,
@@ -364,13 +366,16 @@ class IngestionPipeline:
         doc_id: str,
         normalized_chunks: list[ProcessedChunk],
         reporter: Reporter | None,
+        *,
+        workspace_id: str | None = None,
     ) -> DocumentIngestionStatus | None:
-        """Generate dense and sparse embeddings under semaphore cap E and report EMBEDDED.
+        """Generate dense and sparse embeddings concurrently under semaphore cap E and report EMBEDDED.
 
         Args:
             doc_id: Document identifier used in failure messages.
             normalized_chunks: Processed chunks to embed in place.
             reporter: Optional Reporter receiving the EMBEDDED stage event.
+            workspace_id: Optional tenant workspace ID forwarded for fair-share embedding slots.
 
         Returns:
             A failed DocumentIngestionStatus on embedding failure, otherwise None.
@@ -386,28 +391,23 @@ class IngestionPipeline:
             metadata={"doc_id": doc_id, "chunks_count": total_chunks},
         ) as lf_obs:
             try:
-                embeddings = self.embedder.embed_texts(texts_to_embed, titles=titles_to_embed)
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-sparse-embed") as sparse_executor:
+                    sparse_future = sparse_executor.submit(
+                        with_current_context(self.embedder.embed_sparse_texts, texts_to_embed)
+                    )
+                    try:
+                        embeddings = self.embedder.embed_texts(
+                            texts_to_embed,
+                            titles=titles_to_embed,
+                            workspace_id=workspace_id,
+                        )
+                    except BaseException:
+                        sparse_future.cancel()
+                        raise
 
-                if len(embeddings) != total_chunks:
-                    msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
-                    update_langfuse_observation(
-                        lf_obs,
-                        output={"status": "error", "chunks_count": total_chunks},
-                        metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
-                        level="ERROR",
-                        status_message=msg,
-                    )
-                    return self._fail(
-                        doc_id,
-                        OperationErrorCode.EMBED_REJECTED,
-                        f"Embedding count mismatch for '{doc_id}'.",
-                        reporter=reporter,
-                        failed_stage=OperationStage.EMBEDDED,
-                        error_detail=msg,
-                    )
-                for emb in embeddings:
-                    if len(emb) != 768:
-                        msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                    if len(embeddings) != total_chunks:
+                        sparse_future.cancel()
+                        msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
                         update_langfuse_observation(
                             lf_obs,
                             output={"status": "error", "chunks_count": total_chunks},
@@ -417,31 +417,50 @@ class IngestionPipeline:
                         )
                         return self._fail(
                             doc_id,
-                            OperationErrorCode.EMBED_DIM_MISMATCH,
-                            "Embedding dimension mismatch (expected 768).",
+                            OperationErrorCode.EMBED_REJECTED,
+                            f"Embedding count mismatch for '{doc_id}'.",
                             reporter=reporter,
                             failed_stage=OperationStage.EMBEDDED,
                             error_detail=msg,
                         )
+                    for emb in embeddings:
+                        if len(emb) != 768:
+                            sparse_future.cancel()
+                            msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                            update_langfuse_observation(
+                                lf_obs,
+                                output={"status": "error", "chunks_count": total_chunks},
+                                metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
+                                level="ERROR",
+                                status_message=msg,
+                            )
+                            return self._fail(
+                                doc_id,
+                                OperationErrorCode.EMBED_DIM_MISMATCH,
+                                "Embedding dimension mismatch (expected 768).",
+                                reporter=reporter,
+                                failed_stage=OperationStage.EMBEDDED,
+                                error_detail=msg,
+                            )
 
-                sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-                if len(sparse_embeddings) != total_chunks:
-                    msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
-                    update_langfuse_observation(
-                        lf_obs,
-                        output={"status": "error", "chunks_count": total_chunks},
-                        metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
-                        level="ERROR",
-                        status_message=msg,
-                    )
-                    return self._fail(
-                        doc_id,
-                        OperationErrorCode.EMBED_REJECTED,
-                        f"Sparse embedding count mismatch for '{doc_id}'.",
-                        reporter=reporter,
-                        failed_stage=OperationStage.EMBEDDED,
-                        error_detail=msg,
-                    )
+                    sparse_embeddings = sparse_future.result()
+                    if len(sparse_embeddings) != total_chunks:
+                        msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                        update_langfuse_observation(
+                            lf_obs,
+                            output={"status": "error", "chunks_count": total_chunks},
+                            metadata={"doc_id": doc_id, "chunks_count": total_chunks, "error": msg},
+                            level="ERROR",
+                            status_message=msg,
+                        )
+                        return self._fail(
+                            doc_id,
+                            OperationErrorCode.EMBED_REJECTED,
+                            f"Sparse embedding count mismatch for '{doc_id}'.",
+                            reporter=reporter,
+                            failed_stage=OperationStage.EMBEDDED,
+                            error_detail=msg,
+                        )
             except Exception as exc:  # noqa: BLE001
                 update_langfuse_observation(
                     lf_obs,
@@ -490,6 +509,8 @@ class IngestionPipeline:
         content_sha256: str,
         reporter: Reporter | None,
         zero_chunks_message: str,
+        *,
+        workspace_id: str | None = None,
     ) -> list[ProcessedChunk] | DocumentIngestionStatus:
         """Write stored S3 bytes to a temporary file, parse, chunk, and embed.
 
@@ -504,6 +525,7 @@ class IngestionPipeline:
             content_sha256: Content hash identifying the document version.
             reporter: Optional Reporter receiving progress events.
             zero_chunks_message: Failure message used when parsing yields no chunks.
+            workspace_id: Optional tenant workspace ID forwarded for fair-share embedding slots.
 
         Returns:
             Embedded processed chunks, or a failed DocumentIngestionStatus.
@@ -529,7 +551,7 @@ class IngestionPipeline:
                 return parsed
 
             normalized_chunks, _, _, _ = parsed
-            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter, workspace_id=workspace_id)
             if embed_err is not None:
                 return embed_err
             return normalized_chunks
@@ -1032,7 +1054,7 @@ class IngestionPipeline:
 
             assert self.document_store is not None, "document_store cannot be empty"
             current_stage = OperationStage.EMBEDDED
-            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter, workspace_id=workspace_id)
             if embed_err is not None:
                 return embed_err
 
@@ -1218,6 +1240,7 @@ class IngestionPipeline:
                 content_sha256=content_sha256,
                 reporter=reporter,
                 zero_chunks_message="Document yielded 0 chunks during re-indexing",
+                workspace_id=workspace_id,
             )
             if isinstance(embedded, DocumentIngestionStatus):
                 return embedded
@@ -1380,6 +1403,7 @@ class IngestionPipeline:
                 content_sha256=content_sha256,
                 reporter=reporter,
                 zero_chunks_message="Document yielded 0 chunks during rollback",
+                workspace_id=workspace_id,
             )
             if isinstance(embedded, DocumentIngestionStatus):
                 return embedded

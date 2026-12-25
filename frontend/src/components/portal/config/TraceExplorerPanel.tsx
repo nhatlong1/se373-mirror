@@ -7,10 +7,12 @@ import { USE_CASE_LABELS } from "@/config/labels";
 import { getRunStatusMeta } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
+  ReadinessResponse,
   TraceListResponse,
   TraceRunDetail as Detail,
   TraceRunSummary,
 } from "@/types/portalConfig";
+import { ReadinessStatusBadge, ReadinessStatusBanner, useReadinessStatus } from "./ReadinessStatusBadge";
 import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
 import { ErrorRetryState, LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
@@ -78,6 +80,7 @@ export interface TraceExplorerClient {
     params: { conversationId?: string; useCase?: string; q?: string; limit?: number }
   ) => Promise<TraceListResponse>;
   getTrace: (workspaceId: string, runId: string) => Promise<Detail>;
+  getReadiness?: () => Promise<ReadinessResponse>;
 }
 
 interface TraceExplorerPanelProps {
@@ -151,6 +154,12 @@ export function TraceExplorerPanel({
   const detailRef = useRef<HTMLDivElement | null>(null);
   const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const [readinessReload, setReadinessReload] = useState(0);
+  const fetchReadiness = useMemo(
+    () => (client.getReadiness ? () => client.getReadiness!() : undefined),
+    [client]
+  );
+  const readinessStatus = useReadinessStatus(fetchReadiness, readinessReload);
 
   const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
   if (prevWorkspaceId !== workspaceId) {
@@ -239,6 +248,7 @@ export function TraceExplorerPanel({
 
   const load = useCallback(() => {
     setLoadingList(true);
+    setReadinessReload((x) => x + 1);
     fetchList();
   }, [fetchList]);
 
@@ -337,11 +347,15 @@ export function TraceExplorerPanel({
       title={title}
       description={description}
       actions={
-        <Button variant="ghost" size="sm" onClick={load}>
-          Làm mới
-        </Button>
+        <>
+          <ReadinessStatusBadge status={readinessStatus} />
+          <Button variant="ghost" size="sm" onClick={load}>
+            Làm mới
+          </Button>
+        </>
       }
     >
+      <ReadinessStatusBanner status={readinessStatus} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <input
           className={`${inputClass} min-w-[200px] flex-1`}
