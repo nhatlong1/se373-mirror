@@ -132,11 +132,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from api.v1.endpoints.chat import close_all_orchestrators
             from memory.customer_profile import close_default_profile_store
+            from services.auth import close_auth_service
 
             await asyncio.to_thread(close_all_orchestrators)
             await asyncio.to_thread(close_default_profile_store)
+            await asyncio.to_thread(close_auth_service)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Error closing SQLite profile/orchestrator stores: %s", exc, exc_info=True)
+            logger.warning("Error closing SQLite profile/orchestrator/auth stores: %s", exc, exc_info=True)
 
 
 def create_app() -> FastAPI:
