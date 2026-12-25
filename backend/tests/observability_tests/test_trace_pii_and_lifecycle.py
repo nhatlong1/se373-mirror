@@ -17,13 +17,10 @@ from observability.langfuse_client import get_langfuse_client, reset_langfuse_cl
 from observability.pii_masker import mask_sensitive_data, mask_string
 from observability.storage import export_workspace_traces_jsonl, get_workspace_traces, save_run_trace
 from observability.trace_writer import (
-    ExternalTraceClientRegistry,
     ManagedTraceWriter,
     flush_trace_writer,
-    register_external_trace_client,
     submit_trace_task,
     sync_trace_writes,
-    unregister_external_trace_client,
 )
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
@@ -381,7 +378,7 @@ def test_uc03_agent_run_returns_without_blocking_on_trace_save(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 5. Bounded shutdown timeout for stalled workers and external clients
+# 5. Bounded shutdown timeout for stalled workers
 # ---------------------------------------------------------------------------
 
 
@@ -406,48 +403,19 @@ def test_managed_trace_writer_shutdown_is_bounded_for_stalled_worker():
     assert elapsed < 1.0, "shutdown must return within bounded timeout even when a worker is stalled"
 
 
-def test_external_client_flush_is_bounded_for_stalled_exporter():
-    release = threading.Event()
-    registry = ExternalTraceClientRegistry()
-
-    class _StalledLangfuseClient:
-        def flush(self) -> None:
-            release.wait(10.0)
-
-    client = _StalledLangfuseClient()
-    registry.register(client)
-
-    t0 = time.monotonic()
-    ok = registry.flush_all(timeout=0.15)
-    elapsed = time.monotonic() - t0
-    release.set()
-
-    assert ok is False
-    assert elapsed < 1.0, "external client flush must not hang shutdown indefinitely"
-
-
 # ---------------------------------------------------------------------------
-# 6. FastAPI lifespan teardown drains local writer and flushes external clients
+# 6. FastAPI lifespan teardown drains local writer and flushes Langfuse
 # ---------------------------------------------------------------------------
 
 
-def test_fastapi_lifespan_drains_trace_writer_and_flushes_external_clients(monkeypatch):
+def test_fastapi_lifespan_drains_trace_writer_and_flushes_langfuse(monkeypatch):
     drained_items: list[str] = []
-    langsmith_flushed: list[float | None] = []
     langfuse_flushed: list[bool] = []
 
-    class _FakeLangSmithClient:
-        def flush(self, timeout: float | None = None) -> None:
-            langsmith_flushed.append(timeout)
+    def _spy_flush_and_shutdown_langfuse() -> None:
+        langfuse_flushed.append(True)
 
-    class _FakeLangfuseClient:
-        def flush(self) -> None:
-            langfuse_flushed.append(True)
-
-    ls_client = _FakeLangSmithClient()
-    lf_client = _FakeLangfuseClient()
-    register_external_trace_client(ls_client)
-    register_external_trace_client(lf_client)
+    monkeypatch.setattr("main.flush_and_shutdown_langfuse", _spy_flush_and_shutdown_langfuse)
 
     fake_kb = MagicMock()
     fake_kb.startup = AsyncMock()
@@ -460,20 +428,14 @@ def test_fastapi_lifespan_drains_trace_writer_and_flushes_external_clients(monke
         time.sleep(0.05)
         drained_items.append("persisted")
 
-    try:
-        with TestClient(app) as client:
-            resp = client.get("/health")
-            assert resp.status_code == 200
-            assert submit_trace_task(_delayed_local_write) is True
-        # Exiting TestClient runs FastAPI lifespan teardown
-        assert drained_items == ["persisted"], "lifespan shutdown must drain queued local trace writes"
-        assert len(langsmith_flushed) == 1, "lifespan shutdown must flush registered LangSmith client"
-        assert langsmith_flushed[0] is not None and langsmith_flushed[0] > 0
-        assert langfuse_flushed == [True], "lifespan shutdown must flush registered Langfuse client"
-        fake_kb.close.assert_awaited_once()
-    finally:
-        unregister_external_trace_client(ls_client)
-        unregister_external_trace_client(lf_client)
+    with TestClient(app) as client:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert submit_trace_task(_delayed_local_write) is True
+    # Exiting TestClient runs FastAPI lifespan teardown
+    assert drained_items == ["persisted"], "lifespan shutdown must drain queued local trace writes"
+    assert langfuse_flushed == [True], "lifespan shutdown must flush and shut down Langfuse"
+    fake_kb.close.assert_awaited_once()
 
 
 def test_sanitize_trace_payload_accepts_workspace_id():

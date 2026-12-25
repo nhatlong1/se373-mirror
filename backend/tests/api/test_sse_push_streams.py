@@ -633,7 +633,6 @@ async def test_sse_delivery_worker_graceful_shutdown_drains_queued_items(
     monkeypatch.setattr("main.verify_langfuse_auth", lambda: False)
     monkeypatch.setattr("main.shutdown_trace_writer", lambda: None)
     monkeypatch.setattr("main.flush_and_shutdown_langfuse", lambda: None)
-    monkeypatch.setattr("main.flush_external_trace_clients", lambda: None)
     monkeypatch.setattr(app.state, "knowledge_service", _NoopKnowledgeService(), raising=False)
 
     singleton = get_sse_delivery_worker()
