@@ -108,8 +108,7 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
 1. Tab **📊 Thống kê**, chọn 7/14/30/90 ngày: số lượt, hội thoại, độ trễ TB và p95, token, chi phí; biểu đồ theo ngày (rê chuột để
    xem số); các bảng theo UC, nhánh xử lý, ý định, reviewer, nhân viên duyệt, ticket.
 2. Tab "Đánh giá" (dashboard eval) đã gỡ khỏi giao diện portal (#94). Kết quả eval vẫn chạy bằng
-   `backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline` và nằm ở `evals/results/`; API `/portal/evals`
-   vẫn giữ.
+   `backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline` và nằm ở `evals/results/`.
 
 ### K6 — S11: trace explorer hiển thị trace 6 UC, từ chối workspace khác
 
