@@ -25,6 +25,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -41,18 +42,21 @@ from pydantic import ConfigDict, Field, ValidationError
 from core.base_schema import BaseSchema
 from core.config import UC02_TOOL_NAMES, current_date, load_agent_config, load_brand_voice
 from core.llm import build_chat_model
+from core.logging import with_current_context
 from observability.middleware import get_trace_handler, propagate_config, supports_kwarg
 from services.knowledge.citation import (
     CitationVerificationResult,
     CitationVerifier,
     CitedAnswerDraft,
 )
+from services.knowledge.index_cache import register_index_invalidation_hook
 from services.knowledge.retriever import KnowledgeRetriever
 from services.knowledge.schemas import (
     ChunkMetadata,
     DirectoryIndex,
     DocumentMetadata,
     DocumentState,
+    IndexDocumentEntry,
     QueryStatus,
     RetrievedChunk,
 )
@@ -378,16 +382,27 @@ class _CatalogCacheEntry(BaseSchema):
     entries: list[DocumentCatalogEntry]
 
 
-_CATALOG_CACHE: dict[tuple[int, str], _CatalogCacheEntry] = {}
+_CatalogCacheKey = tuple[str, str] | tuple[str, int, str]
+_CATALOG_CACHE: dict[_CatalogCacheKey, _CatalogCacheEntry] = {}
 _CATALOG_CACHE_LOCK = threading.Lock()
 
 
-@lru_cache(maxsize=1)
-def _shared_document_store() -> DocumentStoreProtocol:
-    """One fail-fast S3 DocumentStore client shared by every chat turn."""
-    from services.knowledge.document_store import DocumentStore
+def _invalidate_catalog_cache(workspace_id: str, store: Any | None = None) -> None:
+    """Evict cached Document Catalog entries for a workspace on DocumentStore index writes."""
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE.pop(("shared", workspace_id), None)
+        if store is not None:
+            _CATALOG_CACHE.pop(("store", id(store), workspace_id), None)
 
-    return DocumentStore(timeout=1.5, max_attempts=1)
+
+register_index_invalidation_hook(_invalidate_catalog_cache)
+
+
+def _shared_document_store() -> DocumentStoreProtocol:
+    """One fail-fast S3 DocumentStore client shared across UC-02 FAQ and orchestrator turns."""
+    from services.knowledge.document_store import get_shared_document_store
+
+    return get_shared_document_store()
 
 
 def _default_document_store() -> DocumentStoreProtocol | None:
@@ -411,33 +426,54 @@ def _catalog_from_document_store(
     workspace_id: str,
 ) -> list[DocumentCatalogEntry]:
     """Read active workspace documents and metadata synchronously with zero LLM calls."""
+    from services.knowledge.document_store import (
+        DEFAULT_S3_READ_CONCURRENCY,
+        DocumentStore,
+        is_shared_document_store,
+    )
+
+    is_shared = is_shared_document_store(document_store)
+    is_real_store = isinstance(document_store, DocumentStore)
+    cache_key: _CatalogCacheKey = ("shared", workspace_id) if is_shared else ("store", id(document_store), workspace_id)
+    now = time.monotonic()
+
+    if is_shared or is_real_store:
+        with _CATALOG_CACHE_LOCK:
+            cached = _CATALOG_CACHE.get(cache_key)
+            if (
+                cached is not None
+                and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
+                and now < cached.expires_at
+            ):
+                return list(cached.entries)
+
     directory_index = document_store.get_index(workspace_id)
     active_items = [item for item in directory_index.documents if item.state == DocumentState.ACTIVE]
     active_fingerprint = tuple(
         sorted((item.doc_id, item.doc_key, item.active_version, item.updated_at) for item in active_items)
     )
-    cache_key = (id(document_store), workspace_id)
     now = time.monotonic()
     with _CATALOG_CACHE_LOCK:
         cached = _CATALOG_CACHE.get(cache_key)
         if (
             cached is not None
-            and (cached.store_ref is None or cached.store_ref() is document_store)
+            and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
             and cached.index_updated_at == directory_index.updated_at
             and cached.active_fingerprint == active_fingerprint
-            and now < cached.expires_at
+            and (is_shared or is_real_store or now < cached.expires_at)
         ):
+            if is_shared or is_real_store:
+                _CATALOG_CACHE[cache_key] = cached.model_copy(update={"expires_at": now + CATALOG_CACHE_TTL_SECONDS})
             return list(cached.entries)
 
-    entries: list[DocumentCatalogEntry] = []
-    had_error = False
-    for item in active_items:
+    def _load_entry(item: IndexDocumentEntry) -> tuple[DocumentCatalogEntry, bool]:
         meta: DocumentMetadata | None = None
+        item_had_error = False
         if item.active_version >= 1:
             try:
                 meta = document_store.get_version_metadata(workspace_id, item.doc_key, item.active_version)
             except Exception as exc:  # noqa: BLE001 - isolate single-document metadata failure
-                had_error = True
+                item_had_error = True
                 logger.warning(
                     "UC-02 failed to load document metadata ws=%s doc_id=%s v=%d: %s",
                     workspace_id,
@@ -447,31 +483,53 @@ def _catalog_from_document_store(
                     exc_info=True,
                 )
         if meta is None:
-            entries.append(
+            return (
                 DocumentCatalogEntry(
                     doc_id=item.doc_id,
                     title=item.doc_id,
                     doc_type="unknown",
                     chunk_count=None,
-                )
+                ),
+                item_had_error,
             )
-            continue
-        entries.append(
+        return (
             DocumentCatalogEntry(
                 doc_id=item.doc_id,
                 title=meta.title,
                 doc_type=str(meta.doc_type),
                 chunk_count=meta.chunk_count,
-            )
+            ),
+            item_had_error,
         )
+
+    raw_pool_cap = getattr(document_store, "max_pool_connections", DEFAULT_S3_READ_CONCURRENCY)
+    try:
+        resolved_pool_cap = max(1, int(raw_pool_cap))
+    except (TypeError, ValueError):
+        resolved_pool_cap = DEFAULT_S3_READ_CONCURRENCY
+
+    fetchable_count = sum(1 for item in active_items if item.active_version >= 1)
+    worker_count = min(fetchable_count, DEFAULT_S3_READ_CONCURRENCY, resolved_pool_cap)
+    if worker_count <= 1:
+        results = [_load_entry(item) for item in active_items]
+    else:
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="uc02-catalog-meta",
+        ) as pool:
+            futures = [pool.submit(with_current_context(_load_entry, item)) for item in active_items]
+            results = [future.result() for future in futures]
+
+    entries = [entry for entry, _ in results]
+    had_error = any(item_error for _, item_error in results)
     entries.sort(key=lambda e: e.doc_id)
     if not had_error:
         with _CATALOG_CACHE_LOCK:
             _CATALOG_CACHE[cache_key] = _CatalogCacheEntry(
-                store_ref=_weak_store_ref(document_store),
+                store_ref=None if is_shared else _weak_store_ref(document_store),
                 index_updated_at=directory_index.updated_at,
                 active_fingerprint=active_fingerprint,
-                expires_at=now + CATALOG_CACHE_TTL_SECONDS,
+                expires_at=time.monotonic() + CATALOG_CACHE_TTL_SECONDS,
                 entries=list(entries),
             )
     return entries

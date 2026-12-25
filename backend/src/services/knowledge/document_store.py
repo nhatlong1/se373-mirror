@@ -28,6 +28,11 @@ from botocore.exceptions import ClientError
 
 from core.config import WORKSPACE_ID_RE, get_settings
 from core.logging import with_current_context
+from services.knowledge.index_cache import (
+    DocumentIndexCache,
+    get_shared_index_cache,
+    notify_index_invalidated,
+)
 from services.knowledge.schemas import (
     AuditEvent,
     AuditEventType,
@@ -222,6 +227,8 @@ class DocumentStore:
     WORKSPACE_BUCKET_PREFIX: str = "ws-"
     DEFAULT_TIMEOUT: float = 30.0
     DEFAULT_MAX_ATTEMPTS: int = 3
+    _index_cache: DocumentIndexCache | None = None
+    _use_shared_index_cache: bool = False
 
     def __init__(
         self,
@@ -273,6 +280,25 @@ class DocumentStore:
             ),
         )
         self._s3.meta.events.register("needs-retry.s3.*", self._on_s3_retry)
+        self._index_cache: DocumentIndexCache | None = None
+        self._use_shared_index_cache: bool = False
+
+    def _get_active_index_cache(self) -> DocumentIndexCache | None:
+        """Return the index cache bound to this store, or None for uncached direct S3 reads."""
+        if self._index_cache is not None:
+            return self._index_cache
+        if self._use_shared_index_cache:
+            return get_shared_index_cache()
+        return None
+
+    def _invalidate_index_caches(self, workspace_id: str) -> None:
+        """Invalidate local L1, shared L1/Valkey L2, and registered catalog caches after index writes."""
+        if self._index_cache is not None:
+            self._index_cache.invalidate(workspace_id)
+        shared_cache = get_shared_index_cache()
+        if shared_cache is not self._index_cache:
+            shared_cache.invalidate(workspace_id)
+        notify_index_invalidated(workspace_id, self)
 
     def _on_s3_retry(
         self,
@@ -626,6 +652,22 @@ class DocumentStore:
                 fetched = [future.result() for future in futures]
         return [meta for meta in fetched if meta is not None]
 
+    def _get_index_from_s3(self, workspace_id: str) -> DirectoryIndex:
+        """Fetch and parse workspace index.json directly from S3 without a head_bucket pre-check."""
+        now_iso = datetime.now(UTC).isoformat()
+        bucket = self.get_workspace_bucket(workspace_id)
+        key = self.get_index_key()
+        try:
+            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            raw = resp["Body"].read().decode("utf-8")
+            return DirectoryIndex.model_validate_json(raw)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchBucket", "NoSuchKey", "NotFound") or status_code == 404:
+                return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
+            raise
+
     def get_index(self, workspace_id: str) -> DirectoryIndex:
         """Fetch and parse workspace index.json, returning an empty index if missing.
 
@@ -636,22 +678,19 @@ class DocumentStore:
             Parsed DirectoryIndex, or an empty index when the bucket or object is missing.
 
         Raises:
-            ClientError: If S3 returns an error other than object-not-found.
+            ClientError: If S3 returns an error other than bucket/object-not-found.
         """
-        now_iso = datetime.now(UTC).isoformat()
-        if not self.is_bucket_exists(workspace_id):
-            return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
-        bucket = self.get_workspace_bucket(workspace_id)
-        key = self.get_index_key()
-        try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
-            raw = resp["Body"].read().decode("utf-8")
-            return DirectoryIndex.model_validate_json(raw)
-        except ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in ("404", "NoSuchKey", "NotFound"):
-                return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
-            raise
+        validate_workspace_id(workspace_id)
+        cache = self._get_active_index_cache()
+        if cache is not None:
+            cached = cache.get(workspace_id)
+            if cached is not None:
+                return cached
+
+        directory_index = self._get_index_from_s3(workspace_id)
+        if cache is not None:
+            cache.set(workspace_id, directory_index)
+        return directory_index
 
     @staticmethod
     def _should_skip_index_upsert(existing: IndexDocumentEntry, entry: IndexDocumentEntry) -> bool:
@@ -692,6 +731,9 @@ class DocumentStore:
             now_iso: ISO timestamp recorded for the mutation.
         """
         with get_workspace_index_lock(workspace_id):
+            cache = self._get_active_index_cache()
+            if cache is not None:
+                cache.invalidate_l1(workspace_id)
             directory_index = self.get_index(workspace_id)
             existing = next(
                 (d for d in directory_index.documents if d.doc_key == entry.doc_key),
@@ -712,6 +754,7 @@ class DocumentStore:
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
                 ContentType="application/json",
             )
+            self._invalidate_index_caches(workspace_id)
 
     def batch_upsert_index_entries(
         self,
@@ -739,6 +782,9 @@ class DocumentStore:
         resolved_now = now_iso or datetime.now(UTC).isoformat()
 
         with get_workspace_index_lock(workspace_id):
+            cache = self._get_active_index_cache()
+            if cache is not None:
+                cache.invalidate_l1(workspace_id)
             directory_index = self.get_index(workspace_id)
             by_key: dict[str, IndexDocumentEntry] = {d.doc_key: d for d in directory_index.documents}
             changed = False
@@ -762,6 +808,7 @@ class DocumentStore:
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
                 ContentType="application/json",
             )
+            self._invalidate_index_caches(workspace_id)
 
     def _remove_index_entry(self, bucket: str, workspace_id: str, doc_key: str, now_iso: str) -> None:
         """Remove a document entry from index.json.
@@ -773,6 +820,9 @@ class DocumentStore:
             now_iso: ISO timestamp recorded for the mutation.
         """
         with get_workspace_index_lock(workspace_id):
+            cache = self._get_active_index_cache()
+            if cache is not None:
+                cache.invalidate_l1(workspace_id)
             directory_index = self.get_index(workspace_id)
             directory_index.documents = [d for d in directory_index.documents if d.doc_key != doc_key]
             directory_index.updated_at = now_iso
@@ -783,6 +833,7 @@ class DocumentStore:
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
                 ContentType="application/json",
             )
+            self._invalidate_index_caches(workspace_id)
 
     def _write_audit_event(self, bucket: str, doc_key: str, event: AuditEvent) -> str:
         """Write an append-only audit event to audit/{doc_key}/{utc_ts}-{event_id}.json.
@@ -1859,6 +1910,7 @@ class DocumentStore:
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
                 ContentType="application/json",
             )
+            self._invalidate_index_caches(workspace_id)
 
         return directory_index
 
@@ -1972,3 +2024,38 @@ class DocumentStore:
                 source_urls[entry.doc_id] = entry.source_url
             show_quotes[entry.doc_id] = bool(entry.show_quote)
         return source_urls, show_quotes
+
+
+_SHARED_DOCUMENT_STORE_LOCK = threading.Lock()
+_SHARED_DOCUMENT_STORE: DocumentStore | None = None
+
+
+def get_shared_document_store() -> DocumentStore:
+    """Return one shared fail-fast DocumentStore(timeout=1.5, max_attempts=1) with L1/L2 index caching."""
+    global _SHARED_DOCUMENT_STORE
+
+    cached = _SHARED_DOCUMENT_STORE
+    if cached is not None and type(cached) is DocumentStore:
+        return cached
+
+    with _SHARED_DOCUMENT_STORE_LOCK:
+        cached = _SHARED_DOCUMENT_STORE
+        if cached is not None and type(cached) is DocumentStore:
+            return cached
+        store = DocumentStore(timeout=1.5, max_attempts=1)
+        if type(store) is DocumentStore:
+            store._use_shared_index_cache = True
+            _SHARED_DOCUMENT_STORE = store
+        return store
+
+
+def is_shared_document_store(store: object) -> bool:
+    """Return True when ``store`` is the process-wide shared fail-fast DocumentStore singleton."""
+    return store is not None and store is _SHARED_DOCUMENT_STORE
+
+
+def reset_shared_document_store() -> None:
+    """Reset the shared fail-fast DocumentStore singleton (intended for tests)."""
+    global _SHARED_DOCUMENT_STORE
+    with _SHARED_DOCUMENT_STORE_LOCK:
+        _SHARED_DOCUMENT_STORE = None

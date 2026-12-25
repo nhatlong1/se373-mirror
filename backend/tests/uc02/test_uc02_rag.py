@@ -2673,3 +2673,259 @@ def test_retrieval_loop_breaks_after_two_consecutive_unproductive_steps(tool_nam
     assert out["reason"] == expected_reason
     assert out["retrieval_rounds"] == 0
     assert out["read_chunks_used"] == 0
+
+
+def test_resolve_citation_settings_reuses_shared_store_and_avoids_warm_s3_rpcs(monkeypatch):
+    """Regression: _resolve_citation_settings & _resolve_source_urls reuse 1 DocumentStore and issue 0 warm S3 RPCs."""
+    from unittest.mock import patch
+
+    import boto3
+
+    from agents.orchestrator.uc02 import _resolve_citation_settings, _resolve_source_urls
+    from agents.uc02_faq.agent import _shared_document_store
+    from services.knowledge.document_store import (
+        DocumentStore,
+        reset_shared_document_store,
+    )
+    from services.knowledge.index_cache import reset_shared_index_cache
+    from services.knowledge.schemas import DirectoryIndex, IndexDocumentEntry
+
+    reset_shared_document_store()
+    reset_shared_index_cache()
+
+    ws = "ws-shared-citations"
+    created_clients = 0
+    s3_ops: list[str] = []
+
+    class _CountingS3:
+        class _Meta:
+            class _Events:
+                def register(self, *_args, **_kwargs):
+                    pass
+
+            events = _Events()
+
+        meta = _Meta()
+
+        def __init__(self) -> None:
+            self._payload = (
+                DirectoryIndex(
+                    workspace_id=ws,
+                    updated_at="2026-12-24T00:00:00Z",
+                    documents=[
+                        IndexDocumentEntry(
+                            doc_id="01-policy.md",
+                            doc_key=DocumentStore.get_doc_key("01-policy.md"),
+                            state=DocumentState.ACTIVE,
+                            active_version=1,
+                            latest_version=1,
+                            updated_at="2026-12-24T00:00:00Z",
+                            source_url="https://example.com/policy",
+                            show_quote=False,
+                        )
+                    ],
+                )
+                .model_dump_json()
+                .encode("utf-8")
+            )
+
+        def head_bucket(self, **_kwargs):
+            s3_ops.append("head_bucket")
+            raise AssertionError("head_bucket must not be called by get_index")
+
+        def get_object(self, **_kwargs):
+            s3_ops.append("get_object")
+
+            class _Body:
+                def __init__(self, data: bytes) -> None:
+                    self._data = data
+
+                def read(self) -> bytes:
+                    return self._data
+
+            return {"Body": _Body(self._payload)}
+
+    counting_s3 = _CountingS3()
+
+    def _fake_boto3_client(*_args, **_kwargs):
+        nonlocal created_clients
+        created_clients += 1
+        return counting_s3
+
+    try:
+        with patch.object(boto3, "client", side_effect=_fake_boto3_client):
+            for _ in range(10):
+                urls, quotes = _resolve_citation_settings(ws)
+                assert urls == {"01-policy.md": "https://example.com/policy"}
+                assert quotes == {"01-policy.md": False}
+            assert _resolve_source_urls(ws) == {"01-policy.md": "https://example.com/policy"}
+            shared_from_agent = _shared_document_store()
+
+        assert created_clients == 1
+        assert s3_ops == ["get_object"]
+        assert isinstance(shared_from_agent, DocumentStore)
+        assert shared_from_agent._s3 is counting_s3
+    finally:
+        reset_shared_document_store()
+        reset_shared_index_cache()
+
+
+def test_warm_catalog_hit_skips_get_index_and_invalidates_on_document_store_write(fake_s3):
+    """Regression: warm _catalog_from_document_store hits must not call get_index, and writes invalidate cache."""
+    from agents.uc02_faq.agent import _CATALOG_CACHE, _catalog_from_document_store
+    from services.knowledge.document_store import DocumentStore
+
+    ws = "ws-warm-catalog"
+    store_a = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store_a._s3 = fake_s3  # type: ignore[assignment]
+    store_a.store_document(ws, "01-pricing.md", 1, "01-pricing.md", b"# Pricing", "tester", title="Bảng giá")
+    store_a.record_indexed(ws, "01-pricing.md", 1, 2, "tester")
+
+    get_index_calls = 0
+    orig_get_index = store_a.get_index
+
+    def counting_get_index(workspace_id: str):
+        nonlocal get_index_calls
+        get_index_calls += 1
+        return orig_get_index(workspace_id)
+
+    store_a.get_index = counting_get_index  # type: ignore[method-assign]
+
+    try:
+        # Cold miss calls get_index once
+        entries_1 = _catalog_from_document_store(store_a, ws)
+        assert [e.doc_id for e in entries_1] == ["01-pricing.md"]
+        assert entries_1[0].title == "Bảng giá"
+        assert get_index_calls == 1
+
+        # Warm hit within TTL must NOT call get_index at all
+        entries_2 = _catalog_from_document_store(store_a, ws)
+        assert entries_2 == entries_1
+        assert get_index_calls == 1
+
+        # Store-scoped isolation: a second injected DocumentStore does not reuse store_a's catalog entry
+        store_b = DocumentStore(
+            endpoint_url="http://fake-s3:8333",
+            access_key="fake-key",
+            secret_key="fake-secret",  # pragma: allowlist secret
+            region_name="us-east-1",
+        )
+        store_b._s3 = fake_s3  # type: ignore[assignment]
+        b_calls = 0
+        orig_b_get_index = store_b.get_index
+
+        def counting_b_get_index(workspace_id: str):
+            nonlocal b_calls
+            b_calls += 1
+            return orig_b_get_index(workspace_id)
+
+        store_b.get_index = counting_b_get_index  # type: ignore[method-assign]
+        _catalog_from_document_store(store_b, ws)
+        assert b_calls == 1
+
+        # Index mutation on store_a invalidates its catalog cache
+        store_a.store_document(ws, "02-policy.md", 1, "02-policy.md", b"# Policy", "tester", title="Chính sách")
+        store_a.record_indexed(ws, "02-policy.md", 1, 4, "tester")
+        entries_3 = _catalog_from_document_store(store_a, ws)
+        assert [e.doc_id for e in entries_3] == ["01-pricing.md", "02-policy.md"]
+    finally:
+        _CATALOG_CACHE.clear()
+
+
+def test_cold_catalog_miss_parallelizes_metadata_reads_and_isolates_failures():
+    """Regression: cold catalog misses must fetch get_version_metadata concurrently and isolate single-doc errors."""
+    import threading
+
+    from agents.uc02_faq.agent import _CATALOG_CACHE, _catalog_from_document_store
+    from services.knowledge.schemas import DirectoryIndex, DocumentMetadata, IndexDocumentEntry
+
+    ws = "ws-parallel-catalog"
+    doc_ids = [f"doc-{i:02d}.md" for i in range(8)]
+    barrier = threading.Barrier(4)
+    in_flight = 0
+    max_in_flight = 0
+    in_flight_lock = threading.Lock()
+    failed_doc = "doc-03.md"
+
+    class _ParallelProbeStore:
+        max_pool_connections = 10
+
+        def __init__(self) -> None:
+            self.index = DirectoryIndex(
+                workspace_id=ws,
+                updated_at="2026-12-24T00:00:00Z",
+                documents=[
+                    IndexDocumentEntry(
+                        doc_id=doc_id,
+                        doc_key=hashlib.sha256(doc_id.encode("utf-8")).hexdigest(),
+                        state=DocumentState.ACTIVE,
+                        active_version=1,
+                        latest_version=1,
+                        updated_at="2026-12-24T00:00:00Z",
+                    )
+                    for doc_id in reversed(doc_ids)
+                ],
+            )
+            self.by_key = {e.doc_key: e.doc_id for e in self.index.documents}
+            self.meta_calls = 0
+            self.fail_enabled = False
+
+        def get_index(self, workspace_id: str) -> DirectoryIndex:
+            assert workspace_id == ws
+            return self.index
+
+        def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata:
+            nonlocal in_flight, max_in_flight
+            with in_flight_lock:
+                self.meta_calls += 1
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+            try:
+                if not self.fail_enabled:
+                    # Blocks until 4 workers run simultaneously; fails immediately if executed sequentially.
+                    barrier.wait(timeout=2.0)
+                doc_id = self.by_key[doc_key]
+                if self.fail_enabled and doc_id == failed_doc:
+                    raise RuntimeError("corrupt meta.json")
+                return DocumentMetadata(
+                    doc_id=doc_id,
+                    doc_key=doc_key,
+                    version=version,
+                    filename=doc_id,
+                    doc_type=DocType.MARKDOWN,
+                    title=f"Title {doc_id}",
+                    sha256="0" * 64,
+                    size_bytes=10,
+                    chunk_count=2,
+                    content_key=f"documents/{doc_key}/versions/{version:06d}/content",
+                    created_at="2026-12-24T00:00:00Z",
+                    created_by="tester",
+                )
+            finally:
+                with in_flight_lock:
+                    in_flight -= 1
+
+    probe = _ParallelProbeStore()
+    try:
+        entries = _catalog_from_document_store(probe, ws)
+        assert [e.doc_id for e in entries] == doc_ids
+        assert [e.title for e in entries] == [f"Title {doc_id}" for doc_id in doc_ids]
+        assert max_in_flight >= 4
+
+        # Single-document failure produces fallback entry and does not cache partial result
+        _CATALOG_CACHE.clear()
+        probe.fail_enabled = True
+        partial = _catalog_from_document_store(probe, ws)
+        assert [e.doc_id for e in partial] == doc_ids
+        failed_entry = next(e for e in partial if e.doc_id == failed_doc)
+        assert failed_entry.title == failed_doc
+        assert failed_entry.doc_type == "unknown"
+        assert failed_entry.chunk_count is None
+        assert ("store", id(probe), ws) not in _CATALOG_CACHE
+    finally:
+        _CATALOG_CACHE.clear()

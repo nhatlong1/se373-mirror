@@ -1397,3 +1397,197 @@ def test_deferred_index_update_and_collector_on_store_and_record_indexed(
     assert idx.documents[0].doc_id == "guide.md"
     assert idx.documents[0].state == DocumentState.ACTIVE
     assert idx.documents[0].active_version == 1
+
+
+def test_get_index_skips_head_bucket_and_handles_missing_errors(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """Regression: get_index must call get_object directly without head_bucket and return empty on 404/missing."""
+    ws = "ws-no-head-bucket"
+
+    with patch.object(fake_s3, "head_bucket", side_effect=AssertionError("head_bucket must not be called")):
+        # Missing bucket returns empty DirectoryIndex without head_bucket
+        empty_idx = doc_store.get_index(ws)
+        assert empty_idx.workspace_id == ws
+        assert empty_idx.documents == []
+
+        # Missing object in existing bucket returns empty DirectoryIndex without head_bucket
+        bucket = doc_store.get_workspace_bucket(ws)
+        fake_s3.create_bucket(Bucket=bucket)
+        empty_idx_2 = doc_store.get_index(ws)
+        assert empty_idx_2.documents == []
+
+    # Existing index.json is read in a single get_object call without head_bucket
+    doc_store.store_document(ws, "policy.md", 1, "policy.md", b"# Policy", "tester")
+    with patch.object(fake_s3, "head_bucket", side_effect=AssertionError("head_bucket must not be called")):
+        loaded = doc_store.get_index(ws)
+        assert [d.doc_id for d in loaded.documents] == ["policy.md"]
+
+    # Explicit ClientError codes: 404, NoSuchBucket, NoSuchKey, NotFound
+    for code, status in (
+        ("NoSuchBucket", 404),
+        ("NoSuchKey", 404),
+        ("NotFound", 404),
+        ("404", 404),
+        ("UnknownCode", 404),
+    ):
+        err = ClientError(
+            {"Error": {"Code": code, "Message": "missing"}, "ResponseMetadata": {"HTTPStatusCode": status}},
+            "GetObject",
+        )
+        with patch.object(fake_s3, "get_object", side_effect=err):
+            idx = doc_store.get_index(ws)
+            assert idx.workspace_id == ws
+            assert idx.documents == []
+
+
+class _FakeValkeyClient:
+    """Minimal in-memory Valkey double for testing L2 index cache roundtrips and invalidations."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+        self.get_calls = 0
+        self.setex_calls = 0
+        self.delete_calls = 0
+
+    def get(self, key: str) -> str | None:
+        self.get_calls += 1
+        return self.data.get(key)
+
+    def setex(self, key: str, _ttl: int, value: str) -> bool:
+        self.setex_calls += 1
+        self.data[key] = value
+        return True
+
+    def delete(self, key: str) -> int:
+        self.delete_calls += 1
+        return 1 if self.data.pop(key, None) is not None else 0
+
+
+def test_index_cache_l1_valkey_l2_and_write_invalidations(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """Verify L1 hit, Valkey L2 hit after L1 clear (0 S3 RPCs), and invalidation across all 4 index write paths."""
+    from services.knowledge.index_cache import DocumentIndexCache, index_cache_key
+
+    ws = "ws-valkey-l2"
+    doc_store.store_document(ws, "faq.md", 1, "faq.md", b"# FAQ", "tester")
+
+    fake_valkey = _FakeValkeyClient()
+    cache = DocumentIndexCache(client=fake_valkey, ttl_seconds=60.0)
+    doc_store._index_cache = cache
+    valkey_key = index_cache_key(ws)
+
+    get_obj_calls = 0
+    orig_get_object = fake_s3.get_object
+
+    def counting_get_object(*args, **kwargs):
+        nonlocal get_obj_calls
+        if kwargs.get("Key") == "index.json":
+            get_obj_calls += 1
+        return orig_get_object(*args, **kwargs)
+
+    fake_s3.get_object = counting_get_object  # type: ignore[method-assign]
+
+    # 1. Cold read hits S3 once and populates L1 + Valkey L2
+    idx1 = doc_store.get_index(ws)
+    assert [d.doc_id for d in idx1.documents] == ["faq.md"]
+    assert get_obj_calls == 1
+    assert valkey_key in fake_valkey.data
+
+    # 2. Warm L1 hit issues 0 S3 RPCs and 0 additional Valkey reads
+    valkey_gets_before = fake_valkey.get_calls
+    idx2 = doc_store.get_index(ws)
+    assert [d.doc_id for d in idx2.documents] == ["faq.md"]
+    assert get_obj_calls == 1
+    assert fake_valkey.get_calls == valkey_gets_before
+
+    # 3. Clearing L1 (simulating a second worker process) reads from Valkey L2 with 0 S3 RPCs
+    cache.clear_l1()
+    idx3 = doc_store.get_index(ws)
+    assert [d.doc_id for d in idx3.documents] == ["faq.md"]
+    assert get_obj_calls == 1
+    assert fake_valkey.get_calls == valkey_gets_before + 1
+
+    # 4. _upsert_index_entry deletes Valkey key and evicts L1
+    bucket = doc_store.get_workspace_bucket(ws)
+    entry2 = IndexDocumentEntry(
+        doc_id="shipping.md",
+        doc_key=doc_store.get_doc_key("shipping.md"),
+        state=DocumentState.ACTIVE,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-12-24T00:00:01Z",
+    )
+    doc_store._upsert_index_entry(bucket, ws, entry2, "2026-12-24T00:00:01Z")
+    assert valkey_key not in fake_valkey.data
+
+    # Re-populate cache, then verify batch_upsert_index_entries invalidates Valkey
+    assert len(doc_store.get_index(ws).documents) == 2
+    assert valkey_key in fake_valkey.data
+    entry3 = IndexDocumentEntry(
+        doc_id="returns.md",
+        doc_key=doc_store.get_doc_key("returns.md"),
+        state=DocumentState.ACTIVE,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-12-24T00:00:02Z",
+    )
+    doc_store.batch_upsert_index_entries(ws, [entry3], now_iso="2026-12-24T00:00:02Z")
+    assert valkey_key not in fake_valkey.data
+
+    # Re-populate cache, then verify _remove_index_entry invalidates Valkey
+    assert len(doc_store.get_index(ws).documents) == 3
+    assert valkey_key in fake_valkey.data
+    doc_store._remove_index_entry(bucket, ws, entry3.doc_key, "2026-12-24T00:00:03Z")
+    assert valkey_key not in fake_valkey.data
+
+    # Re-populate cache, then verify rebuild_index invalidates Valkey
+    assert len(doc_store.get_index(ws).documents) == 2
+    assert valkey_key in fake_valkey.data
+    doc_store.rebuild_index(ws)
+    assert valkey_key not in fake_valkey.data
+
+
+def test_index_cache_valkey_errors_fail_open(
+    doc_store: DocumentStore,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Regression: Valkey connection errors, invalid URLs, and corrupt payloads must never break get_index."""
+    from services.knowledge.index_cache import DocumentIndexCache, index_cache_key
+
+    ws = "ws-valkey-failopen"
+    doc_store.store_document(ws, "guide.md", 1, "guide.md", b"# Guide", "tester")
+
+    # 1. Invalid URL falls back cleanly to L1-only cache
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.index_cache"):
+        caplog.clear()
+        fallback_cache = DocumentIndexCache.from_url("not-a-valid-scheme://bad")
+        assert fallback_cache.enabled is False
+        assert any(r.levelno == logging.WARNING and r.exc_info for r in caplog.records)
+
+    # 2. Broken Valkey client (get/setex/delete all raise) never breaks get_index or writes
+    broken_valkey = MagicMock()
+    broken_valkey.get.side_effect = ConnectionError("valkey down")
+    broken_valkey.setex.side_effect = ConnectionError("valkey down")
+    broken_valkey.delete.side_effect = ConnectionError("valkey down")
+    doc_store._index_cache = DocumentIndexCache(client=broken_valkey, ttl_seconds=60.0)
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.index_cache"):
+        caplog.clear()
+        idx = doc_store.get_index(ws)
+        assert [d.doc_id for d in idx.documents] == ["guide.md"]
+        doc_store.rebuild_index(ws)
+        assert any("Valkey index cache read failed" in r.getMessage() and r.exc_info for r in caplog.records)
+        assert any("Valkey index cache write failed" in r.getMessage() and r.exc_info for r in caplog.records)
+        assert any("Valkey index cache invalidation failed" in r.getMessage() and r.exc_info for r in caplog.records)
+
+    # 3. Corrupt JSON in Valkey is evicted and falls back to S3
+    corrupt_valkey = _FakeValkeyClient()
+    corrupt_valkey.data[index_cache_key(ws)] = "{not-valid-json"
+    doc_store._index_cache = DocumentIndexCache(client=corrupt_valkey, ttl_seconds=60.0)
+    idx2 = doc_store.get_index(ws)
+    assert [d.doc_id for d in idx2.documents] == ["guide.md"]
+    assert corrupt_valkey.delete_calls == 1
