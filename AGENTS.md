@@ -99,6 +99,21 @@ For quick local checks without Docker (matching the `validate-portainer-gitops` 
 python3 deploy/validate_portainer_gitops.py
 ```
 
+## Backend Infrastructure Compose Validation
+
+Run backend infrastructure Compose validation from the repository root (matching the `validate-backend-compose` job in `.github/workflows/ci.yml`, which runs on pull requests and pushes to `staging` and `main`):
+
+```bash
+pip install -r .github/requirements-gitops.txt
+python3 backend/scripts/validate_backend_compose.py --require-docker
+```
+
+For quick local checks without Docker (matching the `validate-backend-compose` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks when Docker is unavailable and run YAML hardening, digest pinning, and `backend/deployment.env.example` parity validation:
+
+```bash
+python3 backend/scripts/validate_backend_compose.py
+```
+
 ## Frontend Verification (CI Suite)
 
 Quick local lint and typecheck commands from the repository root (matching the `frontend-lint` and `frontend-typecheck` pre-commit hooks):
