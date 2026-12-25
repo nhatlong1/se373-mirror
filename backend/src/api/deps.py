@@ -84,6 +84,7 @@ def get_widget_session_token(
 
 
 def require_widget_session(
+    request: Request,
     token: Annotated[str | None, Depends(get_widget_session_token)],
 ) -> WidgetSessionClaims:
     """Verify signed widget session token, workspace active key state, expiration, and channel scope."""
@@ -93,6 +94,7 @@ def require_widget_session(
         )
     claims = verify_widget_session_token(token)
     validate_widget_session_id(claims.session_id)
+    request.state.workspace_id = claims.workspace_id
     return claims
 
 
