@@ -230,6 +230,7 @@ export interface OperationEvent {
   error?: OperationErrorInfo | null;
   doc_state?: DocumentState | string | null;
   version?: number | null;
+  document_entry?: IndexDocumentEntry | null;
 }
 
 export interface ResolvedPortalStatus {

@@ -152,6 +152,8 @@ const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => (
 }));
 
 const ACTIVE_OP_TOAST_ID = "portal-active-op";
+const FETCH_DEBOUNCE_MS = 300;
+const FETCH_MAX_WAIT_MS = 1500;
 const emptySubscribe = () => () => {};
 
 function getUrlPortalTab(): PortalTab | null {
@@ -257,10 +259,16 @@ function PortalPageContent() {
   );
 
   const fetchSeqRef = useRef<number>(0);
+  const fetchAbortControllerRef = useRef<AbortController | null>(null);
+  const fetchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fetchMaxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sseConnectedRef = useRef<boolean>(false);
+  const needsReconnectRefreshRef = useRef<boolean>(false);
   const requestedErrorDocIdsRef = useRef<Set<string>>(new Set());
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
   const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
   const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
+  const latestEventsByDocIdRef = useRef<Map<string, OperationEvent>>(new Map());
 
   const applyTabChange = useCallback((tab: PortalTab) => {
     setSelectedTab(tab);
@@ -350,16 +358,31 @@ function PortalPageContent() {
     };
   }, [staffRedirectPending, shouldFetchInitialWorkspaces, openAuthModal, router]);
 
+  const cancelScheduledFetch = useCallback(() => {
+    if (fetchDebounceTimerRef.current !== null) {
+      clearTimeout(fetchDebounceTimerRef.current);
+      fetchDebounceTimerRef.current = null;
+    }
+    if (fetchMaxWaitTimerRef.current !== null) {
+      clearTimeout(fetchMaxWaitTimerRef.current);
+      fetchMaxWaitTimerRef.current = null;
+    }
+  }, []);
+
   // Fetch documents & hydrate persisted last_error only for has_error STORED documents via bounded batch endpoint
   const fetchDocumentsAsync = useCallback(() => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return Promise.resolve();
     }
+    fetchAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortControllerRef.current = controller;
+
     const reqSeq = ++fetchSeqRef.current;
     return portalKbService
-      .listDocuments(activeWorkspaceId)
+      .listDocuments(activeWorkspaceId, { signal: controller.signal })
       .then((idx) => {
-        if (reqSeq !== fetchSeqRef.current) return;
+        if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
         setError(null);
         setDocuments(idx.documents);
 
@@ -386,22 +409,54 @@ function PortalPageContent() {
           .getDocumentErrors(activeWorkspaceId, batchIds)
           .catch(() => ({} as Record<string, DocumentError>))
           .then((nextErrors) => {
-            if (reqSeq !== fetchSeqRef.current) return;
+            if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
             setLastErrorsByDocId(nextErrors);
           });
       })
       .catch((err: unknown) => {
-        if (reqSeq !== fetchSeqRef.current) return;
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          reqSeq !== fetchSeqRef.current
+        ) {
+          return;
+        }
         setError(
           err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
         );
       })
       .finally(() => {
+        if (fetchAbortControllerRef.current === controller) {
+          fetchAbortControllerRef.current = null;
+        }
         if (reqSeq === fetchSeqRef.current) {
           setLoading(false);
         }
       });
   }, [currentUser, activeWorkspaceId]);
+
+  const scheduleFetchDocuments = useCallback(() => {
+    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
+      return;
+    }
+    if (fetchDebounceTimerRef.current !== null) {
+      clearTimeout(fetchDebounceTimerRef.current);
+      fetchDebounceTimerRef.current = null;
+    }
+    const flush = () => {
+      cancelScheduledFetch();
+      void fetchDocumentsAsync();
+    };
+    fetchDebounceTimerRef.current = setTimeout(flush, FETCH_DEBOUNCE_MS);
+    if (fetchMaxWaitTimerRef.current === null) {
+      fetchMaxWaitTimerRef.current = setTimeout(flush, FETCH_MAX_WAIT_MS);
+    }
+  }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
+
+  const scheduleFetchDocumentsRef = useRef(scheduleFetchDocuments);
+  useEffect(() => {
+    scheduleFetchDocumentsRef.current = scheduleFetchDocuments;
+  }, [scheduleFetchDocuments]);
 
   const handleVisibleErroredDocIdsChange = useCallback(
     (visibleDocIds: string[]) => {
@@ -434,10 +489,11 @@ function PortalPageContent() {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return;
     }
+    cancelScheduledFetch();
     setLoading(true);
     setError(null);
     await fetchDocumentsAsync();
-  }, [currentUser, activeWorkspaceId, fetchDocumentsAsync]);
+  }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
 
   const docsFetchKey =
     currentUser && currentUser.role === "owner" && activeWorkspaceId
@@ -455,7 +511,12 @@ function PortalPageContent() {
   useEffect(() => {
     if (!docsFetchKey) return;
     void fetchDocumentsAsync();
-  }, [docsFetchKey, fetchDocumentsAsync]);
+    return () => {
+      cancelScheduledFetch();
+      fetchAbortControllerRef.current?.abort();
+      fetchAbortControllerRef.current = null;
+    };
+  }, [docsFetchKey, cancelScheduledFetch, fetchDocumentsAsync]);
 
   const getActiveSessionEvents = useCallback((): OperationEvent[] => {
     const active: OperationEvent[] = [];
@@ -480,6 +541,12 @@ function PortalPageContent() {
         latestEventsByOpIdRef.current.set(ev.op_id, ev);
       }
 
+      const prevDocEv = latestEventsByDocIdRef.current.get(ev.doc_id);
+      const isNewerForDoc = isNewerOperationEvent(ev, prevDocEv);
+      if (isNewerForDoc) {
+        latestEventsByDocIdRef.current.set(ev.doc_id, ev);
+      }
+
       setLatestOpsByDocId((prev) => {
         const existing = prev[ev.doc_id];
         if (!isNewerOperationEvent(ev, existing)) {
@@ -491,12 +558,26 @@ function PortalPageContent() {
         };
       });
 
-      if (isNewerForOp && (ev.doc_state || ev.version != null)) {
-        setDocuments((prev) => applyOperationEventToDocuments(prev, ev));
+      if (
+        isNewerForOp &&
+        isNewerForDoc &&
+        (ev.document_entry || ev.doc_state || ev.version != null)
+      ) {
+        setDocuments((prev) => applyOperationEventToDocuments(prev, ev, prevDocEv));
       }
 
       const upperStatus = (ev.status || "").toUpperCase();
-      if (isNewerForOp && upperStatus === "FAILED" && ev.error) {
+      const resolvedDocState = (
+        ev.document_entry?.state ||
+        ev.doc_state ||
+        ""
+      ).toUpperCase();
+      if (
+        isNewerForOp &&
+        isNewerForDoc &&
+        upperStatus === "FAILED" &&
+        (ev.error || ev.document_entry?.has_error)
+      ) {
         setLastErrorsByDocId((prev) => ({
           ...prev,
           [ev.doc_id]: {
@@ -507,8 +588,9 @@ function PortalPageContent() {
         }));
       } else if (
         isNewerForOp &&
+        isNewerForDoc &&
         upperStatus === "SUCCEEDED" &&
-        (ev.doc_state || "").toUpperCase() === "ACTIVE"
+        resolvedDocState === "ACTIVE"
       ) {
         setLastErrorsByDocId((prev) => {
           if (!(ev.doc_id in prev)) return prev;
@@ -555,11 +637,18 @@ function PortalPageContent() {
               ? formatActiveOperationsBanner(remainingActive)
               : null
           );
-          fetchDocuments();
+          if (!sseConnectedRef.current || !ev.document_entry) {
+            scheduleFetchDocuments();
+          }
         }
       }
     },
-    [activeWorkspaceId, fetchDocuments, getActiveSessionEvents, pushPortalAlert]
+    [
+      activeWorkspaceId,
+      getActiveSessionEvents,
+      pushPortalAlert,
+      scheduleFetchDocuments,
+    ]
   );
 
   const handleOperationEventRef = useRef(handleOperationEvent);
@@ -595,6 +684,9 @@ function PortalPageContent() {
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
+    latestEventsByDocIdRef.current.clear();
+    sseConnectedRef.current = false;
+    needsReconnectRefreshRef.current = false;
 
     let isDisposed = false;
 
@@ -611,11 +703,18 @@ function PortalPageContent() {
         ),
       onOpen: () => {
         if (!isDisposed) {
+          sseConnectedRef.current = true;
           setSseConnected(true);
+          if (needsReconnectRefreshRef.current) {
+            needsReconnectRefreshRef.current = false;
+            scheduleFetchDocumentsRef.current();
+          }
         }
       },
       onDisconnect: () => {
         if (!isDisposed) {
+          sseConnectedRef.current = false;
+          needsReconnectRefreshRef.current = true;
           setSseConnected(false);
         }
       },
@@ -624,6 +723,8 @@ function PortalPageContent() {
     return () => {
       isDisposed = true;
       stop();
+      sseConnectedRef.current = false;
+      needsReconnectRefreshRef.current = false;
       setSseConnected(false);
     };
   }, [currentUserId, currentUserRole, activeWorkspaceId]);
@@ -674,7 +775,9 @@ function PortalPageContent() {
           sessionActiveOpsRef.current.size
         );
         pushPortalAlert(terminalBanner.tone, terminalBanner.message);
-        fetchDocuments();
+        if (!sseConnectedRef.current || !alreadySeen.document_entry) {
+          scheduleFetchDocuments();
+        }
       }
       return;
     }
@@ -686,6 +789,10 @@ function PortalPageContent() {
     const initialEvent = createInitialQueuedEvent(handle);
     if (isNewerOperationEvent(initialEvent, alreadySeen)) {
       latestEventsByOpIdRef.current.set(handle.op_id, initialEvent);
+    }
+    const prevDocEv = latestEventsByDocIdRef.current.get(handle.doc_id);
+    if (isNewerOperationEvent(initialEvent, prevDocEv)) {
+      latestEventsByDocIdRef.current.set(handle.doc_id, initialEvent);
     }
     setLatestOpsByDocId((prev) => {
       const existing = prev[handle.doc_id];
@@ -712,7 +819,9 @@ function PortalPageContent() {
         message: initialMessage,
       });
     }
-    fetchDocuments();
+    if (!sseConnectedRef.current) {
+      scheduleFetchDocuments();
+    }
   };
 
   const applyWorkspaceChange = useCallback((wsId: string) => {
@@ -794,9 +903,13 @@ function PortalPageContent() {
     clearAlertToasts();
     setEditingDoc(null);
     setDetailDocId(null);
+    cancelScheduledFetch();
+    fetchAbortControllerRef.current?.abort();
+    fetchAbortControllerRef.current = null;
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
+    latestEventsByDocIdRef.current.clear();
     openAuthModal("login");
   };
 

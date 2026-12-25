@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,
+    IndexDocumentEntry,
     OperationEvent,
     OperationHandle,
     OperationKind,
@@ -67,6 +68,7 @@ class OperationsRegistry:
         *,
         parent_id: str | None = None,
         op_id: str | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> OperationHandle:
         """Register a new operation in the QUEUED state.
 
@@ -76,6 +78,7 @@ class OperationsRegistry:
             doc_id: Normalized path or identifier of the document.
             parent_id: Optional parent operation identifier for child tasks.
             op_id: Optional predetermined operation identifier.
+            document_entry: Optional IndexDocumentEntry snapshot for initial QUEUED event.
 
         Returns:
             OperationHandle containing initial QUEUED snapshot metadata.
@@ -100,6 +103,7 @@ class OperationsRegistry:
             stage=stages[0],
             stage_index=0,
             stage_count=len(stages),
+            document_entry=document_entry,
         )
 
         handle = OperationHandle(
@@ -354,6 +358,8 @@ class CoalescingQueue:
                         existing.stage == event.stage or (existing.progress is not None and event.progress is not None)
                     )
                 ):
+                    if event.document_entry is None and existing.document_entry is not None:
+                        event = event.model_copy(update={"document_entry": existing.document_entry})
                     self._events[idx] = event
                     return
 

@@ -11,6 +11,7 @@ from services.knowledge.schemas import (
     STAGE_SEQUENCES,
     DocumentState,
     ErrorInfo,
+    IndexDocumentEntry,
     OperationEvent,
     OperationKind,
     OperationStage,
@@ -42,6 +43,7 @@ class Reporter(Protocol):
         progress: tuple[int, int] | None = None,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> None:
         """Report a stage progression update from a worker thread.
 
@@ -50,6 +52,7 @@ class Reporter(Protocol):
             progress: Optional tuple of (current, total) progress units.
             doc_state: Optional resulting DocumentState.
             version: Optional revision number if document was stored.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
         """
         ...
 
@@ -63,6 +66,7 @@ class Reporter(Protocol):
         error: ErrorInfo | None = None,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> None:
         """Report a terminal status and progression event from a worker thread.
 
@@ -74,6 +78,7 @@ class Reporter(Protocol):
             error: ErrorInfo domain error detail if failed.
             doc_state: Resulting DocumentState if modified.
             version: Revision number if stored.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
         """
         ...
 
@@ -170,6 +175,7 @@ class ThreadSafeReporter:
         error: ErrorInfo | None = None,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> OperationEvent:
         """Build a fully populated operation event with the next sequence number.
 
@@ -181,6 +187,7 @@ class ThreadSafeReporter:
             error: ErrorInfo domain error detail if failed.
             doc_state: Resulting DocumentState if modified.
             version: Revision number if stored.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
 
         Returns:
             Immutable OperationEvent ready for dispatch.
@@ -204,6 +211,7 @@ class ThreadSafeReporter:
             error=error,
             doc_state=doc_state,
             version=version,
+            document_entry=document_entry,
         )
 
     def _dispatch_event(self, event: OperationEvent) -> None:
@@ -222,6 +230,7 @@ class ThreadSafeReporter:
         progress: tuple[int, int] | None = None,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> None:
         """Construct and schedule an OperationEvent on the event loop.
 
@@ -230,6 +239,7 @@ class ThreadSafeReporter:
             progress: Optional tuple of (current, total) progress units.
             doc_state: Optional resulting DocumentState.
             version: Optional revision number if document was stored.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
         """
         self._current_stage = stage
         event = self._create_event(
@@ -238,6 +248,7 @@ class ThreadSafeReporter:
             progress=progress,
             doc_state=doc_state,
             version=version,
+            document_entry=document_entry,
         )
         self._dispatch_event(event)
 
@@ -251,6 +262,7 @@ class ThreadSafeReporter:
         error: ErrorInfo | None = None,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
     ) -> None:
         """Construct and schedule a terminal OperationEvent on the event loop.
 
@@ -262,6 +274,7 @@ class ThreadSafeReporter:
             error: ErrorInfo domain error detail if failed.
             doc_state: Resulting DocumentState if modified.
             version: Revision number if stored.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
         """
         active_stage = stage or self._current_stage
         event = self._create_event(
@@ -272,5 +285,6 @@ class ThreadSafeReporter:
             error=error,
             doc_state=doc_state,
             version=version,
+            document_entry=document_entry,
         )
         self._dispatch_event(event)

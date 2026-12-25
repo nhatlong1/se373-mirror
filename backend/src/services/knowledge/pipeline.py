@@ -111,6 +111,7 @@ class IngestionPipeline:
         failed_stage: OperationStage = OperationStage.ACCEPTED,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        document_entry: IndexDocumentEntry | None = None,
         exc: BaseException | None = None,
         error_detail: str | None = None,
     ) -> DocumentIngestionStatus:
@@ -124,6 +125,7 @@ class IngestionPipeline:
             failed_stage: Stage at which the operation failed.
             doc_state: Optional resulting DocumentState.
             version: Optional revision number affected by the failure.
+            document_entry: Optional IndexDocumentEntry snapshot for incremental client updates.
             exc: Optional exception logged with its traceback.
             error_detail: Optional detail logged when no exception is supplied.
 
@@ -164,6 +166,7 @@ class IngestionPipeline:
                 error=ErrorInfo(code=code, message=message),
                 doc_state=doc_state,
                 version=version,
+                document_entry=document_entry,
             )
         return DocumentIngestionStatus(
             doc_id=doc_id,
@@ -568,6 +571,14 @@ class IngestionPipeline:
         assert self.document_store is not None, "document_store cannot be empty"
 
         index_generation = normalized_chunks[0].metadata.index_generation if normalized_chunks else None
+        active_entry: IndexDocumentEntry | None = None
+
+        def _capture_active_entry(entry: IndexDocumentEntry) -> None:
+            nonlocal active_entry
+            active_entry = entry
+            if index_entry_collector is not None:
+                index_entry_collector(entry)
+
         try:
             self.vector_store.upsert_chunks(workspace_id, normalized_chunks, staging=True)
             self.vector_store.activate_document_chunks(
@@ -589,9 +600,17 @@ class IngestionPipeline:
                 chunk_count=len(normalized_chunks),
                 actor=actor,
                 update_index=update_index,
-                index_entry_collector=index_entry_collector,
+                index_entry_collector=_capture_active_entry,
             )
         except Exception as index_exc:  # noqa: BLE001
+            failed_entry: IndexDocumentEntry | None = None
+
+            def _capture_failed_entry(entry: IndexDocumentEntry) -> None:
+                nonlocal failed_entry
+                failed_entry = entry
+                if index_entry_collector is not None:
+                    index_entry_collector(entry)
+
             if stored_in_s3:
                 try:
                     self.document_store.record_index_failed(
@@ -601,7 +620,7 @@ class IngestionPipeline:
                         error_message=str(index_exc),
                         actor=actor,
                         update_index=update_index,
-                        index_entry_collector=index_entry_collector,
+                        index_entry_collector=_capture_failed_entry,
                     )
                 except Exception as rec_exc:  # noqa: BLE001
                     logger.error(
@@ -618,6 +637,7 @@ class IngestionPipeline:
                 failed_stage=OperationStage.ACTIVE,
                 doc_state=failure_doc_state if stored_in_s3 else None,
                 version=target_version if stored_in_s3 else None,
+                document_entry=failed_entry,
                 exc=index_exc,
             )
 
@@ -626,12 +646,14 @@ class IngestionPipeline:
                 OperationStage.ACTIVE,
                 doc_state=DocumentState.ACTIVE,
                 version=target_version,
+                document_entry=active_entry,
             )
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
                 stage=OperationStage.ACTIVE,
                 doc_state=DocumentState.ACTIVE,
                 version=target_version,
+                document_entry=active_entry,
             )
 
         return DocumentIngestionStatus(
@@ -886,11 +908,19 @@ class IngestionPipeline:
                     index_entry_collector=index_entry_collector,
                 )
                 if is_unchanged:
+                    unchanged_entry: IndexDocumentEntry | None = None
+
+                    def _capture_unchanged_entry(entry: IndexDocumentEntry) -> None:
+                        nonlocal unchanged_entry
+                        unchanged_entry = entry
+                        if index_entry_collector is not None:
+                            index_entry_collector(entry)
+
                     if source_url is not None or show_quote is not None:
                         meta_kwargs: dict[str, object] = {
                             "actor": actor,
                             "update_index": update_index,
-                            "index_entry_collector": index_entry_collector,
+                            "index_entry_collector": _capture_unchanged_entry,
                         }
                         if source_url is not None:
                             meta_kwargs["source_url"] = source_url
@@ -915,11 +945,16 @@ class IngestionPipeline:
                             index_entry_collector=index_entry_collector,
                         )
                     if reporter is not None:
+                        if unchanged_entry is None:
+                            existing_manifest = self.document_store.get_manifest(workspace_id, doc_key)
+                            if isinstance(existing_manifest, DocumentManifest):
+                                unchanged_entry = IndexDocumentEntry.from_manifest(existing_manifest)
                         reporter.report_terminal(
                             OperationStatus.UNCHANGED,
                             stage=OperationStage.ACCEPTED,
                             doc_state=cur_state,
                             version=alloc_ver,
+                            document_entry=unchanged_entry,
                         )
                     return DocumentIngestionStatus(
                         doc_id=doc_id,
@@ -952,6 +987,19 @@ class IngestionPipeline:
             # Dry run returns simulated success ACTIVE
             if self.dry_run:
                 if reporter is not None:
+                    now_iso = datetime.now(UTC).isoformat()
+                    dry_stored_entry = IndexDocumentEntry(
+                        doc_id=doc_id,
+                        doc_key=doc_key,
+                        state=DocumentState.STORED,
+                        active_version=target_version,
+                        latest_version=target_version,
+                        updated_at=now_iso,
+                        source_url=source_url,
+                        show_quote=True if show_quote is None else show_quote,
+                        has_error=False,
+                    )
+                    dry_active_entry = dry_stored_entry.model_copy(update={"state": DocumentState.ACTIVE})
                     reporter.report(
                         OperationStage.EMBEDDED,
                         progress=(total_chunks, total_chunks),
@@ -960,17 +1008,20 @@ class IngestionPipeline:
                         OperationStage.STORED,
                         doc_state=DocumentState.STORED,
                         version=target_version,
+                        document_entry=dry_stored_entry,
                     )
                     reporter.report(
                         OperationStage.ACTIVE,
                         doc_state=DocumentState.ACTIVE,
                         version=target_version,
+                        document_entry=dry_active_entry,
                     )
                     reporter.report_terminal(
                         OperationStatus.SUCCEEDED,
                         stage=OperationStage.ACTIVE,
                         doc_state=DocumentState.ACTIVE,
                         version=target_version,
+                        document_entry=dry_active_entry,
                     )
                 return DocumentIngestionStatus(
                     doc_id=doc_id,
@@ -986,6 +1037,14 @@ class IngestionPipeline:
                 return embed_err
 
             current_stage = OperationStage.STORED
+            stored_entry: IndexDocumentEntry | None = None
+
+            def _capture_stored_entry(entry: IndexDocumentEntry) -> None:
+                nonlocal stored_entry
+                stored_entry = entry
+                if index_entry_collector is not None:
+                    index_entry_collector(entry)
+
             try:
                 self.document_store.store_document(
                     workspace_id=workspace_id,
@@ -1002,7 +1061,7 @@ class IngestionPipeline:
                     normalized_markdown=normalized_md,
                     tables_payload=tables_payload,
                     update_index=update_index,
-                    index_entry_collector=index_entry_collector,
+                    index_entry_collector=_capture_stored_entry,
                 )
             except Exception as store_exc:  # noqa: BLE001
                 return self._fail(
@@ -1019,6 +1078,7 @@ class IngestionPipeline:
                     OperationStage.STORED,
                     doc_state=DocumentState.STORED,
                     version=target_version,
+                    document_entry=stored_entry,
                 )
 
             current_stage = OperationStage.ACTIVE
@@ -1164,10 +1224,14 @@ class IngestionPipeline:
 
             current_stage = OperationStage.STORED
             if reporter is not None:
+                stored_entry = (
+                    IndexDocumentEntry.from_manifest(manifest) if isinstance(manifest, DocumentManifest) else None
+                )
                 reporter.report(
                     OperationStage.STORED,
                     doc_state=manifest.state,
                     version=target_version,
+                    document_entry=stored_entry,
                 )
 
             current_stage = OperationStage.ACTIVE
@@ -1322,7 +1386,7 @@ class IngestionPipeline:
 
             current_stage = OperationStage.STORED
             try:
-                self.document_store.rollback(
+                rolled_back_manifest = self.document_store.rollback(
                     workspace_id=workspace_id,
                     doc_id=norm_doc_id,
                     target_version=target_version,
@@ -1340,10 +1404,16 @@ class IngestionPipeline:
                 )
 
             if reporter is not None:
+                rolled_back_entry = (
+                    IndexDocumentEntry.from_manifest(rolled_back_manifest)
+                    if isinstance(rolled_back_manifest, DocumentManifest)
+                    else None
+                )
                 reporter.report(
                     OperationStage.STORED,
                     doc_state=DocumentState.STORED,
                     version=target_version,
+                    document_entry=rolled_back_entry,
                 )
 
             current_stage = OperationStage.ACTIVE
@@ -1448,16 +1518,23 @@ class IngestionPipeline:
             )
 
             if reporter is not None:
+                retracted_entry = (
+                    IndexDocumentEntry.from_manifest(retracted_manifest)
+                    if isinstance(retracted_manifest, DocumentManifest)
+                    else None
+                )
                 reporter.report(
                     OperationStage.RETRACTED,
                     doc_state=DocumentState.RETRACTED,
                     version=retracted_manifest.active_version,
+                    document_entry=retracted_entry,
                 )
                 reporter.report_terminal(
                     OperationStatus.SUCCEEDED,
                     stage=OperationStage.RETRACTED,
                     doc_state=DocumentState.RETRACTED,
                     version=retracted_manifest.active_version,
+                    document_entry=retracted_entry,
                 )
 
             return DocumentIngestionStatus(
@@ -1551,16 +1628,23 @@ class IngestionPipeline:
             )
 
             if reporter is not None:
+                deleted_entry = (
+                    IndexDocumentEntry.from_manifest(deleted_manifest)
+                    if isinstance(deleted_manifest, DocumentManifest)
+                    else None
+                )
                 reporter.report(
                     OperationStage.DELETED,
                     doc_state=DocumentState.DELETED,
                     version=deleted_manifest.active_version,
+                    document_entry=deleted_entry,
                 )
                 reporter.report_terminal(
                     OperationStatus.SUCCEEDED,
                     stage=OperationStage.DELETED,
                     doc_state=DocumentState.DELETED,
                     version=deleted_manifest.active_version,
+                    document_entry=deleted_entry,
                 )
 
             return DocumentIngestionStatus(

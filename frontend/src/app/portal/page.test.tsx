@@ -36,6 +36,7 @@ vi.mock("@/services/portalKbService", () => ({
     listDocuments: vi.fn(),
     getDocument: vi.fn(),
     getDocumentErrors: vi.fn(),
+    uploadDocument: vi.fn(),
     readVersionContent: vi.fn(),
     editDocument: vi.fn(),
     subscribeWorkspaceEvents: vi.fn(),
@@ -669,6 +670,257 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
     expect(portalKbService.getDocument).not.toHaveBeenCalled();
     expect(portalKbService.getDocumentErrors).not.toHaveBeenCalled();
+  });
+
+  it("ingests 100 files over connected SSE with <= 4 concurrent uploads, 0 listDocuments refetches, and 0 getDocumentErrors calls", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const totalFiles = 100;
+
+    vi.mocked(portalKbService.uploadDocument).mockImplementation(
+      async (_wsId, _file, relPath) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // Yield a microtask so concurrent workers overlap
+        await Promise.resolve();
+        const docId = relPath ?? "file.md";
+        const opId = `op_${docId}`;
+        inFlight -= 1;
+        return {
+          op_id: opId,
+          kind: "ingest",
+          workspace_id: "ws-1",
+          doc_id: docId,
+          status: "QUEUED",
+          submitted_at: "2026-01-01T00:00:01Z",
+        };
+      }
+    );
+
+    render(<PortalPage />);
+    await screen.findByText("faq.md");
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // Connect SSE stream
+    act(() => {
+      capturedOptions?.onOpen?.();
+    });
+
+    // Open DirectoryIngestModal
+    fireEvent.click(screen.getByRole("button", { name: /Tải thư mục/i }));
+    const dialog = await screen.findByRole("dialog");
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+
+    const batchFiles = Array.from({ length: totalFiles }, (_, idx) => {
+      const name = `batch-${String(idx).padStart(3, "0")}.md`;
+      return new File([`body-${idx}`], name, { type: "text/markdown" });
+    });
+    fireEvent.change(fileInput, { target: { files: batchFiles } });
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: new RegExp(`Tải lên ${totalFiles} tệp`, "i") })
+    );
+
+    await waitFor(() => {
+      expect(portalKbService.uploadDocument).toHaveBeenCalledTimes(totalFiles);
+    });
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+
+    // Emit STORED + terminal ACTIVE/FAILED SSE events with document_entry for all 100 files
+    act(() => {
+      for (let idx = 0; idx < totalFiles; idx += 1) {
+        const docId = `batch-${String(idx).padStart(3, "0")}.md`;
+        const opId = `op_${docId}`;
+        const docKey = `key-${idx}`;
+        const storedAt = "2026-01-01T00:00:05Z";
+        const doneAt = "2026-01-01T00:00:10Z";
+
+        capturedOnEvent?.({
+          op_id: opId,
+          kind: "ingest",
+          workspace_id: "ws-1",
+          doc_id: docId,
+          seq: 1,
+          at: storedAt,
+          status: "RUNNING",
+          stage: "STORED",
+          stage_index: 3,
+          stage_count: 5,
+          doc_state: "STORED",
+          version: 1,
+          document_entry: {
+            doc_id: docId,
+            doc_key: docKey,
+            state: "STORED",
+            active_version: 1,
+            latest_version: 1,
+            updated_at: storedAt,
+            source_url: null,
+            show_quote: true,
+            has_error: false,
+          },
+        });
+
+        if (idx === 99) {
+          capturedOnEvent?.({
+            op_id: opId,
+            kind: "ingest",
+            workspace_id: "ws-1",
+            doc_id: docId,
+            seq: 2,
+            at: doneAt,
+            status: "FAILED",
+            stage: "ACTIVE",
+            stage_index: 4,
+            stage_count: 5,
+            failed_stage: "ACTIVE",
+            error: { code: "INDEX_FAILED", message: "Vector timeout" },
+            doc_state: "STORED",
+            version: 1,
+            document_entry: {
+              doc_id: docId,
+              doc_key: docKey,
+              state: "STORED",
+              active_version: 1,
+              latest_version: 1,
+              updated_at: doneAt,
+              source_url: null,
+              show_quote: true,
+              has_error: true,
+            },
+          });
+        } else {
+          capturedOnEvent?.({
+            op_id: opId,
+            kind: "ingest",
+            workspace_id: "ws-1",
+            doc_id: docId,
+            seq: 2,
+            at: doneAt,
+            status: "SUCCEEDED",
+            stage: "ACTIVE",
+            stage_index: 4,
+            stage_count: 5,
+            doc_state: "ACTIVE",
+            version: 1,
+            document_entry: {
+              doc_id: docId,
+              doc_key: docKey,
+              state: "ACTIVE",
+              active_version: 1,
+              latest_version: 1,
+              updated_at: doneAt,
+              source_url: null,
+              show_quote: true,
+              has_error: false,
+            },
+          });
+        }
+      }
+    });
+
+    // Zero additional listDocuments refetches beyond initial mount, and zero getDocumentErrors calls
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+    expect(portalKbService.getDocumentErrors).not.toHaveBeenCalled();
+
+    // Verify new rows were inserted and patched in place (search for both succeeded and failed doc)
+    const searchInput = screen.getByLabelText("Tìm kiếm tài liệu theo tên");
+    fireEvent.change(searchInput, { target: { value: "batch-000.md" } });
+    expect(await screen.findByText("batch-000.md")).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "batch-099.md" } });
+    expect(await screen.findByText("batch-099.md")).toBeInTheDocument();
+    expect(await screen.findByText("(Vector timeout)")).toBeInTheDocument();
+    expect(portalKbService.getDocumentErrors).not.toHaveBeenCalled();
+  });
+
+  it("triggers one coalesced listDocuments refresh on SSE reconnect and aborts superseded requests", async () => {
+    vi.useFakeTimers();
+    const capturedSignals: AbortSignal[] = [];
+    const listResolvers: Array<() => void> = [];
+
+    vi.mocked(portalKbService.listDocuments).mockImplementation(
+      (_wsId, options) => {
+        if (options?.signal) {
+          capturedSignals.push(options.signal);
+        }
+        return new Promise((resolve) => {
+          listResolvers.push(() =>
+            resolve({
+              workspace_id: "ws-1",
+              updated_at: "2026-01-01T00:00:00Z",
+              documents: [
+                {
+                  doc_id: "faq.md",
+                  doc_key: "key-faq",
+                  state: "ACTIVE",
+                  active_version: 1,
+                  latest_version: 1,
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+            })
+          );
+        });
+      }
+    );
+
+    render(<PortalPage />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // Resolve initial mount fetch
+    await act(async () => {
+      listResolvers.shift()?.();
+      await Promise.resolve();
+    });
+
+    // Initial SSE open does not trigger an extra fetch
+    act(() => {
+      capturedOptions?.onOpen?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // Drop SSE and reconnect -> triggers exactly one coalesced refresh after 300ms debounce
+    act(() => {
+      capturedOptions?.onError?.(new Error("network drop"));
+      capturedOptions?.onOpen?.();
+      capturedOptions?.onError?.(new Error("brief flap"));
+      capturedOptions?.onOpen?.();
+    });
+
+    // Before 300ms debounce elapses, no fetch yet
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // After 300ms debounce elapses, exactly 1 coalesced fetch starts
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(2);
+    const firstReconnectSignal = capturedSignals[1];
+    expect(firstReconnectSignal?.aborted).toBe(false);
+
+    // While reconnect fetch is still in flight, another disconnect+reconnect supersedes and aborts it
+    act(() => {
+      capturedOptions?.onError?.(new Error("second drop"));
+      capturedOptions?.onOpen?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(3);
+    expect(firstReconnectSignal?.aborted).toBe(true);
+    expect(capturedSignals[2]?.aborted).toBe(false);
   });
 });
 

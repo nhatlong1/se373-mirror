@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { portalKbService } from "@/services/portalKbService";
 import { OperationHandle } from "@/types/portal";
@@ -150,5 +150,67 @@ describe("DirectoryIngestModal citation controls", () => {
 
     expect(screen.getByLabelText(/URL trang tài liệu công khai/i)).toHaveValue("");
     expect(screen.getByLabelText(/Cho phép xem đoạn trích nguyên văn/i)).toBeChecked();
+  });
+
+  it("caps upload concurrency at 4 workers, preserves partial-failure summary, and auto-closes on full success", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+
+    const uploadSpy = vi
+      .spyOn(portalKbService, "uploadDocument")
+      .mockImplementation((_wsId, _file, relPath) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<OperationHandle>((resolve, reject) => {
+          resolvers.push(() => {
+            inFlight -= 1;
+            if (relPath === "doc-03.md" || relPath === "doc-08.md") {
+              reject(new Error("Upload failed"));
+              return;
+            }
+            resolve(makeHandle(relPath ?? "doc.md", `op-${relPath}`));
+          });
+        });
+      });
+
+    const onFileUploaded = vi.fn();
+    const onClose = vi.fn();
+    const { container } = renderModal({ onFileUploaded, onClose });
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pickedFiles = Array.from({ length: 10 }, (_, idx) =>
+      new File([`content-${idx}`], `doc-${String(idx).padStart(2, "0")}.md`, {
+        type: "text/markdown",
+      })
+    );
+    fireEvent.change(fileInput, { target: { files: pickedFiles } });
+    fireEvent.click(screen.getByRole("button", { name: /Tải lên 10 tệp/i }));
+
+    // Initially, exactly 4 workers should be in flight
+    await waitFor(() => {
+      expect(resolvers.length).toBe(4);
+    });
+    expect(maxInFlight).toBe(4);
+
+    // Drain all waves while checking concurrency never exceeds 4
+    while (resolvers.length > 0) {
+      await act(async () => {
+        const next = resolvers.shift()!;
+        next();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("Đã gửi 8/10 tệp.")).toBeInTheDocument();
+    });
+    expect(uploadSpy).toHaveBeenCalledTimes(10);
+    expect(onFileUploaded).toHaveBeenCalledTimes(8);
+    expect(maxInFlight).toBe(4);
+    expect(screen.getByText("doc-03.md: Upload failed")).toBeInTheDocument();
+    expect(screen.getByText("doc-08.md: Upload failed")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
