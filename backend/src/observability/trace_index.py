@@ -1,9 +1,9 @@
-"""Per-workspace SQLite WAL index for fast, bounded-memory trace analytics.
+"""Per-workspace SQLite WAL canonical local trace store and analytics index.
 
-Maintains ``<workspace_dir>/trace_index.db`` alongside the canonical append-only
-``trace.jsonl`` audit log. Updated incrementally on ``save_run_trace`` and lazily
-caught up from ``trace.jsonl`` on reads so existing files and external appends
-migrate automatically without manual scripts.
+Stores all local traces in ``<workspace_dir>/trace_index.db`` using SQLite WAL mode,
+``BEGIN IMMEDIATE`` retry transactions, and ``auto_vacuum = INCREMENTAL``.
+Automatically imports legacy ``trace.jsonl`` records once on first workspace open so
+upgrades preserve historical traces without manual migration scripts.
 
 STRICT CONSTRAINT: No regular expressions are used in this module.
 """
@@ -19,22 +19,25 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from core.config import ConfigError, load_agent_config
 from observability.status import TraceStatus
 
 logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 INDEX_FILE = "trace_index.db"
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 BUSY_TIMEOUT_MS = 5000
 HEAD_HASH_BYTES = 256
-_WRITE_RETRIES = 8
+_WRITE_RETRIES = 12
+_DEFAULT_RETENTION_DAYS = 30
+_DEFAULT_MAX_RUNS = 10_000
 
 _init_lock = threading.Lock()
 _initialized_dbs: set[tuple[str, int]] = set()
@@ -49,7 +52,7 @@ CREATE TABLE IF NOT EXISTS trace_records (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     record_json TEXT NOT NULL,
-    byte_offset INTEGER NOT NULL UNIQUE
+    byte_offset INTEGER UNIQUE
 );
 
 CREATE INDEX IF NOT EXISTS idx_trace_records_run_id_seq
@@ -179,17 +182,84 @@ def _run_write_tx(conn: sqlite3.Connection, work: Callable[[], Any]) -> Any:
     return None
 
 
-def _init_schema(conn: sqlite3.Connection) -> None:
-    # Enable WAL mode outside an explicit transaction.
+def _set_pragmas_with_retry(conn: sqlite3.Connection, *, enable_incremental_vacuum: bool = True) -> None:
+    """Configure WAL mode, synchronous level, and incremental auto-vacuum outside transactions."""
     for attempt in range(_WRITE_RETRIES):
         try:
+            if enable_incremental_vacuum:
+                page_count_row = conn.execute("PRAGMA page_count").fetchone()
+                page_count = int(page_count_row[0]) if page_count_row is not None else 0
+                if page_count == 0:
+                    conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
-            break
+            return
         except sqlite3.OperationalError as exc:
             if not _is_busy_error(exc) or attempt == _WRITE_RETRIES - 1:
                 raise
             time.sleep(0.01 * (attempt + 1))
+
+
+def _ensure_nullable_byte_offset(conn: sqlite3.Connection) -> bool:
+    """Migrate legacy v1/v2 ``trace_records`` where ``byte_offset`` had ``NOT NULL``."""
+    cols = conn.execute("PRAGMA table_info(trace_records)").fetchall()
+    needs_migration = any(col["name"] == "byte_offset" and int(col["notnull"]) == 1 for col in cols)
+    if not needs_migration:
+        return False
+    conn.execute(
+        """
+        CREATE TABLE trace_records_v3 (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            record_json TEXT NOT NULL,
+            byte_offset INTEGER UNIQUE
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO trace_records_v3 (seq, run_id, record_json, byte_offset)
+        SELECT seq, run_id, record_json, byte_offset FROM trace_records
+        """
+    )
+    conn.execute("DROP TABLE trace_records")
+    conn.execute("ALTER TABLE trace_records_v3 RENAME TO trace_records")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_trace_records_run_id_seq
+            ON trace_records (run_id, seq)
+        """
+    )
+    return True
+
+
+def _rebuild_all_run_summaries(conn: sqlite3.Connection) -> None:
+    """Rebuild ``trace_runs`` from all canonical rows currently stored in ``trace_records``."""
+    conn.execute("DELETE FROM trace_runs")
+    rows = conn.execute("SELECT seq, run_id, record_json FROM trace_records ORDER BY seq ASC").fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    first_seq_by_run: dict[str, int] = {}
+    for row in rows:
+        run_id = str(row["run_id"])
+        if not run_id:
+            continue
+        try:
+            rec = json.loads(row["record_json"])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        grouped[run_id].append(rec)
+        if run_id not in first_seq_by_run:
+            first_seq_by_run[run_id] = int(row["seq"])
+    if grouped:
+        run_rows = [_run_row_params(run_id, first_seq_by_run[run_id], recs) for run_id, recs in grouped.items()]
+        conn.executemany(_UPSERT_RUN_SQL, run_rows)
+
+
+def _init_schema(conn: sqlite3.Connection) -> None:
+    # Enable incremental auto-vacuum (on new DBs) and WAL mode outside an explicit transaction.
+    _set_pragmas_with_retry(conn, enable_incremental_vacuum=True)
 
     def _create() -> None:
         for stmt in _SCHEMA_SQL.strip().split(";"):
@@ -197,10 +267,12 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             if sql:
                 conn.execute(sql)
         row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        migrated_table = _ensure_nullable_byte_offset(conn)
         if row is not None and row["value"] != SCHEMA_VERSION:
-            conn.execute("DELETE FROM trace_records")
-            conn.execute("DELETE FROM trace_runs")
-            conn.execute("DELETE FROM index_meta")
+            # Preserve canonical SQLite records across schema upgrades and rebuild derived summaries.
+            _rebuild_all_run_summaries(conn)
+        elif migrated_table:
+            _rebuild_all_run_summaries(conn)
         conn.execute(
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
             (SCHEMA_VERSION,),
@@ -314,42 +386,35 @@ def _rebuild_run_summary(conn: sqlite3.Connection, run_id: str) -> None:
     conn.execute(_UPSERT_RUN_SQL, _run_row_params(run_id, first_seq, records))
 
 
-def _catch_up_in_tx(
+def _import_legacy_jsonl_in_tx(
     conn: sqlite3.Connection,
     workspace_id: str,
     trace_file: Path,
     stat: os.stat_result,
-) -> None:
+) -> int:
+    """Import legacy ``trace.jsonl`` records once into the canonical SQLite store.
+
+    Returns the number of imported records. Idempotent via ``byte_offset`` uniqueness
+    and ``legacy_jsonl_imported`` metadata flag.
+    """
     meta = _read_meta(conn)
+    if meta.get("legacy_jsonl_imported") == "1":
+        return 0
+
     synced_offset = int(meta.get("jsonl_offset", "0"))
     synced_inode = int(meta.get("jsonl_inode", "0"))
-    synced_head_len = int(meta.get("jsonl_head_len", "0"))
-    synced_head_sha = meta.get("jsonl_head_sha256", "")
-
-    needs_rebuild = False
-    if synced_offset > 0:
-        if stat.st_size < synced_offset or (synced_inode and stat.st_ino != synced_inode):
-            needs_rebuild = True
-        elif synced_head_len > 0 and _head_sha256(trace_file, synced_head_len) != synced_head_sha:
-            needs_rebuild = True
-
-    if needs_rebuild:
-        conn.execute("DELETE FROM trace_records")
-        conn.execute("DELETE FROM trace_runs")
+    if synced_offset > 0 and (stat.st_size < synced_offset or (synced_inode and stat.st_ino != synced_inode)):
         synced_offset = 0
 
+    imported = 0
     new_offset = synced_offset
     if stat.st_size > synced_offset:
-        bulk_build = synced_offset == 0
         record_rows: list[tuple[str, str, int]] = []
         affected_runs: list[str] = []
         affected_seen: set[str] = set()
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        first_seq_by_run: dict[str, int] = {}
 
         with trace_file.open("rb") as fh:
             fh.seek(synced_offset)
-            seq_counter = 0
             while True:
                 line_offset = fh.tell()
                 raw_line = fh.readline()
@@ -361,17 +426,17 @@ def _catch_up_in_tx(
                 try:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
+                    logger.warning(
+                        "Skipping malformed JSONL trace record at offset %s for workspace=%s",
+                        line_offset,
+                        workspace_id,
+                    )
                     continue
                 if not _valid_record(rec, workspace_id):
                     continue
                 run_id = str(rec["run_id"])
-                seq_counter += 1
                 record_rows.append((run_id, line, line_offset))
-                if bulk_build:
-                    grouped[run_id].append(rec)
-                    if run_id not in first_seq_by_run:
-                        first_seq_by_run[run_id] = seq_counter
-                elif run_id not in affected_seen:
+                if run_id not in affected_seen:
                     affected_seen.add(run_id)
                     affected_runs.append(run_id)
             new_offset = fh.tell()
@@ -381,28 +446,18 @@ def _catch_up_in_tx(
                 "INSERT OR IGNORE INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, ?)",
                 record_rows,
             )
-
-        if bulk_build:
-            if grouped:
-                run_rows = [_run_row_params(run_id, first_seq_by_run[run_id], recs) for run_id, recs in grouped.items()]
-                conn.executemany(_UPSERT_RUN_SQL, run_rows)
-        else:
+            imported = len(record_rows)
             for run_id in affected_runs:
                 _rebuild_run_summary(conn, run_id)
 
     new_head_len = min(HEAD_HASH_BYTES, new_offset)
-    if new_head_len > 0:
-        if not needs_rebuild and synced_head_len == new_head_len and synced_head_sha:
-            new_head_sha = synced_head_sha
-        else:
-            new_head_sha = _head_sha256(trace_file, new_head_len)
-    else:
-        new_head_sha = ""
+    new_head_sha = _head_sha256(trace_file, new_head_len) if new_head_len > 0 else ""
 
     _write_meta(
         conn,
         {
             "schema_version": SCHEMA_VERSION,
+            "legacy_jsonl_imported": "1",
             "jsonl_offset": str(new_offset),
             "jsonl_mtime_ns": str(stat.st_mtime_ns),
             "jsonl_inode": str(stat.st_ino),
@@ -410,128 +465,333 @@ def _catch_up_in_tx(
             "jsonl_head_sha256": new_head_sha,
         },
     )
+    return imported
 
 
-def index_appended_record(
-    workspace_id: str,
-    ws_dir: Path,
-    json_line: str,
-    start_offset: int,
-    end_offset: int,
-) -> None:
-    """Incrementally index a single line just appended to ``trace.jsonl``."""
-    trace_file = _trace_path(ws_dir)
+def _ensure_legacy_imported(conn: sqlite3.Connection, workspace_id: str, trace_file: Path) -> None:
+    """Automatically migrate legacy ``trace.jsonl`` into SQLite on first workspace open."""
     if not trace_file.is_file():
         return
+    meta = _read_meta(conn)
+    if meta.get("legacy_jsonl_imported") == "1":
+        return
+
+    def _migrate() -> int:
+        try:
+            fresh_stat = trace_file.stat()
+        except OSError:
+            return 0
+        return _import_legacy_jsonl_in_tx(conn, workspace_id, trace_file, fresh_stat)
+
+    imported = _run_write_tx(conn, _migrate)
+    if imported:
+        logger.info(
+            "Imported %d legacy JSONL trace record(s) into SQLite for workspace_id=%s",
+            imported,
+            workspace_id,
+        )
+
+
+def append_trace_record(
+    workspace_id: str,
+    ws_dir: Path,
+    record: dict[str, Any],
+) -> Path:
+    """Append a single PII-masked trace record directly into the canonical SQLite WAL store.
+
+    Automatically imports any legacy ``trace.jsonl`` records on first open so historical
+    traces are preserved seamlessly without manual migration.
+    """
+    ws_dir.mkdir(parents=True, exist_ok=True)
     db_path = _index_path(ws_dir)
+    trace_file = _trace_path(ws_dir)
+    json_line = json.dumps(record, ensure_ascii=False)
+    run_id = str(record.get("run_id") or "")
+
     with closing(_connect(db_path)) as conn:
         _ensure_initialized(db_path, conn)
+        _ensure_legacy_imported(conn, workspace_id, trace_file)
 
-        def _work() -> None:
-            stat = trace_file.stat()
-            meta = _read_meta(conn)
-            synced_offset = int(meta.get("jsonl_offset", "0"))
-            synced_inode = int(meta.get("jsonl_inode", "0"))
+        def _insert() -> None:
+            conn.execute(
+                "INSERT INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, NULL)",
+                (run_id, json_line),
+            )
+            if run_id and _valid_record(record, workspace_id):
+                _rebuild_run_summary(conn, run_id)
 
-            if end_offset <= synced_offset and (not synced_inode or synced_inode == stat.st_ino):
-                if stat.st_size >= synced_offset:
-                    return
+        _run_write_tx(conn, _insert)
 
-            if start_offset == synced_offset and (synced_offset == 0 or synced_inode == stat.st_ino):
-                try:
-                    rec = json.loads(json_line)
-                except json.JSONDecodeError:
-                    rec = None
-                if _valid_record(rec, workspace_id):
-                    run_id = str(rec["run_id"])
-                    conn.execute(
-                        "INSERT OR IGNORE INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, ?)",
-                        (run_id, json_line, start_offset),
-                    )
-                    _rebuild_run_summary(conn, run_id)
-
-                synced_head_len = int(meta.get("jsonl_head_len", "0"))
-                new_head_len = min(HEAD_HASH_BYTES, end_offset)
-                if new_head_len == synced_head_len and meta.get("jsonl_head_sha256"):
-                    new_head_sha = meta["jsonl_head_sha256"]
-                else:
-                    new_head_sha = _head_sha256(trace_file, new_head_len)
-
-                _write_meta(
-                    conn,
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "jsonl_offset": str(end_offset),
-                        "jsonl_mtime_ns": str(stat.st_mtime_ns),
-                        "jsonl_inode": str(stat.st_ino),
-                        "jsonl_head_len": str(new_head_len),
-                        "jsonl_head_sha256": new_head_sha,
-                    },
-                )
-            else:
-                _catch_up_in_tx(conn, workspace_id, trace_file, stat)
-
-        _run_write_tx(conn, _work)
+    return db_path
 
 
-def _sync_for_read(conn: sqlite3.Connection, workspace_id: str, trace_file: Path) -> bool:
-    """Ensure SQLite index is caught up with ``trace.jsonl``. Returns False if file is absent."""
-    try:
-        stat = trace_file.stat()
-    except OSError:
-        meta = _read_meta(conn)
-        if int(meta.get("jsonl_offset", "0")) > 0:
-
-            def _clear() -> None:
-                conn.execute("DELETE FROM trace_records")
-                conn.execute("DELETE FROM trace_runs")
-                _write_meta(
-                    conn,
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "jsonl_offset": "0",
-                        "jsonl_mtime_ns": "0",
-                        "jsonl_inode": "0",
-                        "jsonl_head_len": "0",
-                        "jsonl_head_sha256": "",
-                    },
-                )
-
-            _run_write_tx(conn, _clear)
-        return False
-
-    meta = _read_meta(conn)
-    synced_offset = int(meta.get("jsonl_offset", "0"))
-    synced_mtime_ns = int(meta.get("jsonl_mtime_ns", "0"))
-    synced_inode = int(meta.get("jsonl_inode", "0"))
-
-    if stat.st_size == synced_offset and stat.st_mtime_ns == synced_mtime_ns and stat.st_ino == synced_inode:
-        return True
-
-    def _catch_up() -> None:
-        fresh_stat = trace_file.stat()
-        _catch_up_in_tx(conn, workspace_id, trace_file, fresh_stat)
-
-    _run_write_tx(conn, _catch_up)
-    return True
-
-
-def _open_synced(workspace_id: str, ws_dir: Path) -> sqlite3.Connection | None:
-    """Open and lazily sync the workspace index. Returns None if no trace file exists yet."""
+def _open_for_read(workspace_id: str, ws_dir: Path) -> sqlite3.Connection | None:
+    """Open the canonical workspace SQLite store for reading, importing legacy JSONL if present."""
     trace_file = _trace_path(ws_dir)
     db_path = _index_path(ws_dir)
-    if not trace_file.is_file() and not db_path.is_file():
+    if not db_path.is_file() and not trace_file.is_file():
         return None
     conn = _connect(db_path)
     try:
         _ensure_initialized(db_path, conn)
-        if not _sync_for_read(conn, workspace_id, trace_file):
-            conn.close()
-            return None
+        _ensure_legacy_imported(conn, workspace_id, trace_file)
         return conn
     except BaseException:
         conn.close()
         raise
+
+
+def _open_synced(workspace_id: str, ws_dir: Path) -> sqlite3.Connection | None:
+    """Backward-compatible alias for ``_open_for_read``."""
+    return _open_for_read(workspace_id, ws_dir)
+
+
+def _resolve_retention_policy(
+    workspace_id: str,
+    *,
+    max_age_days: int | None = None,
+    max_runs: int | None = None,
+) -> tuple[int, int]:
+    """Resolve effective (max_age_days, max_runs) from explicit args or workspace config."""
+    if max_age_days is not None and max_runs is not None:
+        return max(1, int(max_age_days)), max(1, int(max_runs))
+    cfg_days = _DEFAULT_RETENTION_DAYS
+    cfg_max_runs = _DEFAULT_MAX_RUNS
+    try:
+        cfg = load_agent_config(workspace_id)
+        cfg_days = cfg.trace_retention_days
+        cfg_max_runs = cfg.trace_max_runs
+    except (ConfigError, ValueError):
+        try:
+            cfg = load_agent_config()
+            cfg_days = cfg.trace_retention_days
+            cfg_max_runs = cfg.trace_max_runs
+        except (ConfigError, ValueError):
+            pass
+    eff_days = max(1, int(max_age_days if max_age_days is not None else cfg_days))
+    eff_max_runs = max(1, int(max_runs if max_runs is not None else cfg_max_runs))
+    return eff_days, eff_max_runs
+
+
+def _reclaim_freed_pages(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Reclaim freed SQLite pages using incremental vacuum (upgrading auto_vacuum=NONE once if needed)."""
+    before_row = conn.execute("PRAGMA freelist_count").fetchone()
+    freelist_before = int(before_row[0]) if before_row is not None else 0
+
+    av_row = conn.execute("PRAGMA auto_vacuum").fetchone()
+    auto_vacuum_mode = int(av_row[0]) if av_row is not None else 0
+
+    for attempt in range(_WRITE_RETRIES):
+        try:
+            if auto_vacuum_mode != 2:
+                # Existing DB created before auto_vacuum=INCREMENTAL: switch mode and compact once.
+                conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                conn.execute("VACUUM")
+            elif freelist_before > 0:
+                conn.execute("PRAGMA incremental_vacuum")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            break
+        except sqlite3.OperationalError as exc:
+            if not _is_busy_error(exc) or attempt == _WRITE_RETRIES - 1:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+    after_row = conn.execute("PRAGMA freelist_count").fetchone()
+    freelist_after = int(after_row[0]) if after_row is not None else 0
+    return freelist_before, freelist_after
+
+
+def prune_workspace_traces(
+    workspace_id: str,
+    ws_dir: Path,
+    *,
+    max_age_days: int | None = None,
+    max_runs: int | None = None,
+    reclaim_space: bool = True,
+) -> dict[str, int]:
+    """Enforce per-workspace trace retention by age and max run count and reclaim freed pages."""
+    db_path = _index_path(ws_dir)
+    if not db_path.is_file():
+        return {
+            "deleted_runs": 0,
+            "deleted_records": 0,
+            "freelist_pages_before": 0,
+            "freelist_pages_after": 0,
+        }
+
+    eff_days, eff_max_runs = _resolve_retention_policy(
+        workspace_id,
+        max_age_days=max_age_days,
+        max_runs=max_runs,
+    )
+    now = datetime.now(UTC)
+    cutoff_iso = (now - timedelta(days=eff_days)).isoformat()
+
+    with closing(_connect(db_path)) as conn:
+        _ensure_initialized(db_path, conn)
+
+        def _delete_expired() -> tuple[int, int]:
+            expired_ids: set[str] = set()
+
+            # 1. Runs older than the configured retention age window
+            for row in conn.execute(
+                "SELECT run_id FROM trace_runs WHERE timestamp != '' AND timestamp < ?",
+                (cutoff_iso,),
+            ).fetchall():
+                expired_ids.add(str(row["run_id"]))
+
+            # 2. Oldest runs exceeding the configured max_runs cap
+            remaining_rows = conn.execute(
+                """
+                SELECT run_id FROM trace_runs
+                WHERE timestamp = '' OR timestamp >= ?
+                ORDER BY timestamp DESC, first_seq DESC
+                LIMIT -1 OFFSET ?
+                """,
+                (cutoff_iso, eff_max_runs),
+            ).fetchall()
+            for row in remaining_rows:
+                expired_ids.add(str(row["run_id"]))
+
+            deleted_runs = 0
+            deleted_records = 0
+            if expired_ids:
+                expired_list = list(expired_ids)
+                chunk_size = 500
+                for idx in range(0, len(expired_list), chunk_size):
+                    chunk = expired_list[idx : idx + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur_rec = conn.execute(
+                        f"DELETE FROM trace_records WHERE run_id IN ({placeholders})",
+                        chunk,
+                    )
+                    deleted_records += max(0, cur_rec.rowcount)
+                    cur_run = conn.execute(
+                        f"DELETE FROM trace_runs WHERE run_id IN ({placeholders})",
+                        chunk,
+                    )
+                    deleted_runs += max(0, cur_run.rowcount)
+
+            # 3. Clean up any orphaned trace_records whose run_id no longer exists in trace_runs
+            cur_orphan = conn.execute(
+                """
+                DELETE FROM trace_records
+                WHERE run_id != ''
+                  AND run_id NOT IN (SELECT run_id FROM trace_runs)
+                """
+            )
+            deleted_records += max(0, cur_orphan.rowcount)
+
+            _write_meta(conn, {"last_prune_at": now.isoformat()})
+            return deleted_runs, deleted_records
+
+        deleted_runs, deleted_records = _run_write_tx(conn, _delete_expired)
+
+        freelist_before = 0
+        freelist_after = 0
+        if reclaim_space and (deleted_runs > 0 or deleted_records > 0):
+            freelist_before, freelist_after = _reclaim_freed_pages(conn)
+
+    return {
+        "deleted_runs": deleted_runs,
+        "deleted_records": deleted_records,
+        "freelist_pages_before": freelist_before,
+        "freelist_pages_after": freelist_after,
+    }
+
+
+def query_workspace_records(
+    workspace_id: str,
+    ws_dir: Path,
+    *,
+    limit: int = 0,
+    since: str | None = None,
+    until: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read canonical trace records for a workspace from SQLite in chronological order."""
+    conn = _open_for_read(workspace_id, ws_dir)
+    if conn is None:
+        return []
+
+    with closing(conn):
+        if limit > 0 and since is None and until is None:
+            rows = conn.execute(
+                """
+                SELECT record_json FROM (
+                    SELECT seq, record_json FROM trace_records ORDER BY seq DESC LIMIT ?
+                ) ORDER BY seq ASC
+                """,
+                (int(limit),),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT record_json FROM trace_records ORDER BY seq ASC").fetchall()
+
+        records: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                rec = json.loads(row["record_json"])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            # Defence in depth: never return records belonging to another workspace
+            if rec.get("workspace_id", workspace_id) != workspace_id:
+                continue
+            ts = str(rec.get("timestamp") or "")
+            if since is not None and ts < since:
+                continue
+            if until is not None and ts > until:
+                continue
+            records.append(rec)
+
+        if limit > 0:
+            return records[-limit:]
+        return records
+
+
+def query_latest_run_record(
+    workspace_id: str,
+    ws_dir: Path,
+    run_id: str,
+) -> dict[str, Any] | None:
+    """Return the most recent canonical trace record for a single ``run_id``."""
+    conn = _open_for_read(workspace_id, ws_dir)
+    if conn is None:
+        return None
+    with closing(conn):
+        row = conn.execute(
+            "SELECT record_json FROM trace_records WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            rec = json.loads(row["record_json"])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(rec, dict) or rec.get("workspace_id", workspace_id) != workspace_id:
+            return None
+        return rec
+
+
+def iter_workspace_records_jsonl(
+    workspace_id: str,
+    ws_dir: Path,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 0,
+) -> Iterator[str]:
+    """Stream canonical workspace trace records as newline-terminated JSONL lines."""
+    records = query_workspace_records(
+        workspace_id,
+        ws_dir,
+        limit=limit,
+        since=since,
+        until=until,
+    )
+    for rec in records:
+        yield json.dumps(rec, ensure_ascii=False) + "\n"
 
 
 def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
@@ -700,8 +960,11 @@ def query_dashboard_aggregates(
                 COALESCE(SUM(total_tokens), 0),
                 COALESCE(SUM(estimated_cost_usd), 0.0),
                 COALESCE(SUM(api_unavailable_tool_calls), 0),
-                SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN CAST(latency_ms AS REAL) ELSE 0.0 END),
-                SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END)
+                COALESCE(
+                    SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN CAST(latency_ms AS REAL) ELSE 0.0 END),
+                    0.0
+                ),
+                COALESCE(SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END), 0)
             FROM trace_runs
             WHERE timestamp >= ?
             """,

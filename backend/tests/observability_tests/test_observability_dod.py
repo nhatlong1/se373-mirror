@@ -13,7 +13,7 @@ from langgraph.graph import END, START, StateGraph
 from observability.cost_calculator import calculate_cost
 from observability.middleware import create_traced_config
 from observability.pii_masker import mask_sensitive_data
-from observability.storage import get_workspace_traces
+from observability.storage import export_workspace_traces_jsonl, get_workspace_traces
 from observability.trace_writer import sync_trace_writes
 from observability.tracer import HelpdeskTraceCallbackHandler
 
@@ -362,11 +362,15 @@ def test_dod_pii_and_secret_masking(test_env):
         config=config,
     )
 
-    trace_file = os.path.join(test_env, "moc-mien-florist", "trace.jsonl")
-    assert os.path.exists(trace_file)
+    trace_db = os.path.join(test_env, "moc-mien-florist", "trace_index.db")
+    assert os.path.exists(trace_db)
+    assert not os.path.exists(os.path.join(test_env, "moc-mien-florist", "trace.jsonl"))
 
-    with open(trace_file, encoding="utf-8") as f:
-        content = f.read()
+    content = export_workspace_traces_jsonl(
+        requester_workspace_id="moc-mien-florist",
+        target_workspace_id="moc-mien-florist",
+        base_dir=test_env,
+    )
 
     # Raw sensitive tokens MUST NOT exist
     assert "079206001234" not in content
@@ -414,10 +418,12 @@ def test_dod_multi_tenant_workspace_isolation(test_env):
     app.invoke({"message": "Xem lịch tập gym GYM-BK04"}, config=config_gym)
 
     # Verify physical file segregation
-    florist_file = os.path.join(test_env, "moc-mien-florist", "trace.jsonl")
-    gym_file = os.path.join(test_env, "iron-viet-fitness", "trace.jsonl")
-    assert os.path.exists(florist_file)
-    assert os.path.exists(gym_file)
+    florist_db = os.path.join(test_env, "moc-mien-florist", "trace_index.db")
+    gym_db = os.path.join(test_env, "iron-viet-fitness", "trace_index.db")
+    assert os.path.exists(florist_db)
+    assert os.path.exists(gym_db)
+    assert not os.path.exists(os.path.join(test_env, "moc-mien-florist", "trace.jsonl"))
+    assert not os.path.exists(os.path.join(test_env, "iron-viet-fitness", "trace.jsonl"))
 
     # Owner can read own traces
     florist_traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist", base_dir=test_env)

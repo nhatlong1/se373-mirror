@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from main import create_app
 from observability.langfuse_client import get_langfuse_client, reset_langfuse_client
 from observability.pii_masker import mask_sensitive_data, mask_string
-from observability.storage import get_workspace_traces, save_run_trace
+from observability.storage import export_workspace_traces_jsonl, get_workspace_traces, save_run_trace
 from observability.trace_writer import (
     ExternalTraceClientRegistry,
     ManagedTraceWriter,
@@ -164,13 +164,15 @@ def test_external_langfuse_and_local_traces_redact_pii(monkeypatch, tmp_path):
             assert REDACTED_ADDRESS in out_val
             assert REDACTED_SECRET in out_val
 
-        # Compare against local JSONL trace persistence
-        trace_file = save_run_trace(
+        # Compare against local SQLite trace persistence & on-demand JSONL export
+        trace_db = save_run_trace(
             workspace_id="test-ws",
             trace_data={"run_id": "r-1", "message": sample},
             base_dir=str(tmp_path),
         )
-        local_content = Path(trace_file).read_text(encoding="utf-8")
+        assert Path(trace_db).name == "trace_index.db"
+        assert not (tmp_path / "test-ws" / "trace.jsonl").exists()
+        local_content = export_workspace_traces_jsonl("test-ws", "test-ws", base_dir=str(tmp_path))
         assert person_name not in local_content
         assert street_addr not in local_content
         assert sk_key not in local_content
@@ -276,11 +278,14 @@ def test_error_callbacks_and_finalize_sanitize_exception_strings(monkeypatch, tm
     assert phone not in ret_err
     assert REDACTED_SECRET in ret_err
 
-    # Persisted JSONL also contains zero raw PII/secrets
-    trace_file = tmp_path / "ws-err" / "trace.jsonl"
-    raw_disk = trace_file.read_text(encoding="utf-8")
+    # Persisted SQLite store and JSONL export also contain zero raw PII/secrets
+    trace_db = tmp_path / "ws-err" / "trace_index.db"
+    assert trace_db.is_file()
+    raw_disk_bytes = trace_db.read_bytes()
+    exported = export_workspace_traces_jsonl("ws-err", "ws-err", base_dir=str(tmp_path))
     for secret_val in (person_name, sk_key, pk_key, cccd, phone):
-        assert secret_val not in raw_disk
+        assert secret_val not in exported
+        assert secret_val.encode("utf-8") not in raw_disk_bytes
     clear_pii_caches()
 
 

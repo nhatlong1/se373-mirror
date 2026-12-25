@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from observability.storage import save_run_trace
+from observability.storage import export_workspace_traces_jsonl, save_run_trace
 from security.constants import (
     REDACTED_CARD,
     REDACTED_CCCD,
@@ -64,7 +64,7 @@ def test_save_run_trace_invokes_centralized_hook(tmp_path):
     assert Path(trace_file).exists()
     assert hook.total_intercepts >= 1
 
-    content = Path(trace_file).read_text(encoding="utf-8")
+    content = export_workspace_traces_jsonl("test-ws", "test-ws", base_dir=str(tmp_path))
     assert "079201012345" not in content
     assert "9704151234567890" not in content
     assert "sk-proj-testkey12345678" not in content

@@ -475,8 +475,12 @@ def test_token_never_leaves_the_server(client, connected, graph, orch, env, capl
         res = _post(client, _payload())
     assert PAGE_TOKEN not in res.text
     assert PAGE_TOKEN not in caplog.text
-    trace_file = env / "traces" / MM / "trace.jsonl"
-    assert trace_file.is_file() and PAGE_TOKEN not in trace_file.read_text(encoding="utf-8")
+    from observability.storage import export_workspace_traces_jsonl
+
+    trace_db = env / "traces" / MM / "trace_index.db"
+    assert trace_db.is_file()
+    assert PAGE_TOKEN.encode() not in trace_db.read_bytes()
+    assert PAGE_TOKEN not in export_workspace_traces_jsonl(MM, MM, base_dir=str(env / "traces"))
     assert PAGE_TOKEN.encode() not in (env / "channels.db").read_bytes()
     assert PAGE_TOKEN not in fanpage.get_view(MM).model_dump_json()
 

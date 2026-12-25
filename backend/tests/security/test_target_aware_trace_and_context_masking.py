@@ -25,7 +25,7 @@ from memory.customer_profile import CustomerProfile, CustomerProfileStore
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
 from observability.pii_masker import mask_sensitive_data
-from observability.storage import save_run_trace
+from observability.storage import export_workspace_traces_jsonl, save_run_trace
 from observability.tracer import make_external_trace_masker
 from security.constants import (
     CUSTOMER_CONTEXT_METADATA_KEY,
@@ -341,7 +341,12 @@ def test_uc03_agent_run_isolates_customer_context_and_masks_langfuse_and_local_t
             },
             base_dir=str(tmp_path / "local_traces"),
         )
-        persisted_raw = Path(local_trace_path).read_text(encoding="utf-8")
+        assert Path(local_trace_path).is_file()
+        persisted_raw = export_workspace_traces_jsonl(
+            workspace_id,
+            workspace_id,
+            base_dir=str(tmp_path / "local_traces"),
+        )
         for leaked in (raw_phone, raw_name, raw_address):
             assert leaked not in persisted_raw
         assert REDACTED_PHONE in persisted_raw

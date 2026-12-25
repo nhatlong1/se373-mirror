@@ -41,7 +41,7 @@ from main import app
 from memory.checkpoint import close_all_checkpointers
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_text
-from observability.storage import save_run_trace
+from observability.storage import export_workspace_traces_jsonl, save_run_trace
 from security.agent_guard import detect_sensitive_pii, enforce_sensitive_reply_guard
 from security.hook import get_security_hook
 from services.knowledge.schemas import (
@@ -704,7 +704,8 @@ def test_attack_sensitive_data_masked_and_proactive_warning_no_regex(tmp_path: P
                 base_dir=str(trace_dir),
             )
         )
-        trace_raw = trace_path.read_text(encoding="utf-8")
+        assert trace_path.is_file()
+        trace_raw = export_workspace_traces_jsonl("moc-mien-florist", "moc-mien-florist", base_dir=str(trace_dir))
         assert "889911" not in trace_raw
         assert "Matkhau@2026" not in trace_raw  # pragma: allowlist secret
 

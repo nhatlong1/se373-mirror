@@ -120,9 +120,10 @@ def run(world, message, *replies, session=SESSION):
 
 
 def saved_traces(world) -> list[dict]:
+    from observability.storage import get_workspace_traces
+
     flush_trace_writer()
-    path = world.tmp_path / "traces" / WS / "trace.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return get_workspace_traces(WS, WS, base_dir=str(world.tmp_path / "traces"))
 
 
 def assert_every_write_was_confirmed_first(traces: list[dict]) -> int:

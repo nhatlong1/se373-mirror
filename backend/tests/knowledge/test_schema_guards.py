@@ -1,5 +1,6 @@
 """Tests for Phase 1: Schemas, Embedder Validation & Pre-flight Guards."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -250,9 +251,12 @@ def test_embedder_dimension_mismatch_raises_value_error(monkeypatch):
         api_key="fake-key",
     )
 
-    # Mock client.embed_documents to return 1024-dimension vector
+    # Mock client.embeddings.create to return 1024-dimension vector
     fake_client = MagicMock()
-    fake_client.embed_documents.return_value = [[0.1] * 1024]
+    fake_client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[0.1] * 1024)],
+        usage=None,
+    )
     monkeypatch.setattr(embedder, "_client", fake_client)
 
     with pytest.raises(ValueError, match=f"expected {TARGET_VECTOR_DIMENSION}"):

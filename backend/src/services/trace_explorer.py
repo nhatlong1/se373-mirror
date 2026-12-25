@@ -24,7 +24,12 @@ from typing import Any
 
 from observability.status import TraceStatus
 from observability.storage import get_trace_root
-from observability.trace_index import query_dashboard_aggregates, query_run_records, query_runs
+from observability.trace_index import (
+    query_dashboard_aggregates,
+    query_run_records,
+    query_runs,
+    query_workspace_records,
+)
 from schemas.ticket import conversation_channel
 
 logger = logging.getLogger(__name__)
@@ -43,27 +48,13 @@ def _workspace_file(workspace_id: str) -> Path:
 
 
 def load_records(workspace_id: str) -> list[dict[str, Any]]:
-    path = _workspace_file(workspace_id)
-    if not path.is_file():
-        return []
-    records: list[dict[str, Any]] = []
-    malformed = 0
-    with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                malformed += 1
-                continue
-            # Defence in depth: a line that claims another workspace is never shown.
-            if isinstance(rec, dict) and rec.get("run_id") and rec.get("workspace_id", workspace_id) == workspace_id:
-                records.append(rec)
-    if malformed:
-        logger.warning("Skipped %d malformed JSONL trace line(s) for workspace_id=%s", malformed, workspace_id)
-    return records
+    records = query_workspace_records(workspace_id, _workspace_dir(workspace_id))
+    # Defence in depth: a record that claims another workspace is never shown.
+    return [
+        rec
+        for rec in records
+        if isinstance(rec, dict) and rec.get("run_id") and rec.get("workspace_id", workspace_id) == workspace_id
+    ]
 
 
 _DEFAULT_LOAD_RECORDS = load_records
@@ -201,9 +192,32 @@ def use_cases(records: list[dict[str, Any]]) -> list[str]:
     return found
 
 
+def _embedding_totals(records: list[dict[str, Any]]) -> tuple[int, int, float, list[str]]:
+    """Aggregate prompt tokens, total tokens, estimated cost, and unpriced models from embedding_calls."""
+    emb_prompt = 0
+    emb_total = 0
+    emb_cost = 0.0
+    unpriced: list[str] = []
+    for rec in records:
+        for call in rec.get("embedding_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            p = int(call.get("prompt_tokens") or 0)
+            t = int(call.get("total_tokens") or p)
+            emb_prompt += p
+            emb_total += t
+            emb_cost += float(call.get("estimated_cost_usd") or 0.0)
+            if call.get("unpriced_model"):
+                model_name = str(call.get("model_name") or "").strip()
+                if model_name and model_name not in unpriced:
+                    unpriced.append(model_name)
+    return emb_prompt, emb_total, emb_cost, unpriced
+
+
 def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
     sources: list[dict[str, Any]] = []
     entries_by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    unpriced_models: list[str] = []
 
     for rec in records:
         usage = rec.get("token_usage")
@@ -213,6 +227,14 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
         p = int(usage.get("prompt_tokens") or 0)
         c = int(usage.get("completion_tokens") or 0)
         usd = float(usage.get("estimated_cost_usd") or 0.0)
+        emb_t = int(usage.get("embedding_tokens") or 0)
+        emb_p = int(usage.get("embedding_prompt_tokens") or emb_t)
+        emb_usd = float(usage.get("embedding_cost_usd") or 0.0)
+        for model_name in usage.get("unpriced_models") or []:
+            m = str(model_name).strip()
+            if m and m not in unpriced_models:
+                unpriced_models.append(m)
+
         kind = _kind(rec)
         phase = rec.get("phase")
         if kind == "workflow":
@@ -238,8 +260,20 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
             "completion_tokens": c,
             "estimated_cost_usd": round(usd, 6),
             "llm_calls": usage.get("llm_calls"),
+            "_embedding_tokens": emb_t,
+            "_embedding_prompt_tokens": emb_p,
+            "_embedding_cost_usd": emb_usd,
         }
-        sources.append(entry)
+        sources.append(
+            {
+                "source": source_label,
+                "total_tokens": t,
+                "prompt_tokens": p,
+                "completion_tokens": c,
+                "estimated_cost_usd": round(usd, 6),
+                "llm_calls": usage.get("llm_calls"),
+            }
+        )
         entries_by_bucket[bucket].append(entry)
 
     # Deduplicate overlapping workflow (workflow_v2) and turn callback/uc03 (tracer_v1)
@@ -278,13 +312,37 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
     prompt = sum(e["prompt_tokens"] for e in selected)
     completion = sum(e["completion_tokens"] for e in selected)
     cost = sum(float(e["estimated_cost_usd"]) for e in selected)
-    return {
+
+    # Ensure embedding tokens/cost from embedding_calls are always included without double-counting.
+    selected_emb_tokens = sum(int(e.get("_embedding_tokens") or 0) for e in selected)
+    selected_emb_cost = sum(float(e.get("_embedding_cost_usd") or 0.0) for e in selected)
+    emb_prompt, emb_total, emb_cost, emb_unpriced = _embedding_totals(records)
+    for model_name in emb_unpriced:
+        if model_name not in unpriced_models:
+            unpriced_models.append(model_name)
+
+    if emb_total > selected_emb_tokens:
+        delta_total = emb_total - selected_emb_tokens
+        delta_prompt = max(0, emb_prompt - sum(int(e.get("_embedding_prompt_tokens") or 0) for e in selected))
+        delta_cost = max(0.0, emb_cost - selected_emb_cost)
+        total += delta_total
+        prompt += delta_prompt
+        cost += delta_cost
+
+    result: dict[str, Any] = {
         "total_tokens": total,
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "estimated_cost_usd": round(cost, 6),
         "sources": sources,
     }
+    if emb_total > 0 or emb_cost > 0.0:
+        result["embedding_tokens"] = emb_total
+        result["embedding_cost_usd"] = round(emb_cost, 6)
+    if unpriced_models:
+        result["has_unpriced_model"] = True
+        result["unpriced_models"] = unpriced_models
+    return result
 
 
 def _review(records: list[dict[str, Any]]) -> dict[str, Any]:

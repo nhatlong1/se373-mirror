@@ -14,7 +14,7 @@ from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
 
 from core.config import load_agent_config
-from observability.cost_calculator import calculate_cost
+from observability.cost_calculator import calculate_cost_details
 
 
 def _usage(response: LLMResult) -> tuple[int, int]:
@@ -39,6 +39,7 @@ class TokenUsageCounter(BaseCallbackHandler):
         self.completion_tokens = 0
         self.llm_calls = 0
         self.cost_usd = 0.0
+        self.unpriced_models: list[str] = []
         self._models: dict[str, str] = {}
 
     def _remember_model(
@@ -49,12 +50,7 @@ class TokenUsageCounter(BaseCallbackHandler):
         kwargs: dict[str, Any],
     ) -> None:
         params = kwargs.get("invocation_params") or {}
-        name = (
-            (metadata or {}).get("ls_model_name")
-            or params.get("model_name")
-            or params.get("model")
-            or (serialized or {}).get("name")
-        )
+        name = (metadata or {}).get("ls_model_name") or params.get("model_name") or params.get("model")
         if name:
             self._models[str(run_id)] = str(name)
 
@@ -82,21 +78,36 @@ class TokenUsageCounter(BaseCallbackHandler):
 
     def on_llm_end(self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         prompt, completion = _usage(response)
-        model = (
-            self._models.pop(str(run_id), None)
-            or (response.llm_output or {}).get("model_name")
-            or load_agent_config().llm_model
-        )
+        response_model = (response.llm_output or {}).get("model_name")
+        if not response_model:
+            for gen_list in response.generations or ():
+                for gen in gen_list or ():
+                    msg = getattr(gen, "message", None)
+                    meta = getattr(msg, "response_metadata", None) if msg is not None else None
+                    if isinstance(meta, dict):
+                        response_model = meta.get("model_name") or meta.get("model")
+                        if response_model:
+                            break
+                if response_model:
+                    break
+        model = self._models.pop(str(run_id), None) or response_model or load_agent_config().llm_model
         self.llm_calls += 1
         self.prompt_tokens += prompt
         self.completion_tokens += completion
-        self.cost_usd += calculate_cost(model, prompt, completion)
+        calc = calculate_cost_details(model, prompt, completion)
+        self.cost_usd += calc.cost_usd
+        if calc.unpriced_model and calc.model_name not in self.unpriced_models:
+            self.unpriced_models.append(calc.model_name)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.prompt_tokens + self.completion_tokens,
             "estimated_cost_usd": round(self.cost_usd, 6),
             "llm_calls": self.llm_calls,
         }
+        if self.unpriced_models:
+            payload["has_unpriced_model"] = True
+            payload["unpriced_models"] = list(self.unpriced_models)
+        return payload

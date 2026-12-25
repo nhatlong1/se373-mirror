@@ -357,8 +357,13 @@ def test_uc02_faq_agent_propagates_config_to_llm_fallback_and_retriever():
 
 def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standalone():
     fake_client = MagicMock()
-    fake_client.embed_documents.return_value = [[0.1] * 768, [0.2] * 768]
-    fake_client.embed_query.return_value = [0.5] * 768
+    fake_client.embeddings.create.side_effect = lambda *, model, input: SimpleNamespace(
+        data=[
+            SimpleNamespace(index=idx, embedding=([0.1] * 768 if idx == 0 else [0.2] * 768))
+            for idx, _ in enumerate(input)
+        ],
+        usage=SimpleNamespace(prompt_tokens=len(input) * 10, total_tokens=len(input) * 10),
+    )
     embedder = KnowledgeEmbedder(
         endpoint_url="http://127.0.0.1:9999/v1",
         model_name="test-embed",
@@ -392,7 +397,7 @@ def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standal
     # Callable hook + error masking
     hook_events: list[dict[str, Any]] = []
     failing_client = MagicMock()
-    failing_client.embed_query.side_effect = RuntimeError(
+    failing_client.embeddings.create.side_effect = RuntimeError(
         "Failed for phone 0901234567 key sk-1234567890abcdefghij"  # pragma: allowlist secret
     )
     failing_embedder = KnowledgeEmbedder(
@@ -412,7 +417,11 @@ def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standal
 
     # KnowledgeRetriever.query forwards trace_callback to embedder and records masked retrieval
     vec = [1.0] + [0.0] * 767
-    fake_client.embed_query.return_value = vec
+    fake_client.embeddings.create.side_effect = None
+    fake_client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=vec)],
+        usage=SimpleNamespace(prompt_tokens=15, total_tokens=15),
+    )
     chunk_meta = _make_retrieved_chunk("Liên hệ 0901234567 hoặc CCCD 079200012345 để xác nhận.").chunk_metadata
     scored_point = models.ScoredPoint(
         id="pt-1",

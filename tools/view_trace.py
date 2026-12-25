@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -157,17 +158,27 @@ def main():
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
-    trace_file = repo_root / "traces" / args.workspace / "trace.jsonl"
+    ws_dir = repo_root / "traces" / args.workspace
+    db_file = ws_dir / "trace_index.db"
+    trace_file = ws_dir / "trace.jsonl"
 
-    if not trace_file.exists():
-        print(f"❌ Trace file not found at: {trace_file}")
+    def _read_lines() -> list[str]:
+        if db_file.exists():
+            with sqlite3.connect(str(db_file)) as conn:
+                rows = conn.execute("SELECT record_json FROM trace_records ORDER BY seq ASC").fetchall()
+                return [str(row[0]).strip() for row in rows if row and str(row[0]).strip()]
+        if trace_file.exists():
+            with open(trace_file, encoding="utf-8") as f:
+                return [line.strip() for line in f if line.strip()]
+        return []
+
+    if not db_file.exists() and not trace_file.exists():
+        print(f"❌ Trace store not found at: {db_file} (or legacy {trace_file})")
         return
 
-    with open(trace_file, encoding="utf-8") as f:
-        lines = [line.strip() for line in f if line.strip()]
-
+    lines = _read_lines()
     if not lines:
-        print(f"ℹ️ Trace file is currently empty: {trace_file}")
+        print(f"ℹ️ Trace store is currently empty in: {ws_dir}")
         return
 
     show_lines = lines[-args.last :]
@@ -184,8 +195,7 @@ def main():
         try:
             while True:
                 time.sleep(1)
-                with open(trace_file, encoding="utf-8") as f:
-                    current_lines = [item.strip() for item in f if item.strip()]
+                current_lines = _read_lines()
                 if len(current_lines) > last_count:
                     new_lines = current_lines[last_count:]
                     for line in new_lines:
