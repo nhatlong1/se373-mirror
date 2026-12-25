@@ -52,13 +52,16 @@ def test_missing_no_new_privileges_fails_validation(service_name: str) -> None:
     assert any(service_name in err and "no-new-privileges:true" in err for err in errors)
 
 
+VALID_DIGEST = f"sha256:{'a' * 64}"
+
+
 def test_dockerfile_missing_final_stage_user_fails(tmp_path: Path) -> None:
     validator = _load_validator()
     dockerfile = tmp_path / "Dockerfile.missing_user"
     dockerfile.write_text(
-        "FROM python:3.12-slim AS builder\n"
+        f"FROM python:3.12.16-slim@{VALID_DIGEST} AS builder\n"
         "USER appuser\n"
-        "FROM python:3.12-slim AS runtime\n"
+        f"FROM python:3.12.16-slim@{VALID_DIGEST} AS runtime\n"
         'CMD ["python", "src/main.py"]\n',
         encoding="utf-8",
     )
@@ -75,7 +78,7 @@ def test_dockerfile_root_final_user_fails(tmp_path: Path, root_spec: str) -> Non
     validator = _load_validator()
     dockerfile = tmp_path / "Dockerfile.root_user"
     dockerfile.write_text(
-        f"FROM nginxinc/nginx-unprivileged:alpine-slim\nUSER {root_spec}\nEXPOSE 8080\n",
+        f"FROM nginxinc/nginx-unprivileged:1.31.7-alpine-slim@{VALID_DIGEST}\nUSER {root_spec}\nEXPOSE 8080\n",
         encoding="utf-8",
     )
 
@@ -89,7 +92,7 @@ def test_dockerfile_root_then_non_root_user_passes(tmp_path: Path) -> None:
     validator = _load_validator()
     dockerfile = tmp_path / "Dockerfile.demo_like"
     dockerfile.write_text(
-        "FROM nginxinc/nginx-unprivileged:alpine-slim\n"
+        f"FROM nginxinc/nginx-unprivileged:1.31.7-alpine-slim@{VALID_DIGEST}\n"
         "USER root\n"
         "RUN apk add --no-cache nano\n"
         "USER nginx\n"
@@ -200,3 +203,89 @@ def test_dockerignore_missing_db_or_log_exclusion_fails(tmp_path: Path, missing_
     errors: list[str] = []
     validator.validate_dockerignore(errors, path=dockerignore)
     assert any(missing_pattern in err for err in errors)
+
+
+def test_dockerfile_missing_digest_fails(tmp_path: Path) -> None:
+    validator = _load_validator()
+    dockerfile = tmp_path / "Dockerfile.missing_digest"
+    dockerfile.write_text(
+        "FROM python:3.12.16-slim AS runtime\nUSER appuser\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
+    assert len(errors) == 1
+    assert "Dockerfile.missing_digest" in errors[0]
+    assert "python:3.12.16-slim" in errors[0]
+    assert "@sha256:" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "bad_digest",
+    [
+        "sha256:abcdef",
+        f"sha256:{'A' * 64}",
+        f"sha256:{'g' * 64}",
+        f"sha256:{'a' * 65}",
+        f"sha512:{'a' * 64}",
+    ],
+)
+def test_dockerfile_malformed_digest_fails(tmp_path: Path, bad_digest: str) -> None:
+    validator = _load_validator()
+    dockerfile = tmp_path / "Dockerfile.bad_digest"
+    image = f"python:3.12.16-slim@{bad_digest}"
+    dockerfile.write_text(
+        f"FROM {image} AS runtime\nUSER appuser\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
+    assert len(errors) == 1
+    assert "Dockerfile.bad_digest" in errors[0]
+    assert image in errors[0]
+    assert "malformed" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("image_tag", "expected_prefix"),
+    [
+        ("python:3.15.2-slim", "3.12."),
+        ("python:3.12-slim", "3.12."),
+        ("node:26.15.1-alpine", "22."),
+        ("node:22-alpine", "22."),
+    ],
+)
+def test_dockerfile_unsupported_runtime_fails(
+    tmp_path: Path,
+    image_tag: str,
+    expected_prefix: str,
+) -> None:
+    validator = _load_validator()
+    dockerfile = tmp_path / "Dockerfile.unsupported_runtime"
+    image = f"{image_tag}@{VALID_DIGEST}"
+    dockerfile.write_text(
+        f"FROM {image} AS runtime\nUSER appuser\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
+    assert len(errors) == 1
+    assert "Dockerfile.unsupported_runtime" in errors[0]
+    assert image in errors[0]
+    assert expected_prefix in errors[0]
+
+
+def test_dockerfile_stage_alias_from_passes(tmp_path: Path) -> None:
+    validator = _load_validator()
+    dockerfile = tmp_path / "Dockerfile.stage_alias"
+    dockerfile.write_text(
+        f"FROM --platform=linux/arm64 python:3.12.16-slim@{VALID_DIGEST} AS base\nFROM base AS runtime\nUSER appuser\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
+    assert errors == []

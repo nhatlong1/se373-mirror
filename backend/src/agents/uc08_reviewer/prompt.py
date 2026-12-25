@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,8 @@ from schemas.reply_review import (
 )
 from tools.workspace import _file_stat_key, register_workspace_invalidation_hook
 from utils.text import fold
+
+logger = logging.getLogger(__name__)
 
 SAFE_FALLBACK_REPLY = (
     "Dạ hiện tại em chưa thể xác nhận chính xác thông tin để phản hồi ngay cho yêu cầu này ạ. "
@@ -191,7 +194,11 @@ def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
             if meta is not None:
                 result = meta.model_dump(mode="json")
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug(
+            "Failed to load local meta summary for workspace_id=%s",
+            workspace_id,
+            exc_info=True,
+        )
     if result is None and meta_path is not None:
         try:
             if meta_path.is_file():
@@ -427,8 +434,12 @@ def extract_policy_rules(
                 _SESSION_POLICY_CACHE[ws_cache_key] = merged
                 _SESSION_POLICY_CACHE[cache_key] = merged
                 return merged
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "LLM policy rule extraction failed (workspace_id=%s); using base rules",
+                workspace_id,
+                exc_info=True,
+            )
 
     _SESSION_POLICY_CACHE[ws_cache_key] = base_rules
     _SESSION_POLICY_CACHE[cache_key] = base_rules
@@ -570,8 +581,12 @@ def extract_brand_voice_rules(
                 _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = merged
                 _SESSION_BRAND_VOICE_CACHE[cache_key] = merged
                 return merged
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "LLM brand voice rule extraction failed (workspace_id=%s); using base rules",
+                workspace_id,
+                exc_info=True,
+            )
 
     _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = base_rules
     _SESSION_BRAND_VOICE_CACHE[cache_key] = base_rules
