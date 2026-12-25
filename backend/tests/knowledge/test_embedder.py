@@ -1022,3 +1022,79 @@ def test_embed_texts_partial_batch_failure_cancels_pending_and_releases_slots():
     assert gate.active == 0
     assert not gate._batch_waiters
     assert not gate._ws_waiter_order
+
+
+def test_embed_texts_and_embed_query_emit_slow_call_warnings(caplog: pytest.LogCaptureFixture):
+    """Slow calls exceeding 5.0s emit the exact warning logs for embed_texts and embed_query."""
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        use_task_prompting=False,
+        max_retries=0,
+    )
+    mock_client = MagicMock()
+    mock_client.embeddings.create.side_effect = [
+        _make_embeddings_response([[0.1] * 768, [0.2] * 768]),
+        _make_embeddings_response([[0.3] * 768]),
+    ]
+    embedder._client = mock_client
+
+    # Each call invokes perf_counter twice (start, end): delta = 5.5s
+    perf_values = iter([100.0, 105.5, 200.0, 205.5])
+    try:
+        with (
+            patch("services.knowledge.embedder.time.perf_counter", side_effect=perf_values),
+            caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"),
+        ):
+            embedder.embed_texts(["chunk 1", "chunk 2"])
+            embedder.embed_query("slow query", task="qa")
+    finally:
+        embedder.close()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "Slow embedding batch (op=embed_texts, target=http://fake-embed:8000/v1, batch_size=2, elapsed_s=5.50)" in m
+        for m in messages
+    )
+    assert any(
+        "Slow embedding query (op=embed_query, target=http://fake-embed:8000/v1, task=qa, elapsed_s=5.50)" in m
+        for m in messages
+    )
+
+
+def test_sparse_embedding_errors_emit_error_trace_and_propagate():
+    """Sparse embedding failures emit error telemetry via trace_callback and re-raise."""
+
+    class _FailingSparseClient:
+        model_name = "failing-bm25"
+
+        def embed(self, texts: list[str]):
+            raise RuntimeError("sparse batch failed for 0901234567")
+
+        def query_embed(self, query: str):
+            raise RuntimeError("sparse query failed for 0901234567")
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=_FailingSparseClient(),
+        use_task_prompting=False,
+    )
+    events: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(RuntimeError, match="sparse batch failed"):
+            embedder.embed_sparse_texts(["a", "b"], trace_callback=events.append)
+        with pytest.raises(RuntimeError, match="sparse query failed"):
+            embedder.embed_sparse_query("q", trace_callback=events.append)
+    finally:
+        embedder.close()
+
+    assert [e["operation"] for e in events] == ["embed_sparse_texts", "embed_sparse_query"]
+    assert all(e["status"] == "error" for e in events)
+    assert events[0]["batch_size"] == 2
+    assert events[1]["batch_size"] == 1
+    assert all(e["model_name"] == "failing-bm25" for e in events)
+    assert all("0901234567" not in e["error"] for e in events)
