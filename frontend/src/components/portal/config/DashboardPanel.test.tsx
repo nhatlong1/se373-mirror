@@ -193,6 +193,158 @@ describe("DashboardPanel observability parity", () => {
     expect(screen.getByText("Chưa có dữ liệu bộ xử lý.")).toBeInTheDocument();
     expect(screen.getByText("Chưa có dữ liệu chức năng.")).toBeInTheDocument();
   });
+
+  it("renders Run Health card with populated breakdowns, Vietnamese labels, and opens its drill-down drawer", async () => {
+    const populatedHealth: DashboardData = {
+      ...SAMPLE_DASHBOARD,
+      totals: {
+        ...SAMPLE_DASHBOARD.totals,
+        errors: 2,
+        flagged: 5,
+        degraded: 3,
+        pending_reviews: 4,
+        api_unavailable_tool_calls: 4,
+      },
+      by_status: {
+        success: 26,
+        pending_review: 4,
+        flagged: 5,
+        degraded: 3,
+        error: 2,
+      },
+      by_flag: {
+        api_unavailable: 4,
+        uc08_blocked: 3,
+        staff_review: 2,
+        no_info: 2,
+        money_guard: 1,
+      },
+    };
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(populatedHealth);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const cardHeading = await screen.findByText("Sức khỏe lượt chạy");
+    const cardSection = cardHeading.closest("section") as HTMLElement;
+    expect(cardSection).toBeInTheDocument();
+
+    expect(within(cardSection).getByText("40 lượt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("5 cần kiểm tra")).toBeInTheDocument();
+    expect(within(cardSection).getByText("3 suy giảm")).toBeInTheDocument();
+    expect(within(cardSection).getByText("4 lỗi API doanh nghiệp")).toBeInTheDocument();
+
+    // Vietnamese status labels & top flags rendered without raw slugs
+    expect(within(cardSection).getByText("Đạt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Chờ duyệt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("API doanh nghiệp lỗi")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Bị kiểm duyệt chặn")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Chuyển nhân viên duyệt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Không có thông tin trong kho")).toBeInTheDocument();
+
+    for (const rawSlug of [
+      "pending_review",
+      "degraded",
+      "flagged",
+      "api_unavailable",
+      "uc08_blocked",
+      "staff_review",
+      "no_info",
+      "money_guard",
+    ]) {
+      expect(within(cardSection).queryByText(rawSlug)).not.toBeInTheDocument();
+    }
+
+    // Open drawer via the keyboard-accessible footer button
+    const ctaButton = within(cardSection).getByRole("button", { name: /Xem chi tiết \(5 cảnh báo\)/i });
+    fireEvent.click(ctaButton);
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết sức khỏe lượt chạy" });
+    expect(within(dialog).getByText("Theo trạng thái lượt chạy")).toBeInTheDocument();
+    expect(within(dialog).getByText("Theo cảnh báo phát sinh")).toBeInTheDocument();
+
+    // Warning banner for api_unavailable_tool_calls > 0
+    const alertBanner = within(dialog).getByRole("alert");
+    expect(alertBanner).toHaveTextContent(/4/);
+    expect(alertBanner).toHaveTextContent(/API doanh nghiệp/i);
+
+    // Full by_status and by_flag lists (including 5th flag money_guard)
+    expect(within(dialog).getByText("Đạt")).toBeInTheDocument();
+    expect(within(dialog).getByText("Chờ duyệt")).toBeInTheDocument();
+    expect(within(dialog).getByText("API doanh nghiệp lỗi")).toBeInTheDocument();
+    expect(within(dialog).getByText("Chặn cam kết tài chính")).toBeInTheDocument();
+
+    for (const rawSlug of [
+      "pending_review",
+      "degraded",
+      "flagged",
+      "api_unavailable",
+      "uc08_blocked",
+      "staff_review",
+      "no_info",
+      "money_guard",
+    ]) {
+      expect(within(dialog).queryByText(rawSlug)).not.toBeInTheDocument();
+    }
+  });
+
+  it("renders clean healthy state when run health warnings and flags are zero", async () => {
+    const healthyDashboard: DashboardData = {
+      ...SAMPLE_DASHBOARD,
+      totals: {
+        ...SAMPLE_DASHBOARD.totals,
+        errors: 0,
+        flagged: 0,
+        degraded: 0,
+        pending_reviews: 0,
+        api_unavailable_tool_calls: 0,
+      },
+      by_status: {
+        success: 40,
+      },
+      by_flag: {},
+    };
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(healthyDashboard);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const cardHeading = await screen.findByText("Sức khỏe lượt chạy");
+    const cardSection = cardHeading.closest("section") as HTMLElement;
+
+    expect(within(cardSection).getByText("0 cần kiểm tra")).toBeInTheDocument();
+    expect(within(cardSection).getByText("0 suy giảm")).toBeInTheDocument();
+    expect(within(cardSection).getByText("0 lỗi API doanh nghiệp")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Đạt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Không có cảnh báo bất thường.")).toBeInTheDocument();
+
+    fireEvent.click(cardHeading);
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết sức khỏe lượt chạy" });
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Không có cảnh báo bất thường.")).toBeInTheDocument();
+  });
+
+  it("handles omitted optional run health fields gracefully with zero defaults and empty states", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const cardHeading = await screen.findByText("Sức khỏe lượt chạy");
+    const cardSection = cardHeading.closest("section") as HTMLElement;
+
+    expect(within(cardSection).getByText("0 lượt")).toBeInTheDocument();
+    expect(within(cardSection).getByText("0 cần kiểm tra")).toBeInTheDocument();
+    expect(within(cardSection).getByText("0 suy giảm")).toBeInTheDocument();
+    expect(within(cardSection).getByText("0 lỗi API doanh nghiệp")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Chưa có dữ liệu trạng thái lượt chạy.")).toBeInTheDocument();
+    expect(within(cardSection).getByText("Không có cảnh báo bất thường.")).toBeInTheDocument();
+
+    fireEvent.click(cardHeading);
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết sức khỏe lượt chạy" });
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Chưa có dữ liệu trạng thái lượt chạy.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Không có cảnh báo bất thường.")).toBeInTheDocument();
+  });
 });
 
 const READY_OK: ReadinessResponse = {
