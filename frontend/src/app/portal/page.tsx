@@ -18,6 +18,7 @@ import {
   MAX_DOCUMENT_ERRORS_BATCH_SIZE,
   portalKbService,
 } from "@/services/portalKbService";
+import { startManagedSse } from "@/utils/managedSse";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
@@ -595,58 +596,35 @@ function PortalPageContent() {
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
 
-    const controller = new AbortController();
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let isDisposed = false;
 
-    const scheduleReconnect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, 3000);
-    };
-
-    const connect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      portalKbService
-        .subscribeWorkspaceEvents(
+    const stop = startManagedSse({
+      connect: ({ signal, onOpen, onError }) =>
+        portalKbService.subscribeWorkspaceEvents(
           activeWorkspaceId,
-          (ev) => handleOperationEventRef.current(ev),
-          {
-            signal: controller.signal,
-            onOpen: () => {
-              if (!isDisposed) {
-                setSseConnected(true);
-              }
-            },
-            onError: () => {
-              if (!isDisposed) {
-                setSseConnected(false);
-              }
-            },
-          }
-        )
-        .finally(() => {
-          if (!isDisposed) {
-            setSseConnected(false);
-          }
-          scheduleReconnect();
-        });
-    };
-
-    connect();
+          (ev) => {
+            if (!isDisposed) {
+              handleOperationEventRef.current(ev);
+            }
+          },
+          { signal, onOpen, onError }
+        ),
+      onOpen: () => {
+        if (!isDisposed) {
+          setSseConnected(true);
+        }
+      },
+      onDisconnect: () => {
+        if (!isDisposed) {
+          setSseConnected(false);
+        }
+      },
+    });
 
     return () => {
       isDisposed = true;
+      stop();
       setSseConnected(false);
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      controller.abort();
     };
   }, [currentUserId, currentUserRole, activeWorkspaceId]);
 

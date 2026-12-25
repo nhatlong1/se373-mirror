@@ -5,6 +5,7 @@
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
 import { extractSseDataPayloads } from "./portalKbService";
+import { SseHttpError } from "@/utils/managedSse";
 import {
   ReviewCountResponse,
   ReviewDecision,
@@ -112,7 +113,10 @@ export const staffReviewService = {
       });
 
       if (!response.ok) {
-        throw new Error(await parseApiError(response, "Không thể kết nối luồng sự kiện duyệt phản hồi"));
+        throw new SseHttpError(
+          await parseApiError(response, "Không thể kết nối luồng sự kiện duyệt phản hồi"),
+          response.status
+        );
       }
 
       if (!response.body) {

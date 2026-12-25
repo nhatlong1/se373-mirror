@@ -10,6 +10,7 @@ import {
   getWidgetSession,
   sendApiChatMessage,
   setWidgetSession,
+  subscribeApiChatEvents,
   ChatStreamPart,
   ChatStreamStatus,
 } from "./apiChatClient";
@@ -355,5 +356,64 @@ describe("widget session token storage and 401 re-bootstrap", () => {
     expect(
       ((fetchMock.mock.calls[4][1] as RequestInit).headers as Record<string, string>)[WIDGET_SESSION_HEADER]
     ).toBe("fresh.sig");
+  });
+
+  it("subscribeApiChatEvents performs one 401 refresh and surfaces numeric HTTP status if auth still fails", async () => {
+    setWidgetSession({
+      workspaceId: "moc-mien-florist",
+      sessionId: "wsess-expired",
+      token: "expired.sig",
+    });
+
+    const fetchMock = vi
+      .fn()
+      // 1. Initial SSE attempt -> 401
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401, statusText: "Unauthorized" }))
+      // 2. Single bootstrapWidgetSession refresh -> returns new token
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session_id: "wsess-refreshed",
+            session_token: "refreshed.sig",
+            expires_at: "2026-12-08T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 3. Retry SSE attempt -> still 401
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401, statusText: "Unauthorized" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onError = vi.fn();
+    await subscribeApiChatEvents("moc-mien-florist", "wsess-expired", vi.fn(), { onError });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/api/chat/widget-config");
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0] as { status?: number };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(401);
+  });
+
+  it("subscribeApiChatEvents surfaces HTTP 403 status without triggering a 401 refresh", async () => {
+    setWidgetSession({
+      workspaceId: "moc-mien-florist",
+      sessionId: "wsess-forbidden",
+      token: "tok.sig",
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("Forbidden", { status: 403, statusText: "Forbidden" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onError = vi.fn();
+    await subscribeApiChatEvents("moc-mien-florist", "wsess-forbidden", vi.fn(), { onError });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0] as { status?: number };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(403);
   });
 });
