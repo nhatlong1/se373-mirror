@@ -19,6 +19,8 @@ from services.knowledge.schemas import (
     OperationErrorCode,
     OperationStage,
     OperationStatus,
+    RawChunk,
+    SparseVector,
 )
 
 if TYPE_CHECKING:
@@ -1396,3 +1398,71 @@ def test_pipeline_staged_cutover_order_and_generation_scoped_ids(tmp_path: Path,
     upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
     assert gen in upserted_chunks[0].chunk_id
     assert upserted_chunks[0].metadata.content_sha256 in upserted_chunks[0].chunk_id
+
+
+def test_embed_chunks_overlaps_sparse_with_dense_and_forwards_workspace_id(
+    tmp_path: Path,
+    fake_s3: "FakeS3Client",
+):
+    """Regression test: _embed_chunks overlaps embed_sparse_texts with embed_texts and forwards workspace_id."""
+    import threading
+
+    pipeline, _, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+    dense_started = threading.Event()
+    sparse_started = threading.Event()
+    captured_workspace_ids: list[str | None] = []
+
+    def _dense_side_effect(texts, titles=None, *, workspace_id=None, **kwargs):
+        captured_workspace_ids.append(workspace_id)
+        dense_started.set()
+        # Must overlap with sparse encoding; fails immediately if reverted to sequential execution
+        assert sparse_started.wait(timeout=2.0), "embed_sparse_texts did not overlap with embed_texts"
+        return [[float(i)] + [0.0] * 767 for i in range(len(texts))]
+
+    def _sparse_side_effect(texts, **kwargs):
+        sparse_started.set()
+        assert dense_started.wait(timeout=2.0), "embed_texts did not overlap with embed_sparse_texts"
+        return [SparseVector(indices=[i], values=[float(i + 1)]) for i in range(len(texts))]
+
+    mock_embedder.embed_texts.side_effect = _dense_side_effect
+    mock_embedder.embed_sparse_texts.side_effect = _sparse_side_effect
+    pipeline.chunker.chunk_markdown = MagicMock(
+        return_value=[
+            RawChunk(text=f"Chunk {i}", location=f"Sec {i}", heading_path=[f"Sec {i}"], page_content=f"Body {i}")
+            for i in range(4)
+        ]
+    )
+
+    test_file = tmp_path / "overlap.md"
+    test_file.write_text("# Overlap\nContent", encoding="utf-8")
+
+    status = pipeline.ingest(test_file, "ws-overlap", "tester", tmp_path)
+    assert status.status == IngestionStatus.ACTIVE
+    assert captured_workspace_ids == ["ws-overlap"]
+
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert len(upserted_chunks) == 4
+    for idx, chunk in enumerate(upserted_chunks):
+        assert chunk.metadata.chunk_index == idx
+        assert chunk.embedding is not None and chunk.embedding[0] == float(idx)
+        assert chunk.sparse_embedding == SparseVector(indices=[idx], values=[float(idx + 1)])
+
+
+def test_embed_chunks_maps_sparse_failure_to_embed_rejected_without_mutating_chunks(
+    tmp_path: Path,
+    fake_s3: "FakeS3Client",
+):
+    """Sparse embedding failure during overlapped execution returns EMBED_REJECTED and leaves chunks unmutated."""
+    pipeline, _, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+    mock_embedder.embed_texts.side_effect = lambda texts, *args, **kwargs: [[0.1] * 768 for _ in texts]
+    mock_embedder.embed_sparse_texts.side_effect = RuntimeError("fastembed boom")
+
+    test_file = tmp_path / "sparse_fail.md"
+    test_file.write_text("# Sparse Fail\nContent", encoding="utf-8")
+
+    reporter = MockReporter()
+    status = pipeline.ingest(test_file, "ws-sparse-err", "tester", tmp_path, reporter=reporter)
+    assert status.status == IngestionStatus.FAILED
+    mock_vector_store.upsert_chunks.assert_not_called()
+    assert reporter.terminals[0][1]["error"].code == OperationErrorCode.EMBED_REJECTED
+    assert reporter.terminals[0][1]["failed_stage"] == OperationStage.EMBEDDED

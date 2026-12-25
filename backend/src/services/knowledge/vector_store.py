@@ -407,16 +407,19 @@ class VectorStore:
                 )
             )
 
-        # Batch upsert with per-batch transport retry
+        # Batch upsert with per-batch transport retry; pipeline intermediate batches
+        # with wait=False and flush durability on the final batch with wait=True.
         total_upserted = 0
-        for i in range(0, len(points), batch_size):
+        total_points = len(points)
+        for i in range(0, total_points, batch_size):
             batch = points[i : i + batch_size]
+            is_final_batch = (i + batch_size) >= total_points
             _retry_transport_call(
                 "upsert_chunks",
-                lambda current_batch=batch: self._client.upsert(
+                lambda current_batch=batch, should_wait=is_final_batch: self._client.upsert(
                     collection_name=collection_name,
                     points=current_batch,
-                    wait=True,
+                    wait=should_wait,
                     timeout=self.INGEST_TIMEOUT,
                 ),
                 target_label=collection_name,

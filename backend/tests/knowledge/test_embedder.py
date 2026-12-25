@@ -412,8 +412,8 @@ def test_embed_texts_acquires_and_releases_per_batch():
     embedder.embed_texts(["a", "b", "c", "d"])
 
     assert len(active_counts) == 2
-    # During batch execution active was 1
-    assert active_counts == [1, 1]
+    # During concurrent batch execution active stays within [1, capacity]
+    assert all(1 <= count <= gate.capacity for count in active_counts)
     # After completion active must be back to 0
     assert gate.active == 0
 
@@ -810,3 +810,215 @@ def test_embedder_captures_openai_usage_tokens_cost_and_fails_open(
         assert len(vec_after_telemetry_err) == 768
     finally:
         embedder.close()
+
+
+def test_embed_texts_parallel_batches_reach_capacity_and_preserve_order_out_of_order():
+    """Regression test: embed_texts runs up to slot_gate.capacity concurrently and preserves input order."""
+    gate = EmbeddingSlotGate(capacity=3)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        slot_gate=gate,
+        use_task_prompting=False,
+    )
+
+    lock = threading.Lock()
+    in_flight = 0
+    peak_in_flight = 0
+    completion_order: list[str] = []
+    barrier = threading.Barrier(3, timeout=3.0)
+
+    def fake_create(*, model, input):
+        nonlocal in_flight, peak_in_flight
+        with lock:
+            in_flight += 1
+            peak_in_flight = max(peak_in_flight, in_flight)
+        # First 3 batches synchronize on barrier to prove true concurrency; fails if sequential
+        if input[0] in ("chunk-0", "chunk-2", "chunk-4"):
+            barrier.wait()
+        # Delay earlier batches longer so later batches finish first (out-of-order completion)
+        idx = int(input[0].split("-")[1])
+        time.sleep(max(0.0, (6 - idx) * 0.015))
+        with lock:
+            completion_order.append(input[0])
+            in_flight -= 1
+        vectors = []
+        for item in input:
+            chunk_num = int(item.split("-")[1])
+            vectors.append([float(chunk_num)] + [0.0] * (768 - 1))
+        return _make_embeddings_response(vectors)
+
+    mock_client = MagicMock()
+    mock_client.embeddings.create.side_effect = fake_create
+    embedder._client = mock_client
+
+    try:
+        texts = [f"chunk-{i}" for i in range(8)]
+        result = embedder.embed_texts(texts, workspace_id="ws-parallel")
+    finally:
+        embedder.close()
+
+    assert peak_in_flight == 3
+    assert gate.active == 0
+    assert len(result) == 8
+    assert [int(vec[0]) for vec in result] == list(range(8))
+    # Confirm batches actually completed out of order
+    assert completion_order != ["chunk-0", "chunk-2", "chunk-4", "chunk-6"]
+
+
+def test_embedding_slot_gate_round_robin_fairness_across_workspaces():
+    """Queued batch waiters rotate round-robin across workspaces without starvation or leaked queues."""
+    gate = EmbeddingSlotGate(capacity=1)
+    # Occupy the single slot so all subsequent batch waiters enqueue
+    gate.acquire_batch(workspace_id="ws-holder")
+
+    grant_order: list[str] = []
+    grant_lock = threading.Lock()
+    threads: list[threading.Thread] = []
+
+    def _enqueue_and_hold(ws_id: str, label: str, queued_evt: threading.Event) -> None:
+        # Signal right before blocking; caller waits until internal queue reflects arrival
+        queued_evt.set()
+        with gate.batch_slot(workspace_id=ws_id):
+            with grant_lock:
+                grant_order.append(label)
+            time.sleep(0.01)
+
+    def _start_waiter(ws_id: str, label: str, expected_count: int) -> None:
+        evt = threading.Event()
+        t = threading.Thread(target=_enqueue_and_hold, args=(ws_id, label, evt))
+        t.start()
+        threads.append(t)
+        assert evt.wait(timeout=2.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with gate._lock:
+                if len(gate._batch_waiters.get(ws_id, ())) >= expected_count:
+                    return
+            time.sleep(0.002)
+        raise AssertionError(f"Waiter {label} did not enqueue in time")
+
+    # Workspace A queues 3 batches first, then B queues 2, then C queues 1
+    _start_waiter("ws-a", "a1", 1)
+    _start_waiter("ws-a", "a2", 2)
+    _start_waiter("ws-a", "a3", 3)
+    _start_waiter("ws-b", "b1", 1)
+    _start_waiter("ws-b", "b2", 2)
+    _start_waiter("ws-c", "c1", 1)
+
+    gate.release_batch()
+    for t in threads:
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+
+    # Strict round-robin: A -> B -> C -> A -> B -> A
+    assert grant_order == ["a1", "b1", "c1", "a2", "b2", "a3"]
+    assert gate.active == 0
+    assert not gate._batch_waiters
+    assert not gate._ws_waiter_order
+
+
+def test_embedding_slot_gate_query_preempts_multi_workspace_batch_waiters():
+    """Query slot preempts queued batch waiters across multiple workspaces before round-robin resumes."""
+    gate = EmbeddingSlotGate(capacity=1)
+    gate.acquire_batch(workspace_id="ws-init")
+
+    order: list[str] = []
+    lock = threading.Lock()
+
+    def _batch_worker(ws_id: str, tag: str) -> None:
+        with gate.batch_slot(workspace_id=ws_id):
+            with lock:
+                order.append(tag)
+
+    def _query_worker() -> None:
+        with gate.query_slot():
+            with lock:
+                order.append("query")
+
+    t_a = threading.Thread(target=_batch_worker, args=("ws-a", "batch-a"))
+    t_b = threading.Thread(target=_batch_worker, args=("ws-b", "batch-b"))
+    t_a.start()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with gate._lock:
+            if "ws-a" in gate._batch_waiters:
+                break
+        time.sleep(0.002)
+
+    t_b.start()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with gate._lock:
+            if "ws-b" in gate._batch_waiters:
+                break
+        time.sleep(0.002)
+
+    t_q = threading.Thread(target=_query_worker)
+    t_q.start()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with gate._lock:
+            if gate.query_waiters == 1:
+                break
+        time.sleep(0.002)
+
+    gate.release_batch()
+    for t in (t_q, t_a, t_b):
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+
+    assert order == ["query", "batch-a", "batch-b"]
+    assert gate.active == 0
+    assert not gate._batch_waiters
+    assert not gate._ws_waiter_order
+
+
+def test_embed_texts_partial_batch_failure_cancels_pending_and_releases_slots():
+    """When one concurrent batch fails, pending batches are cancelled, slots are freed, and error propagates."""
+    gate = EmbeddingSlotGate(capacity=2)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=1,
+        slot_gate=gate,
+        use_task_prompting=False,
+        max_retries=0,
+    )
+
+    started_inputs: list[str] = []
+    lock = threading.Lock()
+    batch1_started = threading.Event()
+    release_batch1 = threading.Event()
+
+    def fake_create(*, model, input):
+        text = input[0]
+        with lock:
+            started_inputs.append(text)
+        if text == "b0":
+            batch1_started.wait(timeout=2.0)
+            raise RuntimeError("boom on batch 0")
+        if text == "b1":
+            batch1_started.set()
+            release_batch1.wait(timeout=0.15)
+        return _make_embeddings_response([[0.1] * 768])
+
+    mock_client = MagicMock()
+    mock_client.embeddings.create.side_effect = fake_create
+    embedder._client = mock_client
+
+    try:
+        with pytest.raises(RuntimeError, match="boom on batch 0"):
+            embedder.embed_texts([f"b{i}" for i in range(8)], workspace_id="ws-fail")
+    finally:
+        release_batch1.set()
+        embedder.close()
+
+    # Pending batches should have been cancelled so not all 8 ran
+    assert len(started_inputs) < 8
+    assert gate.active == 0
+    assert not gate._batch_waiters
+    assert not gate._ws_waiter_order

@@ -16,7 +16,9 @@ import re
 import threading
 import time
 import unicodedata
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,6 +27,7 @@ import openai
 from pyvi import ViTokenizer
 
 from core.config import get_settings
+from core.logging import with_current_context
 from observability.cost_calculator import calculate_cost_details
 from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import get_trace_handler
@@ -40,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIMENSION = 768
 SLOW_SLOT_WAIT_WARNING_SECONDS = 30.0
+_DEFAULT_BATCH_WORKSPACE = "__default__"
 
 _HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
 
@@ -210,10 +214,21 @@ def _emit_embedding_trace(
         logger.debug("Embedding trace callback failed for %s", operation, exc_info=True)
 
 
+class _BatchWaiter:
+    """Internal waiter token for fair-share batch slot handoff."""
+
+    __slots__ = ("granted",)
+
+    def __init__(self) -> None:
+        self.granted: bool = False
+
+
 class EmbeddingSlotGate:
-    """Manages concurrent embedding slots (capacity E) with query preemption.
+    """Manages concurrent embedding slots (capacity E) with query preemption and fair-share batching.
 
     High-priority query embeddings preempt waiting low-priority document ingestion batches.
+    Queued ingestion batches are scheduled in per-workspace round-robin order so one large
+    document cannot starve competing workspaces.
     Ingestion batches acquire and release slots per HTTP batch (batch_size=32).
     """
 
@@ -239,8 +254,53 @@ class EmbeddingSlotGate:
         self._slow_wait_warning_s = slow_wait_warning_s
         self.active: int = 0
         self.query_waiters: int = 0
+        self._batch_waiters: dict[str, deque[_BatchWaiter]] = {}
+        self._ws_waiter_order: deque[str] = deque()
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
+
+    def _remove_batch_waiter_locked(self, ws_key: str, waiter: _BatchWaiter) -> None:
+        """Remove an ungranted batch waiter and clean up empty workspace queues (caller holds _lock)."""
+        waiters = self._batch_waiters.get(ws_key)
+        if waiters is not None:
+            try:
+                waiters.remove(waiter)
+            except ValueError:
+                pass
+            if not waiters:
+                self._batch_waiters.pop(ws_key, None)
+                try:
+                    self._ws_waiter_order.remove(ws_key)
+                except ValueError:
+                    pass
+
+    def _dispatch_batch_waiters_locked(self) -> None:
+        """Grant available slots to queued batch waiters in per-workspace round-robin order (caller holds _lock)."""
+        granted_any = False
+        while self.active < self.capacity and self.query_waiters == 0 and self._ws_waiter_order:
+            next_ws = self._ws_waiter_order.popleft()
+            waiters = self._batch_waiters.get(next_ws)
+            if not waiters:
+                self._batch_waiters.pop(next_ws, None)
+                continue
+            next_waiter = waiters.popleft()
+            if waiters:
+                self._ws_waiter_order.append(next_ws)
+            else:
+                self._batch_waiters.pop(next_ws, None)
+            self.active += 1
+            next_waiter.granted = True
+            granted_any = True
+        if granted_any:
+            self._condition.notify_all()
+
+    def _release_slot_locked(self) -> None:
+        """Release one active slot, prioritizing waiting queries over round-robin batch waiters (caller holds _lock)."""
+        self.active = max(0, self.active - 1)
+        if self.query_waiters > 0:
+            self._condition.notify_all()
+        else:
+            self._dispatch_batch_waiters_locked()
 
     def acquire_query(self) -> None:
         """Acquire a high-priority slot for a query embedding.
@@ -271,46 +331,71 @@ class EmbeddingSlotGate:
                 self.active += 1
             finally:
                 self.query_waiters -= 1
-                # If slots remain available and no more queries are waiting, notify batch waiters
-                if self.active < self.capacity and self.query_waiters == 0:
-                    self._condition.notify_all()
+                # If slots remain available and no more queries are waiting, dispatch queued batch waiters.
+                if self.active < self.capacity:
+                    if self.query_waiters > 0:
+                        self._condition.notify_all()
+                    else:
+                        self._dispatch_batch_waiters_locked()
 
     def release_query(self) -> None:
         """Release a high-priority query slot and notify waiting threads."""
         with self._lock:
-            self.active -= 1
-            self._condition.notify_all()
+            self._release_slot_locked()
 
-    def acquire_batch(self) -> None:
-        """Acquire a low-priority slot for an ingestion batch.
+    def acquire_batch(self, workspace_id: str | None = None) -> None:
+        """Acquire a low-priority slot for an ingestion batch with per-workspace round-robin fairness.
 
-        Waits until active < capacity AND query_waiters == 0.
+        Waits until active < capacity, query_waiters == 0, and this workspace reaches the front
+        of the fair-share rotation.
+
+        Args:
+            workspace_id: Optional tenant workspace identifier for fair-share scheduling.
+                Omitted or empty values share a default queue.
         """
+        ws_key = workspace_id or _DEFAULT_BATCH_WORKSPACE
         with self._lock:
+            if self.active < self.capacity and self.query_waiters == 0 and not self._ws_waiter_order:
+                self.active += 1
+                return
+
+            waiter = _BatchWaiter()
+            waiters = self._batch_waiters.setdefault(ws_key, deque())
+            waiters.append(waiter)
+            if ws_key not in self._ws_waiter_order:
+                self._ws_waiter_order.append(ws_key)
+
             wait_start = time.monotonic()
             warned = False
-            while self.active >= self.capacity or self.query_waiters > 0:
-                self._condition.wait(timeout=self._slow_wait_warning_s)
-                if (
-                    not warned
-                    and (self.active >= self.capacity or self.query_waiters > 0)
-                    and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
-                ):
-                    logger.warning(
-                        "EmbeddingSlotGate batch waiter queued for %.1fs (active=%d/%d, query_waiters=%d)",
-                        time.monotonic() - wait_start,
-                        self.active,
-                        self.capacity,
-                        self.query_waiters,
-                    )
-                    warned = True
-            self.active += 1
+            try:
+                while not waiter.granted:
+                    self._condition.wait(timeout=self._slow_wait_warning_s)
+                    if (
+                        not warned
+                        and not waiter.granted
+                        and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
+                    ):
+                        logger.warning(
+                            "EmbeddingSlotGate batch waiter queued for %.1fs "
+                            "(active=%d/%d, query_waiters=%d, workspace_id=%s)",
+                            time.monotonic() - wait_start,
+                            self.active,
+                            self.capacity,
+                            self.query_waiters,
+                            ws_key,
+                        )
+                        warned = True
+            except BaseException:
+                if waiter.granted:
+                    self._release_slot_locked()
+                else:
+                    self._remove_batch_waiter_locked(ws_key, waiter)
+                raise
 
     def release_batch(self) -> None:
         """Release a low-priority ingestion batch slot and notify waiting threads."""
         with self._lock:
-            self.active -= 1
-            self._condition.notify_all()
+            self._release_slot_locked()
 
     @contextmanager
     def query_slot(self) -> "Generator[None, None, None]":
@@ -326,13 +411,16 @@ class EmbeddingSlotGate:
             self.release_query()
 
     @contextmanager
-    def batch_slot(self) -> "Generator[None, None, None]":
+    def batch_slot(self, workspace_id: str | None = None) -> "Generator[None, None, None]":
         """Context manager for acquiring and releasing a batch slot.
+
+        Args:
+            workspace_id: Optional tenant workspace identifier for fair-share scheduling.
 
         Yields:
             None once the slot is acquired.
         """
-        self.acquire_batch()
+        self.acquire_batch(workspace_id=workspace_id)
         try:
             yield
         finally:
@@ -686,17 +774,19 @@ class KnowledgeEmbedder:
         texts: list[str],
         titles: "Sequence[str | None] | None" = None,
         *,
+        workspace_id: str | None = None,
         trace_callback: Any = None,
     ) -> list[list[float]]:
-        """Generate embeddings for a list of document chunk texts in batches.
+        """Generate embeddings for a list of document chunk texts in bounded concurrent batches.
 
         Args:
             texts: List of chunk text strings.
             titles: Optional parallel list of document titles for task prompt interpolation.
+            workspace_id: Optional tenant workspace identifier for fair-share slot scheduling.
             trace_callback: Optional HelpdeskTraceCallbackHandler, RunnableConfig, or callable span hook.
 
         Returns:
-            List of embedding coordinate vectors (each length 768).
+            List of embedding coordinate vectors (each length 768) in exact input order.
 
         Raises:
             ValueError: If the provider returns a vector whose length is not 768.
@@ -705,10 +795,12 @@ class KnowledgeEmbedder:
             return []
 
         formatted_texts = self._format_indexing_texts(texts, titles=titles)
+        batches = [formatted_texts[i : i + self.batch_size] for i in range(0, len(formatted_texts), self.batch_size)]
+        cancel_event = threading.Event()
 
-        all_embeddings: list[list[float]] = []
-        for i in range(0, len(formatted_texts), self.batch_size):
-            batch = formatted_texts[i : i + self.batch_size]
+        def _embed_single_batch(batch: list[str]) -> list[list[float]]:
+            if cancel_event.is_set():
+                return []
             t0 = time.perf_counter()
             with langfuse_observation(
                 "kb.embedding.embed_texts",
@@ -722,7 +814,9 @@ class KnowledgeEmbedder:
                 trace_callback=trace_callback,
             ) as lf_obs:
                 try:
-                    with self.slot_gate.batch_slot():
+                    with self.slot_gate.batch_slot(workspace_id=workspace_id):
+                        if cancel_event.is_set():
+                            return []
                         batch_vectors, batch_usage = self._retry_embed_call(
                             "embed_texts",
                             lambda current_batch=batch: self._create_embeddings(current_batch),
@@ -738,6 +832,7 @@ class KnowledgeEmbedder:
                                 f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
                             )
                 except Exception as exc:
+                    cancel_event.set()
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     update_langfuse_observation(
                         lf_obs,
@@ -806,8 +901,48 @@ class KnowledgeEmbedder:
                     len(batch),
                     elapsed,
                 )
-            all_embeddings.extend(batch_vectors)
+            return batch_vectors
 
+        if len(batches) == 1:
+            return _embed_single_batch(batches[0])
+
+        max_workers = min(self.slot_gate.capacity, len(batches))
+        if max_workers <= 1:
+            all_embeddings: list[list[float]] = []
+            for batch in batches:
+                all_embeddings.extend(_embed_single_batch(batch))
+            return all_embeddings
+
+        batch_results: list[list[list[float]] | None] = [None] * len(batches)
+        executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="kb-embed")
+        futures: dict[Future[list[list[float]]], int] = {}
+        first_exc: BaseException | None = None
+        try:
+            for batch_idx, batch in enumerate(batches):
+                future = executor.submit(with_current_context(_embed_single_batch, batch))
+                futures[future] = batch_idx
+            for future in as_completed(futures):
+                batch_idx = futures[future]
+                try:
+                    batch_results[batch_idx] = future.result()
+                except BaseException as exc:  # noqa: BLE001 - captured and re-raised after cancelling pending futures
+                    cancel_event.set()
+                    if first_exc is None:
+                        first_exc = exc
+                        for pending in futures:
+                            pending.cancel()
+                    break
+        finally:
+            cancel_event.set()
+            executor.shutdown(wait=True, cancel_futures=True)
+
+        if first_exc is not None:
+            raise first_exc
+
+        all_embeddings = []
+        for batch_vectors in batch_results:
+            assert batch_vectors is not None
+            all_embeddings.extend(batch_vectors)
         return all_embeddings
 
     def _sparse_model_name(self) -> str:
