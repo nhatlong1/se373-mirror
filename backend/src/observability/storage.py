@@ -9,7 +9,6 @@ from typing import Any
 from observability.trace_index import (
     append_trace_record,
     iter_workspace_records_jsonl,
-    query_latest_run_record,
     query_workspace_records,
 )
 from observability.trace_index import (
@@ -20,7 +19,6 @@ from security.hook import mask_for_trace
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _PRUNE_EVERY_N_WRITES = 100
 _PRUNE_MIN_INTERVAL_SECONDS = 300.0
 
@@ -144,23 +142,6 @@ def get_workspace_traces(
         workspace_id=target_workspace_id,
         ws_dir=ws_dir,
         limit=limit,
-    )
-
-
-def get_run_trace(
-    requester_workspace_id: str,
-    target_workspace_id: str,
-    run_id: str,
-    base_dir: str | None = None,
-) -> dict[str, Any] | None:
-    """Retrieve the latest run trace record by run_id with strict tenant isolation."""
-    _assert_same_workspace(requester_workspace_id, target_workspace_id)
-    root = get_trace_root(base_dir)
-    ws_dir = root / target_workspace_id
-    return query_latest_run_record(
-        workspace_id=target_workspace_id,
-        ws_dir=ws_dir,
-        run_id=run_id,
     )
 
 
