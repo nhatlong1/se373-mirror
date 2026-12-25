@@ -290,3 +290,160 @@ def test_save_profile_resolves_workspace_retention_days_when_unset(monkeypatch, 
     assert saved_override.retention_days == 14
 
     store.close()
+
+
+def test_concurrent_readers_do_not_stall_during_writer_retry_backoff(tmp_path):
+    """Four concurrent get_profile readers must complete promptly while a writer sleeps in a 0.2s retry backoff."""
+    import sqlite3
+    import threading
+    import time
+
+    entered_sleep = threading.Event()
+    store = CustomerProfileStore(tmp_path / "profiles.db", max_retries=1, backoff_seconds=0.2)
+    store.save_profile(
+        CustomerProfile(
+            workspace_id="ws-conc",
+            customer_id="0901234567",
+            full_name="Khách Concurrent",
+        )
+    )
+
+    real_sleep = store._sleep
+
+    def spy_sleep(seconds: float) -> None:
+        entered_sleep.set()
+        real_sleep(seconds)
+
+    store._sleep = spy_sleep
+
+    writer_attempts = 0
+    writer_errors: list[Exception] = []
+
+    def writer() -> None:
+        nonlocal writer_attempts
+
+        def op(_conn: sqlite3.Connection) -> None:
+            nonlocal writer_attempts
+            writer_attempts += 1
+            if writer_attempts == 1:
+                raise sqlite3.OperationalError("database is locked")
+
+        try:
+            store._execute_with_retry(op)
+        except Exception as exc:  # noqa: BLE001
+            writer_errors.append(exc)
+
+    writer_thread = threading.Thread(target=writer)
+    writer_thread.start()
+    assert entered_sleep.wait(timeout=2.0), "Writer did not enter retry backoff"
+
+    reader_latencies: list[float] = []
+    reader_profiles: list[CustomerProfile | None] = []
+    lat_lock = threading.Lock()
+
+    def reader() -> None:
+        started = time.perf_counter()
+        prof = store.get_profile("ws-conc", "0901234567")
+        elapsed = time.perf_counter() - started
+        with lat_lock:
+            reader_latencies.append(elapsed)
+            reader_profiles.append(prof)
+
+    readers = [threading.Thread(target=reader) for _ in range(4)]
+    for t in readers:
+        t.start()
+    for t in readers:
+        t.join(timeout=2.0)
+    writer_thread.join(timeout=2.0)
+
+    assert not writer_errors
+    assert writer_attempts == 2
+    assert len(reader_profiles) == 4
+    assert all(p is not None and p.full_name == "Khách Concurrent" for p in reader_profiles)
+    # Readers must not wait behind the 0.2s writer retry sleep
+    assert max(reader_latencies) < 0.1, f"Readers stalled behind writer backoff: {reader_latencies}"
+
+    store.close()
+
+
+def test_retry_backoff_and_unavailable_error(tmp_path):
+    """Verify exact retry count, exponential backoff delays, sleep_fn injection, and error semantics."""
+    import sqlite3
+
+    import pytest
+
+    from memory.customer_profile import CustomerProfileStoreUnavailable
+
+    sleeps: list[float] = []
+    store = CustomerProfileStore(
+        tmp_path / "retry.db",
+        max_retries=2,
+        backoff_seconds=0.2,
+        sleep_fn=sleeps.append,
+    )
+
+    attempts = 0
+
+    def always_locked(_conn: sqlite3.Connection) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(CustomerProfileStoreUnavailable):
+        store._execute_with_retry(always_locked)
+
+    assert attempts == 3
+    assert sleeps == [0.2, 0.4]
+
+    # Non-lock OperationalError must not retry
+    sleeps.clear()
+    non_lock_attempts = 0
+
+    def syntax_error(_conn: sqlite3.Connection) -> None:
+        nonlocal non_lock_attempts
+        non_lock_attempts += 1
+        raise sqlite3.OperationalError("no such table: missing_tbl")
+
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        store._execute_with_retry(syntax_error)
+
+    assert non_lock_attempts == 1
+    assert sleeps == []
+
+    store.close()
+
+
+def test_close_releases_all_thread_local_connections(tmp_path):
+    """Connections opened across multiple worker threads must be tracked and closed cleanly from the main thread."""
+    import sqlite3
+    import threading
+
+    import pytest
+
+    store = CustomerProfileStore(tmp_path / "pooled.db")
+    store.save_profile(CustomerProfile(workspace_id="ws1", customer_id="0909000001", full_name="Pool User"))
+
+    opened_conns: list[sqlite3.Connection] = []
+    conn_lock = threading.Lock()
+
+    def worker() -> None:
+        assert store.get_profile("ws1", "0909000001") is not None
+        conn = store._get_connection()
+        with conn_lock:
+            opened_conns.append(conn)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=2.0)
+
+    assert len(opened_conns) == 4
+    assert len(store._connections) >= 4
+
+    store.close()
+    assert len(store._connections) == 0
+
+    for conn in opened_conns:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")

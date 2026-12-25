@@ -129,6 +129,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(flush_external_trace_clients)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Error flushing external trace clients: %s", exc, exc_info=True)
+        try:
+            from api.v1.endpoints.chat import close_all_orchestrators
+            from memory.customer_profile import close_default_profile_store
+
+            await asyncio.to_thread(close_all_orchestrators)
+            await asyncio.to_thread(close_default_profile_store)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error closing SQLite profile/orchestrator stores: %s", exc, exc_info=True)
 
 
 def create_app() -> FastAPI:

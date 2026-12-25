@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -806,7 +807,10 @@ class BizCareOrchestrator:
         # Khi test inject trace_writer thì vẫn ghi đồng bộ -> đọc traces[-1] ngay sau handle() luôn ổn định.
         self._async_trace = trace_writer is None
         self._uc01 = uc01
-        self._uc03_factory = uc03_factory or (lambda ws: UC03Agent(workspace_id=ws))
+        self._custom_uc03_factory = uc03_factory is not None
+        self._uc03_factory = uc03_factory or self._build_default_uc03_agent
+        self._uc03_agent: UC03Agent | None = None
+        self._uc03_lock = threading.Lock()
         self._faq = faq
         self.memory = memory or ConversationMemoryManager(workspace_id)
         self.reviews = reviews or review_store_for(workspace_id)
@@ -834,6 +838,31 @@ class BizCareOrchestrator:
         if self._faq is None:
             self._faq = FaqAnswerer()
         return self._faq
+
+    def _build_default_uc03_agent(self, workspace_id: str) -> UC03Agent:
+        return UC03Agent(
+            workspace_id=workspace_id,
+            memory_manager=self.memory,
+            checkpointer=self._checkpointer,
+        )
+
+    def _get_uc03_agent(self) -> Any:
+        if self._custom_uc03_factory or self._uc03_factory != self._build_default_uc03_agent:
+            return self._uc03_factory(self.workspace_id)
+        if self._uc03_agent is not None:
+            return self._uc03_agent
+        with self._uc03_lock:
+            if self._uc03_agent is None:
+                self._uc03_agent = self._uc03_factory(self.workspace_id)
+            return self._uc03_agent
+
+    def close(self) -> None:
+        """Release cached workspace agent resources such as PendingActionStore SQLite handles."""
+        with self._uc03_lock:
+            agent = self._uc03_agent
+            self._uc03_agent = None
+        if agent is not None and hasattr(agent, "close"):
+            agent.close()
 
     # ------------------------------------------------------------------ graph
     def _timed(self, name: str, fn: Callable[..., dict[str, Any]]):
@@ -1347,7 +1376,7 @@ class BizCareOrchestrator:
     def _pending_write(self, state: TurnState, *, config: RunnableConfig | None = None) -> PendingWrite | None:
         """Inspect the active pending write (if any) without mutating gate state."""
         try:
-            agent = self._uc03_factory(self.workspace_id)
+            agent = self._get_uc03_agent()
             service = getattr(agent, "service", None)
             gate = getattr(service, "gate", None)
             if gate is None:
@@ -1384,7 +1413,7 @@ class BizCareOrchestrator:
         had_memory_pending = (conv.next_step or "").startswith("awaiting_confirmation")
         disarmed_gate = False
         try:
-            agent = self._uc03_factory(self.workspace_id)
+            agent = self._get_uc03_agent()
             service = getattr(agent, "service", None)
             gate = getattr(service, "gate", None)
             if gate is not None and hasattr(gate, "disarm"):
@@ -1569,7 +1598,7 @@ class BizCareOrchestrator:
             hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
         child_config = propagate_config(config)
         try:
-            agent = self._uc03_factory(self.workspace_id)
+            agent = self._get_uc03_agent()
             run_kwargs: dict[str, Any] = {}
             if child_config is not None and supports_kwarg(agent.run, "config"):
                 run_kwargs["config"] = child_config
@@ -1878,7 +1907,7 @@ class BizCareOrchestrator:
                     what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
                     hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
                 try:
-                    agent = self._uc03_factory(self.workspace_id)
+                    agent = self._get_uc03_agent()
                     run_kwargs: dict[str, Any] = {}
                     if child_config is not None and supports_kwarg(agent.run, "config"):
                         run_kwargs["config"] = child_config
