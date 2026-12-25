@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import uuid
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +22,8 @@ from memory.sanitizer import (
 from memory.state import ConversationState
 from memory.thread import build_thread_id
 from security.hook import mask_for_checkpoint
+
+logger = logging.getLogger(__name__)
 
 
 class ConversationMemoryManager:
@@ -57,6 +60,11 @@ class ConversationMemoryManager:
         checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
 
         if not checkpoint_tuple:
+            logger.debug(
+                "No checkpoint found for workspace_id=%s conversation_id=%s; returning initial state",
+                self.workspace_id,
+                conversation_id,
+            )
             return ConversationState(
                 workspace_id=self.workspace_id,
                 conversation_id=conversation_id,
@@ -70,6 +78,12 @@ class ConversationMemoryManager:
         if turn_count is None:
             turn_count = metadata.get("turn_count", 0)
 
+        logger.debug(
+            "Loaded checkpoint state for workspace_id=%s conversation_id=%s turn_count=%s",
+            self.workspace_id,
+            conversation_id,
+            turn_count,
+        )
         return ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,
@@ -86,11 +100,23 @@ class ConversationMemoryManager:
         config = self.get_config(conversation_id)
         checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
         if not checkpoint_tuple:
+            logger.debug(
+                "No checkpoint messages found for workspace_id=%s conversation_id=%s",
+                self.workspace_id,
+                conversation_id,
+            )
             return []
 
         channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
         messages = channel_values.get("messages", [])
-        return list(messages) if isinstance(messages, list) else []
+        result = list(messages) if isinstance(messages, list) else []
+        logger.debug(
+            "Loaded %d checkpoint message(s) for workspace_id=%s conversation_id=%s",
+            len(result),
+            self.workspace_id,
+            conversation_id,
+        )
+        return result
 
     def save_state(
         self,
@@ -152,6 +178,14 @@ class ConversationMemoryManager:
         }
 
         self._checkpointer.put(config, checkpoint, cast(CheckpointMetadata, metadata), channel_versions)
+        logger.debug(
+            "Saved checkpoint %s for workspace_id=%s conversation_id=%s turn_count=%s messages=%d",
+            checkpoint_id,
+            self.workspace_id,
+            conversation_id,
+            clean_channels.get("turn_count", 0),
+            len(clean_channels.get("messages", [])) if isinstance(clean_channels.get("messages"), list) else 0,
+        )
 
         return ConversationState(
             workspace_id=self.workspace_id,
@@ -180,6 +214,11 @@ class ConversationMemoryManager:
 
     def clear_state(self, conversation_id: str) -> None:
         """Clear conversation state by overwriting with an empty checkpoint."""
+        logger.info(
+            "Clearing conversation checkpoint state for workspace_id=%s conversation_id=%s",
+            self.workspace_id,
+            conversation_id,
+        )
         empty_state = ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,

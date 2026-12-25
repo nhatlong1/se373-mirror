@@ -275,7 +275,7 @@ def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> Non
     try:
         default_trace_writer(workspace_id, record)
     except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
-        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
 
 def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
@@ -1156,7 +1156,7 @@ class BizCareOrchestrator:
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
-            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
     def take_updates(self, session_id: str) -> list[Review]:
         """Staff-approved replies that the customer's widget has not received yet."""

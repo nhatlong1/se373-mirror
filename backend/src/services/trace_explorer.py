@@ -47,6 +47,7 @@ def load_records(workspace_id: str) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     records: list[dict[str, Any]] = []
+    malformed = 0
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
@@ -55,10 +56,13 @@ def load_records(workspace_id: str) -> list[dict[str, Any]]:
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                malformed += 1
                 continue
             # Defence in depth: a line that claims another workspace is never shown.
             if isinstance(rec, dict) and rec.get("run_id") and rec.get("workspace_id", workspace_id) == workspace_id:
                 records.append(rec)
+    if malformed:
+        logger.warning("Skipped %d malformed JSONL trace line(s) for workspace_id=%s", malformed, workspace_id)
     return records
 
 

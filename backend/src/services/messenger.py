@@ -239,7 +239,7 @@ def greeting_text(workspace_id: str) -> str:
         greeting = get_assistant_config(workspace_id).greeting.strip()
         profile = public_profile(workspace_id)
     except Exception as exc:  # noqa: BLE001 - a broken config file must not stop the reply
-        logger.warning("Cannot read the greeting of %s: %s", workspace_id, exc)
+        logger.warning("Cannot read the greeting of %s: %s", workspace_id, exc, exc_info=True)
         greeting, profile = "", {}
     if not has_ai_notice(greeting):
         greeting = (greeting + " Em là trợ lý AI ạ.").strip()
@@ -560,7 +560,7 @@ def _trace(
     try:
         save_run_trace(workspace_id, record)
     except Exception as exc:  # noqa: BLE001 - a trace failure never breaks the channel
-        logger.warning("Cannot write the send trace of %s: %s", run_id, exc)
+        logger.warning("Cannot write the send trace of %s: %s", run_id, exc, exc_info=True)
 
 
 # ---------------------------------------------------------------------------------------------- later sends

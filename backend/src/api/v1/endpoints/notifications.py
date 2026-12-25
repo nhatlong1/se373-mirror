@@ -9,6 +9,7 @@ TicketService.staff_update -> TicketNotifier), only within channel limits (Messe
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -22,6 +23,7 @@ from core.base_schema import BaseSchema
 from services.widget_security import WidgetSessionClaims
 from tools.ticket_service import default_ticket_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -45,6 +47,12 @@ def fetch_notifications(
     )
     resolved_ws = _validate_workspace_id(resolved_ws)
     notes = default_ticket_service().notifier.fetch_pending(resolved_ws, resolved_sid)
+    logger.debug(
+        "Fetched %d pending notification(s) workspace_id=%s session_id=%s",
+        len(notes),
+        resolved_ws,
+        resolved_sid,
+    )
     return [
         NotificationOut(
             notification_id=n.notification_id,

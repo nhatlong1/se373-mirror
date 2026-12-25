@@ -70,11 +70,12 @@ def record_langfuse_error(
     *,
     message: str,
     cooldown_seconds: float | None = None,
-) -> None:
+) -> bool:
     """Record a runtime Langfuse error and emit a rate-limited WARNING plus DEBUG stack trace.
 
     Only records ``category`` and ``type(exc).__name__`` in the status tracker and WARNING log so
     secret keys, raw PII, and internal stack traces never leak into readiness responses or INFO logs.
+    Returns ``True`` when the rate-limited WARNING window fired for ``category``.
     """
     global _error_count, _last_error
 
@@ -102,6 +103,7 @@ def record_langfuse_error(
             total_errors,
         )
     logger.debug("%s (category=%s)", message, category, exc_info=exc)
+    return should_warn
 
 
 def reset_langfuse_status() -> None:

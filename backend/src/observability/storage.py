@@ -77,6 +77,7 @@ def save_run_trace(
             "Failed to update SQLite trace index for workspace_id=%s: %s",
             workspace_id,
             exc,
+            exc_info=True,
         )
 
     return str(trace_file)

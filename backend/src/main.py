@@ -80,6 +80,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             exc,
             message="Langfuse startup verification skipped",
         )
+        logger.warning("Langfuse startup verification skipped: %s", type(exc).__name__, exc_info=True)
     set_langfuse_auth_verified(auth_verified)
     try:
         yield
@@ -88,19 +89,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await knowledge_service.close()
         except Exception as exc:  # noqa: BLE001 - continue flushing telemetry even if knowledge service close fails
-            logger.warning("Error closing knowledge service: %s", exc)
+            logger.warning("Error closing knowledge service: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(shutdown_trace_writer)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Error shutting down trace writer: %s", exc)
+            logger.warning("Error shutting down trace writer: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(flush_and_shutdown_langfuse)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Error shutting down Langfuse client: %s", exc)
+            logger.warning("Error shutting down Langfuse client: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(flush_external_trace_clients)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Error flushing external trace clients: %s", exc)
+            logger.warning("Error flushing external trace clients: %s", exc, exc_info=True)
 
 
 def create_app() -> FastAPI:

@@ -27,6 +27,8 @@ customer. Checklist:
 
 from __future__ import annotations
 
+import logging
+
 from schemas.ticket import (
     PRIORITY_RANK,
     Actor,
@@ -36,6 +38,8 @@ from schemas.ticket import (
     TicketStatus,
 )
 from utils.text import mask_phones, normalize_code
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------------- state machine
 S = TicketStatus
@@ -98,4 +102,6 @@ def check_ticket(draft: TicketDraft) -> list[str]:
         problems.append("priority_reason: too short, explain why this priority was chosen.")
     if draft.category == Category.HEALTH_SAFETY and PRIORITY_RANK[draft.priority] < PRIORITY_RANK[Priority.HIGH]:
         problems.append("priority: health / safety problems must be high or urgent.")
+    if problems:
+        logger.debug("Ticket draft validation found %d problem(s)", len(problems))
     return problems

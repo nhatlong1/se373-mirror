@@ -1,4 +1,5 @@
 import inspect
+import logging
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -7,6 +8,8 @@ from langchain_core.runnables import RunnableConfig
 
 from observability.langfuse_client import create_langfuse_handler, record_langfuse_error
 from observability.tracer import HelpdeskTraceCallbackHandler
+
+logger = logging.getLogger(__name__)
 
 
 def _to_run_uuid(run_id: str) -> uuid.UUID:
@@ -120,13 +123,20 @@ def create_traced_config(
     try:
         langfuse_handler = create_langfuse_handler(trace_id=langfuse_trace_id)
     except Exception as exc:  # noqa: BLE001 - external tracer errors must never break local execution
-        record_langfuse_error(
+        if record_langfuse_error(
             "traced_config_handler",
             exc,
             message=(
                 "Langfuse callback handler creation failed in create_traced_config; continuing with local tracing only"
             ),
-        )
+        ):
+            logger.warning(
+                "Failed to attach Langfuse callback handler for workspace_id=%s run_id=%s: %s",
+                resolved_ws,
+                resolved_run_id,
+                type(exc).__name__,
+                exc_info=True,
+            )
         langfuse_handler = None
     if langfuse_handler is not None:
         callbacks.append(langfuse_handler)

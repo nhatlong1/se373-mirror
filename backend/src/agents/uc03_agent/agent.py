@@ -489,7 +489,7 @@ class UC03Agent:
                 try:
                     tracer._finalize_and_save(status="success")
                 except Exception as e:  # noqa: BLE001
-                    logger.warning("Failed to finalize trace: %s", e)
+                    logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
             return {
                 "reply": erasure_reply,
@@ -536,7 +536,7 @@ class UC03Agent:
                 try:
                     tracer._finalize_and_save(status="success")
                 except Exception as e:  # noqa: BLE001
-                    logger.warning("Failed to finalize trace: %s", e)
+                    logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
             return {
                 "reply": consent_reply,
@@ -808,7 +808,7 @@ class UC03Agent:
                     customer_text=message,
                 )
             except Exception as e:  # noqa: BLE001
-                logger.warning("Grounding check failed: %s", e)
+                logger.warning("Grounding check failed: %s", e, exc_info=True)
 
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
         # answering this question and not whatever the LLM just said.
@@ -911,7 +911,7 @@ class UC03Agent:
 
                 self._profile_store.save_profile(prof)
             except Exception as prof_err:  # noqa: BLE001
-                logger.warning("Failed to auto-update customer profile: %s", prof_err)
+                logger.warning("Failed to auto-update customer profile: %s", prof_err, exc_info=True)
 
         # Finalize and persist trace only when this agent owns the tracer lifecycle
         if owns_tracer:
@@ -919,7 +919,7 @@ class UC03Agent:
                 status = "flagged" if ungrounded else "success"
                 tracer._finalize_and_save(status=status)
             except Exception as e:  # noqa: BLE001
-                logger.warning("Failed to finalize trace: %s", e)
+                logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
         return {
             "reply": str(final_reply),

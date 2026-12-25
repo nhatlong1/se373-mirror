@@ -31,7 +31,7 @@ def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> 
     try:
         return mask_for_trace(payload, workspace_id=workspace_id)
     except Exception as exc:  # noqa: BLE001 - never fail open or crash tracing
-        logger.warning("security.hook.mask_for_trace failed; falling back to regex masker: %s", exc)
+        logger.warning("security.hook.mask_for_trace failed; falling back to regex masker: %s", exc, exc_info=True)
         return mask_sensitive_data(payload)
 
 
@@ -718,6 +718,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 self.workspace_id,
                 self.run_id,
                 sanitized,
+                exc_info=True,
             )
             trace_record["storage_error"] = sanitized
 

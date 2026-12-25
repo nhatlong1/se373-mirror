@@ -12,6 +12,7 @@ Every verification (successful or not) is stored in SQLite so the trace / conver
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -21,6 +22,8 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from tools.confirmation import TurnContext
+
+logger = logging.getLogger(__name__)
 
 
 class VerificationAttempt(BaseModel):
@@ -89,7 +92,16 @@ class IdentityGuard:
                     attempt.model_dump_json(),
                 ),
             )
-        return self.attempts_left(ctx, limit)
+        remaining = self.attempts_left(ctx, limit)
+        logger.debug(
+            "Recorded identity verification workspace_id=%s conversation_id=%s tool=%s verified=%s attempts_left=%d",
+            ctx.workspace_id,
+            ctx.conversation_id,
+            tool_name,
+            verified,
+            remaining,
+        )
+        return remaining
 
     def history(self, workspace_id: str, conversation_id: str) -> list[VerificationAttempt]:
         with self._lock:

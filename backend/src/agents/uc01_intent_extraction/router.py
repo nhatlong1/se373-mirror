@@ -12,10 +12,13 @@ This ensures that multi-intent messages are processed sequentially without missi
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from .schemas import Entities, Intent, Route
 from .tenant import TenantProfile
+
+logger = logging.getLogger(__name__)
 
 # Trường BẮT BUỘC để xử lý từng ý định. Là cấu hình dùng chung cho mọi doanh nghiệp; tiệm không
 # có nghiệp vụ tương ứng (theo /meta) thì ý định đó không đi nhánh này (xem TenantProfile.supports).
@@ -82,6 +85,12 @@ def build_plan(
             continue
         missing = [f for f in REQUIRED_FIELDS.get(intent, ()) if f not in have]
         steps.append(PlanStep(intent, INTENT_ROUTE[intent], missing))
+    logger.debug(
+        "Built intent routing plan workspace_id=%s primary=%s steps=%d",
+        profile.workspace_id,
+        primary.value,
+        len(steps),
+    )
     return steps
 
 

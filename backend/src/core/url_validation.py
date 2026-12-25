@@ -11,9 +11,12 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import socket
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -102,17 +105,21 @@ def resolve_and_validate_host(
     literal = _parse_ip(normalized)
     if literal is not None:
         if not private_allowed and is_disallowed_ip(literal):
+            logger.warning("Blocked disallowed outbound IP literal host=%s", normalized)
             raise UnsafeUrlError("business_api_url must not target a private, loopback, or reserved IP address")
         return [str(literal)]
 
     if not private_allowed and _is_loopback_hostname(normalized):
+        logger.warning("Blocked disallowed outbound loopback host=%s", normalized)
         raise UnsafeUrlError("business_api_url must not target a local or loopback host")
 
     try:
         infos = socket.getaddrinfo(normalized, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, OSError) as exc:
         if require_dns:
+            logger.warning("Outbound host DNS resolution failed host=%s port=%d: %s", normalized, port, exc)
             raise UnsafeUrlError("business_api_url host could not be resolved") from exc
+        logger.debug("Outbound host DNS resolution skipped/unresolved host=%s port=%d: %s", normalized, port, exc)
         return []
 
     validated: list[str] = []
@@ -121,8 +128,10 @@ def resolve_and_validate_host(
         raw_ip = str(sockaddr[0])
         parsed_ip = _parse_ip(raw_ip)
         if parsed_ip is None:
+            logger.warning("Outbound host resolved to invalid IP address host=%s", normalized)
             raise UnsafeUrlError("business_api_url resolved to an invalid IP address")
         if not private_allowed and is_disallowed_ip(parsed_ip):
+            logger.warning("Blocked outbound host=%s resolving to disallowed IP=%s", normalized, parsed_ip)
             raise UnsafeUrlError("business_api_url resolved to a disallowed private, loopback, or reserved IP address")
         ip_str = str(parsed_ip)
         if ip_str not in seen:
@@ -158,10 +167,12 @@ def validate_outbound_url(
     parsed = urlparse(cleaned)
     scheme = parsed.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
+        logger.warning("Rejected outbound URL with unsupported scheme=%s", scheme)
         raise UnsafeUrlError("business_api_url must use the http or https scheme")
     if not parsed.netloc or not parsed.hostname:
         raise UnsafeUrlError("business_api_url must include a valid host")
     if parsed.username is not None or parsed.password is not None:
+        logger.warning("Rejected outbound URL with embedded credentials host=%s", parsed.hostname)
         raise UnsafeUrlError("business_api_url must not embed a username or password")
 
     try:
@@ -175,10 +186,12 @@ def validate_outbound_url(
     if not private_allowed:
         host = parsed.hostname.strip().rstrip(".").lower()
         if _is_loopback_hostname(host):
+            logger.warning("Blocked disallowed outbound loopback host=%s", host)
             raise UnsafeUrlError("business_api_url must not target a local or loopback host")
         literal = _parse_ip(host)
         if literal is not None:
             if is_disallowed_ip(literal):
+                logger.warning("Blocked disallowed outbound IP literal host=%s", host)
                 raise UnsafeUrlError("business_api_url must not target a private, loopback, or reserved IP address")
         elif resolve_dns:
             resolve_and_validate_host(host, port, allow_private=False, require_dns=require_dns)
