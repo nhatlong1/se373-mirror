@@ -103,9 +103,9 @@ def test_ev_memory_02_server_restart_preserves_order_context(tmp_path):
     assert res2["verified_info"]["order_code"] == "MM10131"
     # 3. Context passed to LLM explicitly tells it not to re-ask
     call_messages = mock_bound2.invoke.call_args[0][0]
-    sys_msg = [m for m in call_messages if m.type == "system"][0]
-    assert "MM10131" in sys_msg.content
-    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_msg.content
+    sys_content = "\n".join(str(m.content) for m in call_messages if m.type == "system")
+    assert "MM10131" in sys_content
+    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_content
     # 4. Trace linkage: run_id linked with conversation_id and workspace_id
     assert res2["trace"]["workspace_id"] == "moc-mien-florist"
     assert res2["trace"]["conversation_id"] == session_id

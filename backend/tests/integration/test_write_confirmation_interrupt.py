@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 import agents.uc03_agent.agent as agent_module
 from agents.uc03_agent.agent import UC03Agent
@@ -280,7 +280,7 @@ def test_vague_reply_answers_the_question_and_asks_again(world):
     assert world.writes == []
     assert result["reply"].startswith("Dạ huỷ lịch này không mất phí ạ.")
     assert "BKS003" in result["reply"] and "đồng ý" in result["reply"]  # code hỏi lại, LLM có quên cũng không sao
-    system = llm.requests[0][0].content
+    system = "\n".join(str(m.content) for m in llm.requests[0] if isinstance(m, SystemMessage))
     assert "CHƯA THỰC HIỆN" in system and "BKS003" in system
     agent, _ = world.agent()
     assert agent.memory.load_state(SESSION).next_step.startswith("awaiting_confirmation:")
@@ -317,7 +317,7 @@ def test_changing_details_does_not_ask_again_for_the_verified_phone(world):
         calls(("reschedule_booking", RESCHEDULE)),
     )
     _, llm = run(world, "có khung nào muộn hơn không em?", says("Dạ có khung 18:00 ạ."))
-    system = llm.requests[0][0].content
+    system = "\n".join(str(m.content) for m in llm.requests[0] if isinstance(m, SystemMessage))
     assert "THÔNG TIN ĐÃ XÁC MINH" in system and "0900000001" in system
 
 

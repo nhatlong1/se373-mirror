@@ -64,6 +64,7 @@ from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from observability.tracer import sanitize_trace_payload
+from security.constants import REDACTED_PHONE
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.confirmation import (
@@ -646,6 +647,20 @@ def _verified_entities(verified_info: dict[str, Any] | None) -> set[str]:
     if not verified_info:
         return set()
     return {entity for key, entity in _VERIFIED_TO_ENTITY.items() if verified_info.get(key)}
+
+
+def _sanitize_verified_info_for_details(verified_info: dict[str, Any] | None) -> dict[str, Any]:
+    """Redact raw phone fields before storing verified_info in orchestrator node output details."""
+    if not isinstance(verified_info, dict) or not verified_info:
+        return {}
+    sanitized: dict[str, Any] = {}
+    for key, value in verified_info.items():
+        key_lower = str(key).lower().strip()
+        if "phone" in key_lower and key_lower != "phone_masked":
+            sanitized[key] = REDACTED_PHONE
+        else:
+            sanitized[key] = value
+    return sanitized
 
 
 def _effective_missing(step: dict[str, Any], verified: set[str]) -> list[str]:
@@ -1574,7 +1589,7 @@ class BizCareOrchestrator:
         details: dict[str, Any] = {
             "tool_calls_count": out.get("tool_calls_count", 0),
             "tool_outputs": out.get("tool_outputs") or [],
-            "verified_info": out.get("verified_info") or {},
+            "verified_info": _sanitize_verified_info_for_details(out.get("verified_info")),
             "ungrounded_facts": out.get("ungrounded_facts") or [],
             "awaiting_confirmation": awaiting,
             "fast_path": out.get("fast_path") or {},
@@ -1895,7 +1910,7 @@ class BizCareOrchestrator:
                         {
                             "tool_calls_count": out.get("tool_calls_count", 0),
                             "tool_outputs": out.get("tool_outputs") or [],
-                            "verified_info": out.get("verified_info") or {},
+                            "verified_info": _sanitize_verified_info_for_details(out.get("verified_info")),
                             "ungrounded_facts": out.get("ungrounded_facts") or [],
                             "awaiting_confirmation": awaiting,
                             "fast_path": out.get("fast_path") or {},

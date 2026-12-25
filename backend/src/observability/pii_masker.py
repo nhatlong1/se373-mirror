@@ -23,12 +23,23 @@ PATTERNS = [
         re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
         "Bearer [REDACTED_SECRET]",
     ),
+    (
+        re.compile(
+            r"(?i)([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|client_secret|password|passwd|auth|signature|sig)=)(?!\[)([^&\s#\"'<>]+)"
+        ),
+        r"\1[REDACTED_SECRET]",
+    ),
     (re.compile(r"\b(sk-lf-[a-zA-Z0-9_\-]{8,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(pk-lf-[a-zA-Z0-9_\-]{8,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(sk-[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(EAAG[a-zA-Z0-9]{10,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(lsv2_pt_[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_\-]{20,}(?![A-Za-z0-9_-])"), "[REDACTED_SECRET]"),
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?![A-Za-z0-9_-])"),
+        "[REDACTED_SECRET]",
+    ),
     # 2. OTP Codes (4 to 6 digits accompanied by OTP keywords)
     (
         re.compile(r"(?i)\b(otp|mã xác thực|ma xac thuc|verification code|mã otp)[:\s=]+([0-9]{4,6})\b"),

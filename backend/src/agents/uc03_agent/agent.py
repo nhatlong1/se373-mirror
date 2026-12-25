@@ -48,6 +48,7 @@ from security.agent_guard import (
     enforce_sensitive_reply_guard,
     process_health_consent_turn,
 )
+from security.constants import CUSTOMER_CONTEXT_METADATA_KEY
 from tools.confirmation import (
     ConfirmationGate,
     PendingActionStore,
@@ -640,14 +641,22 @@ class UC03Agent:
             pending_summary=pending_summary,
             intent_hint=intent_hint,
         )
-        full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM (prune irrelevant schemas on high-confidence single-intent turns)
         active_tools = tools if write_reply is not None else _prune_tools_for_intent(tools, intent_result)
         bound_llm = self.llm.bind_tools(active_tools)
 
+        system_messages: list[BaseMessage] = [SystemMessage(content=base_system_prompt)]
+        if context_guidance.strip():
+            system_messages.append(
+                SystemMessage(
+                    content=context_guidance.strip(),
+                    additional_kwargs={CUSTOMER_CONTEXT_METADATA_KEY: True},
+                )
+            )
+
         messages: list[BaseMessage] = [
-            SystemMessage(content=full_system_prompt),
+            *system_messages,
             *conversation_history,
             HumanMessage(content=message),
             *write_messages,

@@ -90,12 +90,12 @@ def test_uc03_agent_multi_turn_state_persisted(tmp_path):
     assert result_turn2["verified_info"].get("order_code") == "MM10131"
     assert result_turn2["verified_info"].get("phone") == "0393826437"
 
-    # Verify that the system prompt passed to LLM in turn 2 included verified context
+    # Verify that the system messages passed to LLM in turn 2 included verified context
     last_call_args = mock_bound.invoke.call_args[0][0]
-    sys_msg = [m for m in last_call_args if m.type == "system"][0]
-    assert "MM10131" in sys_msg.content
-    assert "0393826437" in sys_msg.content
-    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_msg.content
+    sys_content = "\n".join(str(m.content) for m in last_call_args if m.type == "system")
+    assert "MM10131" in sys_content
+    assert "0393826437" in sys_content
+    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_content
 
     close_checkpointer("moc-mien-florist")
 
@@ -167,10 +167,10 @@ def test_uc03_agent_simulated_restart_resumes_without_reasking(tmp_path):
     assert res2["verified_info"]["phone"] == "0393826437"
     # 3. Agent does not re-ask for order code or phone
     last_call_args = mock_bound2.invoke.call_args[0][0]
-    sys_msg = [m for m in last_call_args if m.type == "system"][0]
-    assert "MM10131" in sys_msg.content
-    assert "0393826437" in sys_msg.content
-    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_msg.content
+    sys_content = "\n".join(str(m.content) for m in last_call_args if m.type == "system")
+    assert "MM10131" in sys_content
+    assert "0393826437" in sys_content
+    assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_content
 
     close_checkpointer("moc-mien-florist")
 

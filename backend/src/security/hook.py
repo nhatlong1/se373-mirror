@@ -152,12 +152,14 @@ class PiiSecurityHook:
 
         normalize_placeholders = target == "trace"
         preserve_structured_keys = TRACE_STRUCTURED_ALLOWLIST_KEYS if target == "trace" else None
+        preserve_verified_phone = target == "checkpoint"
         if isinstance(payload, str):
             return mask_text_comprehensive(
                 payload,
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
                 preserve_structured_keys=preserve_structured_keys,
+                preserve_verified_phone=preserve_verified_phone,
             )
 
         return mask_sensitive_payload(
@@ -165,6 +167,7 @@ class PiiSecurityHook:
             workspace_id=workspace_id,
             normalize_placeholders=normalize_placeholders,
             preserve_structured_keys=preserve_structured_keys,
+            preserve_verified_phone=preserve_verified_phone,
         )
 
     @property

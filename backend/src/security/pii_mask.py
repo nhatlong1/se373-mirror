@@ -24,6 +24,7 @@ from langchain_core.messages import (
 )
 
 from security.constants import (
+    CUSTOMER_CONTEXT_METADATA_KEY,
     REDACTED_ADDRESS,
     REDACTED_CARD,
     REDACTED_CCCD,
@@ -41,6 +42,7 @@ from utils.pii_mask import (
     _FALLBACK_EMAIL_RE,
     _FALLBACK_PHONE_RE,
     _OTP_EXPLICIT_RE,
+    _URL_SECRET_PARAM_RE,
     _mask_cccd_and_card,
     _mask_explicit_passwords,
     _overlaps_business_code,
@@ -196,6 +198,7 @@ _DETERMINISTIC_SECRET_ONLY_KEYS = frozenset({"quote", "chunk_text", "suggestion"
 
 def _apply_special_patterns(text: str) -> str:
     sanitized = _BEARER_EXPLICIT_RE.sub(rf"\g<1>{REDACTED_SECRET}", text)
+    sanitized = _URL_SECRET_PARAM_RE.sub(rf"\g<1>{REDACTED_SECRET}", sanitized)
     sanitized = _API_KEY_EXPLICIT_RE.sub(REDACTED_SECRET, sanitized)
     sanitized = _OTP_EXPLICIT_RE.sub(rf"\g<1>{REDACTED_OTP}", sanitized)
     sanitized = _FALLBACK_EMAIL_RE.sub(REDACTED_EMAIL, sanitized)
@@ -325,11 +328,12 @@ def mask_text_comprehensive(
     workspace_id: str | None = None,
     normalize_placeholders: bool = False,
     preserve_structured_keys: frozenset[str] | None = None,
+    preserve_verified_phone: bool = False,
 ) -> str:
     """Mask sensitive PII using the PII-Tracer model, with recursive JSON-aware payload handling.
 
-    Cached per exact (text, workspace_id, normalize_placeholders): the UC-08 reviewer and the trace
-    writer mask the same draft/message strings more than once per turn.
+    Cached per exact (text, workspace_id, normalize_placeholders, preserve_structured_keys, preserve_verified_phone):
+    the UC-08 reviewer and the trace writer mask the same draft/message strings more than once per turn.
     """
     if not isinstance(text, str) or not text.strip():
         return text if isinstance(text, str) else ""
@@ -349,6 +353,7 @@ def mask_text_comprehensive(
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
                 preserve_structured_keys=preserve_structured_keys,
+                preserve_verified_phone=preserve_verified_phone,
             )
             res = json.dumps(masked_obj, ensure_ascii=False)
             res = _apply_special_patterns(res)
@@ -385,12 +390,27 @@ def _is_compacted_summary_message(msg: SystemMessage) -> bool:
     return bool(response_meta.get("is_compacted_summary") or response_meta.get("compacted_summary"))
 
 
+def _has_customer_context_metadata(msg: SystemMessage) -> bool:
+    """Return True when a SystemMessage carries dynamic per-turn customer context."""
+    kwargs = msg.additional_kwargs or {}
+    if kwargs.get(CUSTOMER_CONTEXT_METADATA_KEY):
+        return True
+    response_meta = getattr(msg, "response_metadata", None) or {}
+    return bool(response_meta.get(CUSTOMER_CONTEXT_METADATA_KEY))
+
+
+def _should_mask_system_message(msg: SystemMessage) -> bool:
+    """Return True when a SystemMessage contains dynamic customer data rather than static developer prompts."""
+    return _is_compacted_summary_message(msg) or _has_customer_context_metadata(msg)
+
+
 def mask_sensitive_payload(
     data: Any,
     *,
     workspace_id: str | None = None,
     normalize_placeholders: bool = False,
     preserve_structured_keys: frozenset[str] | None = None,
+    preserve_verified_phone: bool = False,
 ) -> Any:
     """Recursively mask sensitive PII in dicts, lists, primitives, and LangChain messages using pii_mask."""
     if isinstance(data, str):
@@ -399,10 +419,11 @@ def mask_sensitive_payload(
             workspace_id=workspace_id,
             normalize_placeholders=normalize_placeholders,
             preserve_structured_keys=preserve_structured_keys,
+            preserve_verified_phone=preserve_verified_phone,
         )
 
     if isinstance(data, BaseMessage):
-        if isinstance(data, SystemMessage) and not _is_compacted_summary_message(data):
+        if isinstance(data, SystemMessage) and not _should_mask_system_message(data):
             # System prompt contains developer instructions, zero customer PII
             return data
 
@@ -418,6 +439,7 @@ def mask_sensitive_payload(
                     workspace_id=workspace_id,
                     normalize_placeholders=normalize_placeholders,
                     preserve_structured_keys=preserve_structured_keys,
+                    preserve_verified_phone=preserve_verified_phone,
                 )
                 if content_str
                 else ""
@@ -428,6 +450,7 @@ def mask_sensitive_payload(
             workspace_id=workspace_id,
             normalize_placeholders=normalize_placeholders,
             preserve_structured_keys=preserve_structured_keys,
+            preserve_verified_phone=preserve_verified_phone,
         )
 
         if isinstance(data, HumanMessage):
@@ -445,6 +468,7 @@ def mask_sensitive_payload(
                     workspace_id=workspace_id,
                     normalize_placeholders=normalize_placeholders,
                     preserve_structured_keys=preserve_structured_keys,
+                    preserve_verified_phone=preserve_verified_phone,
                 )
                 clean_tool_calls.append(clean_tc)
             return AIMessage(
@@ -514,7 +538,7 @@ def mask_sensitive_payload(
                 for vi_k, vi_v in v.items():
                     vi_k_lower = str(vi_k).lower().strip()
                     if "phone" in vi_k_lower and vi_k_lower != "phone_masked":
-                        cleaned_vi[vi_k] = str(vi_v)
+                        cleaned_vi[vi_k] = str(vi_v) if preserve_verified_phone else REDACTED_PHONE
                     elif (
                         preserve_structured_keys
                         and vi_k_lower in preserve_structured_keys
@@ -550,6 +574,7 @@ def mask_sensitive_payload(
                             workspace_id=effective_ws,
                             normalize_placeholders=normalize_placeholders,
                             preserve_structured_keys=preserve_structured_keys,
+                            preserve_verified_phone=preserve_verified_phone,
                         )
                 cleaned[k] = cleaned_vi
                 continue
@@ -599,6 +624,7 @@ def mask_sensitive_payload(
                     workspace_id=effective_ws,
                     normalize_placeholders=normalize_placeholders,
                     preserve_structured_keys=preserve_structured_keys,
+                    preserve_verified_phone=preserve_verified_phone,
                 )
         return cleaned
 
@@ -609,6 +635,7 @@ def mask_sensitive_payload(
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
                 preserve_structured_keys=preserve_structured_keys,
+                preserve_verified_phone=preserve_verified_phone,
             )
             for item in data
         ]
@@ -620,6 +647,7 @@ def mask_sensitive_payload(
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
                 preserve_structured_keys=preserve_structured_keys,
+                preserve_verified_phone=preserve_verified_phone,
             )
             for item in data
         )
@@ -631,6 +659,7 @@ def mask_sensitive_payload(
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
                 preserve_structured_keys=preserve_structured_keys,
+                preserve_verified_phone=preserve_verified_phone,
             )
             for item in data
         }
