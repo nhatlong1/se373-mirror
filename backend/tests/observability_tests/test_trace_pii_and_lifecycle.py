@@ -482,3 +482,51 @@ def test_sanitize_trace_payload_accepts_workspace_id():
         out = sanitize_trace_payload("CCCD 079206001234", workspace_id="ws-1")
     assert "079206001234" not in out
     assert REDACTED_CCCD in out
+
+
+def test_on_chain_start_skips_dead_input_masking_and_still_masks_user_input(monkeypatch, tmp_path):
+    mask_calls: list[Any] = []
+    orig_mask = mask_sensitive_data
+
+    def _spy_mask(data: Any) -> Any:
+        mask_calls.append(data)
+        return orig_mask(data)
+
+    monkeypatch.setattr("observability.tracer.mask_sensitive_data", _spy_mask)
+
+    with sync_trace_writes():
+        handler = HelpdeskTraceCallbackHandler(
+            workspace_id="ws-no-dead-mask",
+            conversation_id="conv-no-dead-mask",
+            run_id="run-no-dead-mask",
+            base_dir=str(tmp_path),
+        )
+        root_run_id = uuid.uuid4()
+        child_run_id = uuid.uuid4()
+
+        sensitive_inputs = {
+            "message": "Kiểm tra đơn cho SĐT 0901234567, CCCD 079201012345",
+            "history": [{"role": "user", "content": f"Tin nhắn {i}: 0901234567"} for i in range(15)],
+        }
+        handler.on_chain_start({"name": "LangGraph"}, sensitive_inputs, run_id=root_run_id)
+        handler.on_chain_start(
+            {"name": "classify_intent"},
+            sensitive_inputs,
+            run_id=child_run_id,
+            parent_run_id=root_run_id,
+        )
+
+        # on_chain_start must not call mask_sensitive_data on inputs or store inputs in node_timers
+        assert mask_calls == []
+        assert set(handler.node_timers[str(root_run_id)].keys()) == {"node", "start"}
+        assert set(handler.node_timers[str(child_run_id)].keys()) == {"node", "start"}
+
+        handler.on_chain_end({}, run_id=child_run_id, parent_run_id=root_run_id)
+        handler.on_chain_end({}, run_id=root_run_id)
+
+    assert handler.final_trace is not None
+    input_msg = handler.final_trace["input_message"]
+    assert "0901234567" not in input_msg
+    assert "079201012345" not in input_msg
+    assert "[REDACTED_PHONE]" in input_msg
+    assert "[REDACTED_CCCD]" in input_msg
