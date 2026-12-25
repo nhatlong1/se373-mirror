@@ -407,6 +407,184 @@ describe("TraceExplorerPanel", () => {
     expect(limitSelect).toHaveValue("300");
   });
 
+  it("toggles JSONL export bar, serializes UTC bounds and limit, downloads file, and revokes object URL", async () => {
+    let resolveExport!: (value: { blob: Blob; filename: string }) => void;
+    const exportMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ blob: Blob; filename: string }>((resolve) => {
+          resolveExport = resolve;
+        })
+    );
+    const client: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace: vi.fn(),
+      exportTraces: exportMock,
+    };
+
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:trace-export-1");
+    const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+      await screen.findByText("Cho hỏi giờ mở cửa?");
+
+      const toggleBtn = screen.getByRole("button", { name: /Xuất JSONL/i });
+      expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+
+      const sinceInput = screen.getByLabelText("Từ ngày");
+      const untilInput = screen.getByLabelText("Đến ngày");
+      const limitSelect = screen.getByLabelText("Số lượt tối đa");
+      const downloadBtn = screen.getByRole("button", { name: /Tải xuống JSONL/i });
+
+      expect(limitSelect).toHaveValue("0");
+      expect(limitSelect).toHaveTextContent("Tất cả");
+      expect(limitSelect).toHaveTextContent("1.000");
+      expect(limitSelect).toHaveTextContent("5.000");
+      expect(limitSelect).toHaveTextContent("10.000");
+      expect(limitSelect).toHaveTextContent("50.000");
+
+      fireEvent.change(sinceInput, { target: { value: "2026-01-10" } });
+      fireEvent.change(untilInput, { target: { value: "2026-01-12" } });
+      fireEvent.change(limitSelect, { target: { value: "5000" } });
+      fireEvent.click(downloadBtn);
+
+      expect(screen.getByRole("button", { name: /Đang xuất\.\.\./i })).toBeDisabled();
+
+      const expectedSince = new Date(2026, 0, 10, 0, 0, 0, 0).toISOString();
+      const expectedUntil = new Date(2026, 0, 12, 23, 59, 59, 999).toISOString();
+      expect(exportMock).toHaveBeenCalledWith("ws-1", {
+        since: expectedSince,
+        until: expectedUntil,
+        limit: 5000,
+      });
+
+      const blob = new Blob(['{"run_id":"run-1"}\n'], { type: "application/x-ndjson" });
+      resolveExport({ blob, filename: "ws-1-traces.jsonl" });
+
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent("Đã tải xuống ws-1-traces.jsonl.");
+      });
+      expect(createObjectURLSpy).toHaveBeenCalledWith(blob);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:trace-export-1");
+      expect(screen.getByRole("button", { name: /Tải xuống JSONL/i })).not.toBeDisabled();
+    } finally {
+      createObjectURLSpy.mockRestore();
+      revokeObjectURLSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it("syncs export date fields from Lọc theo ngày and resets export state on workspace switch", async () => {
+    const client: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace: vi.fn(),
+      exportTraces: vi.fn(),
+    };
+
+    const { rerender } = render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+    await screen.findByText("Cho hỏi giờ mở cửa?");
+
+    const daySelect = screen.getByLabelText("Lọc theo ngày") as HTMLSelectElement;
+    const firstDayOption = daySelect.options[1]?.value;
+    expect(firstDayOption).toBeTruthy();
+
+    fireEvent.change(daySelect, { target: { value: firstDayOption } });
+    fireEvent.click(screen.getByRole("button", { name: /Xuất JSONL/i }));
+
+    const runDate = new Date("2026-01-12T10:00:00Z");
+    const expectedYmd = `${String(runDate.getFullYear()).padStart(4, "0")}-${String(
+      runDate.getMonth() + 1
+    ).padStart(2, "0")}-${String(runDate.getDate()).padStart(2, "0")}`;
+
+    const sinceInput = screen.getByLabelText("Từ ngày");
+    const untilInput = screen.getByLabelText("Đến ngày");
+    expect(sinceInput).toHaveValue(expectedYmd);
+    expect(untilInput).toHaveValue(expectedYmd);
+
+    // Owner can still edit dates independently
+    fireEvent.change(sinceInput, { target: { value: "2026-01-15" } });
+    fireEvent.change(untilInput, { target: { value: "2026-01-10" } });
+    fireEvent.click(screen.getByRole("button", { name: /Tải xuống JSONL/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Từ ngày không được sau đến ngày/i);
+
+    // Switching workspace closes export bar and clears inputs and errors
+    rerender(<TraceExplorerPanel workspaceId="ws-2" client={client} />);
+    await waitFor(() => {
+      expect(client.listTraces).toHaveBeenLastCalledWith("ws-2", {
+        q: undefined,
+        conversationId: undefined,
+        useCase: undefined,
+        limit: 300,
+      });
+    });
+    expect(screen.queryByLabelText("Từ ngày")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Xuất JSONL/i }));
+    expect(screen.getByLabelText("Từ ngày")).toHaveValue("");
+    expect(screen.getByLabelText("Đến ngày")).toHaveValue("");
+    expect(screen.getByLabelText("Số lượt tối đa")).toHaveValue("0");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("blocks invalid date range and renders inline error notice without calling exportTraces", async () => {
+    const exportMock = vi.fn();
+    const client: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace: vi.fn(),
+      exportTraces: exportMock,
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+    await screen.findByText("Cho hỏi giờ mở cửa?");
+
+    fireEvent.click(screen.getByRole("button", { name: /Xuất JSONL/i }));
+    fireEvent.change(screen.getByLabelText("Từ ngày"), { target: { value: "2026-02-10" } });
+    fireEvent.change(screen.getByLabelText("Đến ngày"), { target: { value: "2026-02-01" } });
+    fireEvent.click(screen.getByRole("button", { name: /Tải xuống JSONL/i }));
+
+    expect(exportMock).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Từ ngày không được sau đến ngày/i);
+  });
+
+  it("renders inline info notice on empty export and error notice on API failure without clearing table", async () => {
+    const exportMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        blob: new Blob([], { type: "application/x-ndjson" }),
+        filename: "ws-1-traces.jsonl",
+      })
+      .mockRejectedValueOnce(new Error("Xuất file trace thất bại (429)"));
+
+    const client: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace: vi.fn(),
+      exportTraces: exportMock,
+    };
+
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL");
+    try {
+      render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+      await screen.findByText("Cho hỏi giờ mở cửa?");
+
+      fireEvent.click(screen.getByRole("button", { name: /Xuất JSONL/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Tải xuống JSONL/i }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(/Không có lượt trace nào/i);
+      expect(createObjectURLSpy).not.toHaveBeenCalled();
+
+      // Trigger API failure and confirm table stays intact
+      fireEvent.click(screen.getByRole("button", { name: /Tải xuống JSONL/i }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Xuất file trace thất bại (429)");
+      expect(screen.getByText("Cho hỏi giờ mở cửa?")).toBeInTheDocument();
+    } finally {
+      createObjectURLSpy.mockRestore();
+    }
+  });
+
   it("renders healthy readiness pill and expands details when client.getReadiness resolves ok", async () => {
     const clientWithReadiness: TraceExplorerClient = {
       ...mockClient,
