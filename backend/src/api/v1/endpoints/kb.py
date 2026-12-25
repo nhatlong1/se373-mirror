@@ -198,7 +198,10 @@ async def ingest_document(
     owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
         str | None,
-        Form(description="Deprecated ignored client actor; authenticated owner username is always used."),
+        Form(
+            deprecated=True,
+            description="Deprecated ignored client actor; authenticated owner username is always used.",
+        ),
     ] = None,
     doc_id: Annotated[str | None, Form(description="Optional custom document path identifier")] = None,
     source_url: Annotated[
@@ -422,7 +425,10 @@ async def reindex_document(
     owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
         str | None,
-        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+        Query(
+            deprecated=True,
+            description="Deprecated ignored client actor; authenticated owner username is always used.",
+        ),
     ] = None,
 ) -> OperationHandle:
     """Schedule discrete reindex operation for a stored document."""
@@ -483,7 +489,10 @@ async def retract_document(
     owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
         str | None,
-        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+        Query(
+            deprecated=True,
+            description="Deprecated ignored client actor; authenticated owner username is always used.",
+        ),
     ] = None,
 ) -> OperationHandle:
     """Schedule discrete retract operation for a document."""
@@ -521,7 +530,10 @@ async def delete_document(
     owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
         str | None,
-        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+        Query(
+            deprecated=True,
+            description="Deprecated ignored client actor; authenticated owner username is always used.",
+        ),
     ] = None,
 ) -> OperationHandle:
     """Schedule discrete delete operation for a document."""
