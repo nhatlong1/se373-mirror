@@ -280,6 +280,16 @@ class ReviewStore:
             )
         logger.debug("Marked %d review(s) as delivered (review_ids=%s)", len(review_ids), review_ids)
 
+    def list_undelivered(self, workspace_id: str, session_id: str) -> builtins.list[Review]:
+        """Decided replies for a session that have not been delivered yet (read-only)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM reviews WHERE workspace_id = ? AND session_id = ? "
+                "AND status != ? AND delivered = 0 ORDER BY decided_at",
+                (workspace_id, session_id, ReviewStatus.PENDING.value),
+            ).fetchall()
+        return [r for r in (self._row(x) for x in rows) if r]
+
     def take_undelivered(self, workspace_id: str, session_id: str) -> builtins.list[Review]:
         """Approved replies the customer has not received yet; marked as delivered once fetched."""
         with self._lock, self._conn:

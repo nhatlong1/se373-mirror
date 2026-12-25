@@ -98,6 +98,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.knowledge_service = knowledge_service
 
     await knowledge_service.startup()
+    from services.messenger_queue import start_messenger_queue, stop_messenger_queue
+
+    app.state.messenger_queue = await start_messenger_queue()
     auth_verified = False
     try:
         auth_verified = bool(await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0))
@@ -113,6 +116,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
+        try:
+            await stop_messenger_queue()
+        except Exception as exc:  # noqa: BLE001 - continue shutdown even if queue drain fails
+            logger.warning("Error stopping Messenger job queue: %s", exc, exc_info=True)
         try:
             await knowledge_service.close()
         except Exception as exc:  # noqa: BLE001 - continue flushing telemetry even if knowledge service close fails
@@ -132,11 +139,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from api.v1.endpoints.chat import close_all_orchestrators
             from memory.customer_profile import close_default_profile_store
+            from services import fanpage
             from services.auth import close_auth_service
 
             await asyncio.to_thread(close_all_orchestrators)
             await asyncio.to_thread(close_default_profile_store)
             await asyncio.to_thread(close_auth_service)
+            await asyncio.to_thread(fanpage.close_graph_client)
+            await asyncio.to_thread(fanpage.close_all_stores)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Error closing SQLite profile/orchestrator/auth stores: %s", exc, exc_info=True)
 

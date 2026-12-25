@@ -25,6 +25,7 @@ from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError
 from services import messenger
 from services.fanpage import SELF_TEST_CHALLENGE_PREFIX, record_webhook_verified
+from services.messenger_queue import get_messenger_queue
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -106,9 +107,18 @@ async def receive_messenger_webhook(
         raise BadRequestError(detail="Webhook payload must be a JSON object")
 
     batch = await run_in_threadpool(messenger.intake, payload)
-    for workspace_id, event in batch.accepted:
-        # Runs after the 200 is sent: Meta re-delivers when it waits too long for an answer.
-        background_tasks.add_task(messenger.handle_event, workspace_id, event, get_orchestrator)
+    if batch.accepted:
+        queue = get_messenger_queue()
+        if queue.is_running:
+            await run_in_threadpool(
+                queue.enqueue_webhook_batch,
+                batch.accepted,
+                orchestrator_for=get_orchestrator,
+            )
+        else:
+            for workspace_id, event in batch.accepted:
+                # Fallback when lifespan has not started the async queue (e.g. TestClient without context manager).
+                background_tasks.add_task(messenger.handle_event, workspace_id, event, get_orchestrator)
 
     logger.info(
         "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d",

@@ -34,6 +34,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -195,9 +196,17 @@ def parse_events(payload: dict[str, Any]) -> list[InboundEvent]:
 def intake(payload: dict[str, Any]) -> Intake:
     """Which events of a verified request to handle, and for which workspace."""
     out = Intake()
+    events = parse_events(payload)
+    if not events:
+        return out
     store = fanpage.get_store()
-    for event in parse_events(payload):
-        workspace_id = fanpage.workspace_for_page(event.page_id) if event.page_id else None
+    owners = store.owners_of_pages(event.page_id for event in events if event.page_id)
+
+    routed: list[tuple[str, InboundEvent]] = []
+    claim_candidates: list[tuple[str, str, str]] = []
+    seen_in_batch: set[str] = set()
+    for event in events:
+        workspace_id = owners.get(event.page_id.strip()) if event.page_id else None
         if workspace_id is None:
             out.unrouted += 1
             logger.warning(
@@ -205,10 +214,20 @@ def intake(payload: dict[str, Any]) -> Intake:
                 event.page_id or "?",
             )
             continue
-        if event.mid and not store.claim_message(event.mid, workspace_id, event.page_id):
-            out.duplicates += 1
-            logger.info("Messenger message %s already taken: dropped", event.mid)
-            continue
+        routed.append((workspace_id, event))
+        if event.mid and event.mid not in seen_in_batch:
+            seen_in_batch.add(event.mid)
+            claim_candidates.append((event.mid, workspace_id, event.page_id))
+
+    claimed = store.claim_messages(claim_candidates) if claim_candidates else set()
+    consumed_mids: set[str] = set()
+    for workspace_id, event in routed:
+        if event.mid:
+            if event.mid not in claimed or event.mid in consumed_mids:
+                out.duplicates += 1
+                logger.info("Messenger message %s already taken: dropped", event.mid)
+                continue
+            consumed_mids.add(event.mid)
         out.accepted.append((workspace_id, event))
     return out
 
@@ -216,6 +235,18 @@ def intake(payload: dict[str, Any]) -> Intake:
 # ---------------------------------------------------------------------------------------------- one message
 _conversation_locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
+_turn_credentials_var: ContextVar[tuple[str, str | None, str | None] | None] = ContextVar(
+    "messenger_turn_credentials",
+    default=None,
+)
+
+
+def _credentials_for(workspace_id: str) -> tuple[str | None, str | None]:
+    """Return (page_id, unsealed_token), reusing the current turn's cached lookup when available."""
+    cached = _turn_credentials_var.get()
+    if cached is not None and cached[0] == workspace_id:
+        return cached[1], cached[2]
+    return fanpage.page_credentials(workspace_id)
 
 
 def _conversation_lock(key: str) -> threading.Lock:
@@ -274,6 +305,8 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
     conversation_id = event.conversation_id
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     trace_token = trace_id_var.set(run_id)
+    page_id, token = fanpage.page_credentials(workspace_id)
+    creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
     try:
         previous = _last_inbound(workspace_id, conversation_id)
         default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
@@ -306,6 +339,7 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
             run_id=result.run_id,
         )
     finally:
+        _turn_credentials_var.reset(creds_token)
         trace_id_var.reset(trace_token)
 
 
@@ -373,14 +407,13 @@ def _post(
 
 
 def _deliver(workspace_id: str, psid: str, text: str, client: httpx.Client | None) -> SendOutcome:
-    page_id = fanpage.connected_page_id(workspace_id)
+    page_id, token = _credentials_for(workspace_id)
     if page_id is None:
         return SendOutcome(
             SendStatus.FAILED,
             SendReason.PAGE_NOT_CONNECTED,
             "Workspace chưa kết nối fanpage (portal S9).",
         )
-    token = fanpage.page_token(workspace_id)
     if token is None:
         return SendOutcome(
             SendStatus.FAILED,
@@ -388,38 +421,34 @@ def _deliver(workspace_id: str, psid: str, text: str, client: httpx.Client | Non
             "Chưa có page token hoặc không giải mã được: nhập lại token ở portal S9.",
         )
     retries = load_agent_config(workspace_id).tool_max_retries
-    own_client = client is None
-    http = client or fanpage.graph_client()
     ids: list[str] = []
-    try:
-        for chunk in split_text(text):
-            body = {
-                "recipient": {"id": psid},
-                "messaging_type": MESSAGING_TYPE,
-                "message": {"text": chunk},
-            }
-            resp = _post(http, f"/{page_id}/messages", token, body, retries)
-            if resp.status_code != 200:
-                return SendOutcome(
-                    SendStatus.FAILED,
-                    SendReason.GRAPH_ERROR,
-                    fanpage.graph_error(resp, token),
-                    tuple(ids),
-                )
-            try:
-                ids.append(str(resp.json().get("message_id") or ""))
-            except ValueError:
-                ids.append("")
-    except httpx.HTTPError as exc:
-        return SendOutcome(
-            SendStatus.FAILED,
-            SendReason.NETWORK_ERROR,
-            f"Không gọi được Send API: {type(exc).__name__}",
-            tuple(ids),
-        )
-    finally:
-        if own_client:
-            http.close()
+    with fanpage.borrow_graph_client(client) as http:
+        try:
+            for chunk in split_text(text):
+                body = {
+                    "recipient": {"id": psid},
+                    "messaging_type": MESSAGING_TYPE,
+                    "message": {"text": chunk},
+                }
+                resp = _post(http, f"/{page_id}/messages", token, body, retries)
+                if resp.status_code != 200:
+                    return SendOutcome(
+                        SendStatus.FAILED,
+                        SendReason.GRAPH_ERROR,
+                        fanpage.graph_error(resp, token),
+                        tuple(ids),
+                    )
+                try:
+                    ids.append(str(resp.json().get("message_id") or ""))
+                except ValueError:
+                    ids.append("")
+        except httpx.HTTPError as exc:
+            return SendOutcome(
+                SendStatus.FAILED,
+                SendReason.NETWORK_ERROR,
+                f"Không gọi được Send API: {type(exc).__name__}",
+                tuple(ids),
+            )
     return SendOutcome(SendStatus.SENT, message_ids=tuple(ids))
 
 
@@ -469,27 +498,22 @@ def send_text(
 def typing_on(workspace_id: str, psid: str, client: httpx.Client | None = None) -> None:
     """Best effort "typing..." bubble while the agent works; Meta clears it when the reply arrives.
     Only called right after the customer wrote, so it is inside the window."""
-    page_id = fanpage.connected_page_id(workspace_id)
-    token = fanpage.page_token(workspace_id)
+    page_id, token = _credentials_for(workspace_id)
     if page_id is None or token is None:
         return
-    own_client = client is None
-    http = client or fanpage.graph_client()
-    try:
-        http.post(
-            f"/{page_id}/messages",
-            json={"recipient": {"id": psid}, "sender_action": "typing_on"},
-            headers=_auth(token),
-        )
-    except httpx.HTTPError:
-        pass
-    finally:
-        if own_client:
-            http.close()
+    with fanpage.borrow_graph_client(client) as http:
+        try:
+            http.post(
+                f"/{page_id}/messages",
+                json={"recipient": {"id": psid}, "sender_action": "typing_on"},
+                headers=_auth(token),
+            )
+        except httpx.HTTPError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------- log + trace
-def _record(
+def _build_outbound_row(
     workspace_id: str,
     psid: str,
     kind: SendKind,
@@ -498,26 +522,34 @@ def _record(
     run_id: str | None,
     ref: str | None,
     chars: int,
+    at: str,
+) -> dict[str, Any]:
+    return {
+        "workspace_id": workspace_id,
+        "recipient": psid,
+        "kind": str(kind),
+        "status": str(outcome.status),
+        "reason": str(outcome.reason) if outcome.reason else None,
+        "detail": outcome.detail,
+        "run_id": run_id,
+        "ref": ref,
+        "chars": chars,
+        "message_ids": ",".join(i for i in outcome.message_ids if i),
+        "at": at,
+    }
+
+
+def _emit_send_log_and_trace(
+    workspace_id: str,
+    psid: str,
+    kind: SendKind,
+    outcome: SendOutcome,
+    *,
+    run_id: str | None,
+    ref: str | None,
+    chars: int,
+    at: str,
 ) -> None:
-    at = datetime.now(UTC).isoformat(timespec="seconds")
-    try:
-        fanpage.get_store().log_send(
-            {
-                "workspace_id": workspace_id,
-                "recipient": psid,
-                "kind": str(kind),
-                "status": str(outcome.status),
-                "reason": str(outcome.reason) if outcome.reason else None,
-                "detail": outcome.detail,
-                "run_id": run_id,
-                "ref": ref,
-                "chars": chars,
-                "message_ids": ",".join(i for i in outcome.message_ids if i),
-                "at": at,
-            }
-        )
-    except (OSError, sqlite3.Error) as exc:
-        logger.warning("Cannot log the Messenger send: %s", exc)
     logger.log(
         logging.INFO if outcome.sent else logging.WARNING,
         "Messenger %s to …%s in %s (run=%s ref=%s latency_ms=%.1f): %s%s",
@@ -537,6 +569,85 @@ def _record(
     )
     if run_id:
         _trace(workspace_id, psid, kind, outcome, run_id, chars, at)
+
+
+def _record(
+    workspace_id: str,
+    psid: str,
+    kind: SendKind,
+    outcome: SendOutcome,
+    *,
+    run_id: str | None,
+    ref: str | None,
+    chars: int,
+) -> None:
+    at = datetime.now(UTC).isoformat(timespec="seconds")
+    try:
+        fanpage.get_store().log_send(
+            _build_outbound_row(
+                workspace_id,
+                psid,
+                kind,
+                outcome,
+                run_id=run_id,
+                ref=ref,
+                chars=chars,
+                at=at,
+            )
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Cannot log the Messenger send: %s", exc)
+    _emit_send_log_and_trace(
+        workspace_id,
+        psid,
+        kind,
+        outcome,
+        run_id=run_id,
+        ref=ref,
+        chars=chars,
+        at=at,
+    )
+
+
+def _record_batch(
+    workspace_id: str,
+    psid: str,
+    kind: SendKind,
+    outcome: SendOutcome,
+    items: list[tuple[str | None, str | None, int]],
+) -> None:
+    """Log multiple outbound send attempts in one SQLite transaction."""
+    if not items:
+        return
+    at = datetime.now(UTC).isoformat(timespec="seconds")
+    rows = [
+        _build_outbound_row(
+            workspace_id,
+            psid,
+            kind,
+            outcome,
+            run_id=run_id,
+            ref=ref,
+            chars=chars,
+            at=at,
+        )
+        for run_id, ref, chars in items
+    ]
+    try:
+        fanpage.get_store().log_sends(rows)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Cannot batch-log %d Messenger sends: %s", len(rows), exc)
+    for run_id, ref, chars in items:
+        _emit_send_log_and_trace(
+            workspace_id,
+            psid,
+            kind,
+            outcome,
+            run_id=run_id,
+            ref=ref,
+            chars=chars,
+            at=at,
+        )
 
 
 def _trace(
@@ -596,36 +707,41 @@ def deliver_review_updates(workspace_id: str, session_id: str, orchestrator: Any
         return []
     last = _last_inbound(workspace_id, session_id)
     if not messenger_window_open(last, datetime.now(UTC)):
-        waiting = [
-            r
-            for r in orchestrator.reviews.list(workspace_id, None, 200)
-            if r.session_id == session_id and not r.delivered and r.status != "pending"
-        ]
+        if hasattr(orchestrator.reviews, "list_undelivered"):
+            waiting = orchestrator.reviews.list_undelivered(workspace_id, session_id)
+        else:
+            waiting = [
+                r
+                for r in orchestrator.reviews.list(workspace_id, None, 200)
+                if r.session_id == session_id and not r.delivered and r.status != "pending"
+            ]
         blocked = SendOutcome(SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last))
-        for review in waiting:
-            _record(
-                workspace_id,
-                psid,
-                SendKind.REVIEW_REPLY,
-                blocked,
-                run_id=review.run_id,
-                ref=review.review_id,
-                chars=len(review.final_reply or ""),
-            )
-        return [blocked] * len(waiting)
-    return [
-        send_text(
+        _record_batch(
             workspace_id,
             psid,
-            review.final_reply,
-            kind=SendKind.REVIEW_REPLY,
-            run_id=review.run_id,
-            ref=review.review_id,
-            last_inbound=last,
+            SendKind.REVIEW_REPLY,
+            blocked,
+            [(review.run_id, review.review_id, len(review.final_reply or "")) for review in waiting],
         )
-        for review in orchestrator.take_updates(session_id)
-        if review.final_reply
-    ]
+        return [blocked] * len(waiting)
+    page_id, token = fanpage.page_credentials(workspace_id)
+    creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
+    try:
+        return [
+            send_text(
+                workspace_id,
+                psid,
+                review.final_reply,
+                kind=SendKind.REVIEW_REPLY,
+                run_id=review.run_id,
+                ref=review.review_id,
+                last_inbound=last,
+            )
+            for review in orchestrator.take_updates(session_id)
+            if review.final_reply
+        ]
+    finally:
+        _turn_credentials_var.reset(creds_token)
 
 
 def deliver_notification(note: Notification, last_inbound: datetime | None) -> Notification:

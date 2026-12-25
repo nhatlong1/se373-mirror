@@ -27,6 +27,7 @@ from core.exceptions import AppException, BadRequestError, NotFoundError
 from schemas.auth import User
 from schemas.ticket import Channel, conversation_channel
 from services import messenger
+from services.messenger_queue import get_messenger_queue
 from services.sse_events import (
     SseEnvelope,
     StreamLimitExceededError,
@@ -275,6 +276,15 @@ def decide_review(
         _staff.user_id,
     )
     if conversation_channel(review.session_id) == Channel.MESSENGER:
-        messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)
-        review = orchestrator.reviews.get(review_id) or review
+        queue = get_messenger_queue()
+        if queue.is_running:
+            queue.enqueue_review_delivery(
+                workspace_id,
+                review.session_id,
+                review_id=review.review_id,
+                orchestrator_for=chat.get_orchestrator,
+            )
+        else:
+            messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)
+            review = orchestrator.reviews.get(review_id) or review
     return ReviewOut.of(review)

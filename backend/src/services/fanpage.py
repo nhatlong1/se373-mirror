@@ -25,9 +25,9 @@ import logging
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -105,45 +105,111 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+_OUTBOUND_COLUMNS = (
+    "workspace_id",
+    "recipient",
+    "kind",
+    "status",
+    "reason",
+    "detail",
+    "run_id",
+    "ref",
+    "chars",
+    "message_ids",
+    "at",
+)
+_OUTBOUND_INSERT_SQL = (
+    f"INSERT INTO messenger_outbound ({', '.join(_OUTBOUND_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _OUTBOUND_COLUMNS)})"
+)
+
+
 class FanpageStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         self._lock = threading.Lock()
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._lock, self._conn() as conn:
-            conn.executescript(SCHEMA)
+        self._closed = False
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = self._open_conn()
+        with self._lock:
+            self._conn.executescript(SCHEMA)
 
-    def _conn(self) -> sqlite3.Connection:
+    def _open_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
-    def _run(self, work: Callable[[sqlite3.Connection], Any]) -> Any:
+    def close(self) -> None:
         with self._lock:
-            conn = self._conn()
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
+
+    def _run(self, work: Callable[[sqlite3.Connection], Any], *, write: bool = True) -> Any:
+        with self._lock:
+            if self._closed:
+                self._conn = self._open_conn()
+                self._closed = False
             try:
-                out = work(conn)
-                conn.commit()
+                out = work(self._conn)
+                if write:
+                    self._conn.commit()
                 return out
-            finally:
-                conn.close()
+            except BaseException:
+                if write and self._conn.in_transaction:
+                    self._conn.rollback()
+                raise
 
     def get(self, workspace_id: str) -> sqlite3.Row | None:
         return self._run(
             lambda db: db.execute(
                 "SELECT * FROM fanpage_connections WHERE workspace_id = ?",
                 (workspace_id,),
-            ).fetchone()
+            ).fetchone(),
+            write=False,
         )
+
+    def get_credentials(self, workspace_id: str) -> tuple[str | None, str | None]:
+        """Return (page_id, sealed_token) in a single SQLite read."""
+        row = self._run(
+            lambda db: db.execute(
+                "SELECT page_id, sealed_token FROM fanpage_connections WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone(),
+            write=False,
+        )
+        if row is None:
+            return None, None
+        return str(row["page_id"]), (str(row["sealed_token"]) if row["sealed_token"] else None)
 
     def owner_of_page(self, page_id: str) -> str | None:
         row = self._run(
             lambda db: db.execute(
                 "SELECT workspace_id FROM fanpage_connections WHERE page_id = ?",
                 (page_id,),
-            ).fetchone()
+            ).fetchone(),
+            write=False,
         )
         return str(row["workspace_id"]) if row else None
+
+    def owners_of_pages(self, page_ids: Iterable[str]) -> dict[str, str]:
+        """Resolve multiple page_ids to workspace_ids in a single query."""
+        unique = [pid for pid in dict.fromkeys(p.strip() for p in page_ids) if pid]
+        if not unique:
+            return {}
+        placeholders = ", ".join("?" for _ in unique)
+        rows = self._run(
+            lambda db: db.execute(
+                f"SELECT page_id, workspace_id FROM fanpage_connections WHERE page_id IN ({placeholders})",
+                tuple(unique),
+            ).fetchall(),
+            write=False,
+        )
+        return {str(r["page_id"]): str(r["workspace_id"]) for r in rows}
 
     def upsert(
         self,
@@ -217,7 +283,10 @@ class FanpageStore:
         )
 
     def event(self, key: str) -> str | None:
-        row = self._run(lambda db: db.execute("SELECT value FROM platform_events WHERE key = ?", (key,)).fetchone())
+        row = self._run(
+            lambda db: db.execute("SELECT value FROM platform_events WHERE key = ?", (key,)).fetchone(),
+            write=False,
+        )
         return str(row["value"]) if row else None
 
     # ------------------------------------------------------------------ Messenger traffic (P3-T12)
@@ -234,65 +303,109 @@ class FanpageStore:
         )
         return bool(inserted)
 
+    def claim_messages(self, items: list[tuple[str, str, str]]) -> set[str]:
+        """Claim a batch of (mid, workspace_id, page_id) in one transaction; return newly claimed mids."""
+        if not items:
+            return set()
+        now = _now()
+
+        def work(db: sqlite3.Connection) -> set[str]:
+            claimed: set[str] = set()
+            for mid, workspace_id, page_id in items:
+                if not mid:
+                    continue
+                cur = db.execute(
+                    "INSERT OR IGNORE INTO messenger_events (mid, workspace_id, page_id, received_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (mid, workspace_id, page_id, now),
+                )
+                if cur.rowcount == 1:
+                    claimed.add(mid)
+            return claimed
+
+        return self._run(work)
+
     def last_message_at(self, workspace_id: str) -> str | None:
         row = self._run(
             lambda db: db.execute(
                 "SELECT MAX(received_at) AS at FROM messenger_events WHERE workspace_id = ?",
                 (workspace_id,),
-            ).fetchone()
+            ).fetchone(),
+            write=False,
         )
         return str(row["at"]) if row and row["at"] else None
 
     def log_send(self, row: dict[str, Any]) -> None:
-        columns = (
-            "workspace_id",
-            "recipient",
-            "kind",
-            "status",
-            "reason",
-            "detail",
-            "run_id",
-            "ref",
-            "chars",
-            "message_ids",
-            "at",
-        )
         self._run(
             lambda db: db.execute(
-                f"INSERT INTO messenger_outbound ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
-                tuple(row.get(c) for c in columns),
+                _OUTBOUND_INSERT_SQL,
+                tuple(row.get(c) for c in _OUTBOUND_COLUMNS),
             )
         )
+
+    def log_sends(self, rows: list[dict[str, Any]]) -> None:
+        """Insert multiple outbound send records in a single SQLite transaction."""
+        if not rows:
+            return
+        params = [tuple(row.get(c) for c in _OUTBOUND_COLUMNS) for row in rows]
+        self._run(lambda db: db.executemany(_OUTBOUND_INSERT_SQL, params))
 
     def recent_sends(self, workspace_id: str, limit: int = RECENT_SENDS) -> list[sqlite3.Row]:
         return self._run(
             lambda db: db.execute(
                 "SELECT * FROM messenger_outbound WHERE workspace_id = ? ORDER BY id DESC LIMIT ?",
                 (workspace_id, limit),
-            ).fetchall()
+            ).fetchall(),
+            write=False,
         )
 
 
-@cache
+_stores: dict[str, FanpageStore] = {}
+_stores_lock = threading.Lock()
+
+
 def _store_for(path: str) -> FanpageStore:
-    return FanpageStore(path)
+    with _stores_lock:
+        store = _stores.get(path)
+        if store is None:
+            store = FanpageStore(path)
+            _stores[path] = store
+        return store
 
 
 def get_store() -> FanpageStore:
     return _store_for(str(channels_db_path()))
 
 
+def close_all_stores() -> None:
+    """Close all open FanpageStore SQLite connections (called during app shutdown)."""
+    with _stores_lock:
+        stores = list(_stores.values())
+        _stores.clear()
+    for store in stores:
+        try:
+            store.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error closing FanpageStore (%s): %s", store.db_path, exc, exc_info=True)
+
+
 # ---------------------------------------------------------------------------------------------- contract (P3-T12)
-def page_token(workspace_id: str) -> str | None:
-    """Unsealed page access token for backend calls to Meta. Never return it from an API or write it to a log."""
-    row = get_store().get(workspace_id)
-    if row is None or not row["sealed_token"]:
-        return None
+def page_credentials(workspace_id: str) -> tuple[str | None, str | None]:
+    """Fetch (page_id, unsealed_page_token) in a single SQLite read. Never log or serialize the token."""
+    page_id, sealed = get_store().get_credentials(workspace_id)
+    if page_id is None or not sealed:
+        return page_id, None
     try:
-        return str(unseal(row["sealed_token"]))
+        return page_id, str(unseal(sealed))
     except SealBroken:
         logger.warning("Fanpage token of workspace %s cannot be unsealed", workspace_id)
-        return None
+        return page_id, None
+
+
+def page_token(workspace_id: str) -> str | None:
+    """Unsealed page access token for backend calls to Meta. Never return it from an API or write it to a log."""
+    _, token = page_credentials(workspace_id)
+    return token
 
 
 def workspace_for_page(page_id: str) -> str | None:
@@ -395,9 +508,84 @@ def disconnect(workspace_id: str) -> FanpageView:
     return get_view(workspace_id)
 
 
-def graph_client() -> httpx.Client:
+_GRAPH_POOL_LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+_graph_client_lock = threading.Lock()
+_shared_graph_client: httpx.Client | None = None
+_shared_graph_client_key: tuple[str, str, float] | None = None
+
+
+def _new_graph_client() -> httpx.Client:
     gs = graph_api_settings()
-    return httpx.Client(base_url=f"{gs.base_url.rstrip('/')}/{gs.version}", timeout=gs.timeout_seconds)
+    return httpx.Client(
+        base_url=f"{gs.base_url.rstrip('/')}/{gs.version}",
+        timeout=gs.timeout_seconds,
+        limits=_GRAPH_POOL_LIMITS,
+    )
+
+
+def graph_client() -> httpx.Client:
+    return _new_graph_client()
+
+
+_DEFAULT_GRAPH_CLIENT_FACTORY = graph_client
+
+
+def get_shared_graph_client() -> httpx.Client:
+    """Return a lifecycle-managed pooled httpx.Client for Meta Graph API calls."""
+    global _shared_graph_client, _shared_graph_client_key
+    gs = graph_api_settings()
+    key = (gs.base_url.rstrip("/"), gs.version, gs.timeout_seconds)
+    with _graph_client_lock:
+        if _shared_graph_client is not None and not _shared_graph_client.is_closed and _shared_graph_client_key == key:
+            return _shared_graph_client
+        old = _shared_graph_client
+        _shared_graph_client = httpx.Client(
+            base_url=f"{key[0]}/{key[1]}",
+            timeout=key[2],
+            limits=_GRAPH_POOL_LIMITS,
+        )
+        _shared_graph_client_key = key
+        client = _shared_graph_client
+    if old is not None and not old.is_closed:
+        try:
+            old.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error closing replaced Graph API client: %s", exc, exc_info=True)
+    return client
+
+
+def close_graph_client() -> None:
+    """Close the shared Meta Graph API httpx.Client (called during app shutdown)."""
+    global _shared_graph_client, _shared_graph_client_key
+    with _graph_client_lock:
+        old = _shared_graph_client
+        _shared_graph_client = None
+        _shared_graph_client_key = None
+    if old is not None and not old.is_closed:
+        try:
+            old.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error closing shared Graph API client: %s", exc, exc_info=True)
+
+
+@contextmanager
+def borrow_graph_client(client: httpx.Client | None = None) -> Generator[httpx.Client, None, None]:
+    """Yield an httpx.Client for Meta Graph API calls.
+
+    Reuses the lifecycle-managed pooled client by default, while honoring explicit `client`
+    arguments and test monkeypatches on `fanpage.graph_client`.
+    """
+    if client is not None:
+        yield client
+        return
+    if graph_client is not _DEFAULT_GRAPH_CLIENT_FACTORY:
+        http = graph_client()
+        try:
+            yield http
+        finally:
+            http.close()
+        return
+    yield get_shared_graph_client()
 
 
 def graph_error(resp: httpx.Response, token: str) -> str:
@@ -433,9 +621,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
         )
     )
 
-    own_client = client is None
-    http = client or graph_client()
-    try:
+    with borrow_graph_client(client) as http:
         if token:
             try:
                 resp = _graph_get(http, "/me", token, {"fields": "id,name"})
@@ -500,9 +686,6 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
                         detail=f"Không gọi được Meta Graph API: {type(exc).__name__}",
                     )
                 )
-    finally:
-        if own_client:
-            http.close()
 
     app_secret, _ = _settings_flags()
     checks.append(
@@ -535,21 +718,17 @@ def subscribe_page(workspace_id: str, client: httpx.Client | None = None) -> Fan
     token = page_token(workspace_id)
     if row is None or token is None:
         raise BadRequestError(detail="Cần lưu Page ID và token trước khi đăng ký nhận tin nhắn.")
-    own_client = client is None
-    http = client or graph_client()
-    try:
-        resp = http.post(
-            f"/{row['page_id']}/subscribed_apps",
-            params={"subscribed_fields": SUBSCRIBED_FIELDS},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        if resp.status_code != 200:
-            raise BadRequestError(detail=graph_error(resp, token))
-    except httpx.HTTPError as exc:
-        raise BadRequestError(detail=f"Không gọi được Meta Graph API: {type(exc).__name__}") from exc
-    finally:
-        if own_client:
-            http.close()
+    with borrow_graph_client(client) as http:
+        try:
+            resp = http.post(
+                f"/{row['page_id']}/subscribed_apps",
+                params={"subscribed_fields": SUBSCRIBED_FIELDS},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code != 200:
+                raise BadRequestError(detail=graph_error(resp, token))
+        except httpx.HTTPError as exc:
+            raise BadRequestError(detail=f"Không gọi được Meta Graph API: {type(exc).__name__}") from exc
     return check_connection(workspace_id, client=client)
 
 
