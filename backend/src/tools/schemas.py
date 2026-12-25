@@ -12,6 +12,7 @@ platform itself uses dry_run=true internally when previewing for the customer).
 
 from __future__ import annotations
 
+import operator
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -49,14 +50,14 @@ CUSTOMER_FIELD_LABELS = {
 
 def choice(values: list[str]) -> Any:
     """Enum built from data: Literal['studio', 'online', 'onsite']."""
-    return Literal[tuple(values)]
+    return operator.getitem(Literal, tuple(values))
 
 
-def _phone(whose: str) -> tuple:
+def _phone(whose: str) -> tuple[Any, Any]:
     return (PhoneArg, Field(description=f"SĐT {whose} đúng như khách cung cấp"))
 
 
-def _location_field(locations: list[Location]) -> tuple:
+def _location_field(locations: list[Location]) -> tuple[Any, Any]:
     if not locations:
         return (str | None, Field(None, description="Mã chi nhánh"))
     names = "; ".join(f"{loc.id}: {loc.name}" for loc in locations)
@@ -66,8 +67,8 @@ def _location_field(locations: list[Location]) -> tuple:
     )
 
 
-def _extra_field(field: ExtraField) -> tuple:
-    kind = choice(field.choices) if field.type == FieldType.CHOICE else FIELD_TYPES[field.type]
+def _extra_field(field: ExtraField) -> tuple[Any, Any]:
+    kind = choice(field.choices or []) if field.type == FieldType.CHOICE else FIELD_TYPES[field.type]
     note = f"{field.label}. {field.description}" if field.description else field.label
     if field.required:
         return (kind, Field(description=note))
@@ -75,6 +76,9 @@ def _extra_field(field: ExtraField) -> tuple:
 
 
 class _NeedQueryOrSku(BaseModel):
+    query: str | None = None
+    sku: str | None = None
+
     @model_validator(mode="after")
     def _need_one(self):
         if not (self.query or self.sku):
@@ -83,6 +87,9 @@ class _NeedQueryOrSku(BaseModel):
 
 
 class _NeedAddressWhenDelivery(BaseModel):
+    fulfillment: Literal["delivery", "pickup"] = "pickup"
+    delivery_address: str | None = None
+
     @model_validator(mode="after")
     def _check_delivery(self):
         if self.fulfillment == "delivery" and not (self.delivery_address or "").strip():
@@ -90,7 +97,17 @@ class _NeedAddressWhenDelivery(BaseModel):
         return self
 
 
-def _category_field(categories: list[ProductCategory]) -> tuple:
+class OrderItemArgs(BaseModel):
+    sku: CodeArg = Field(description="Mã sản phẩm (SKU) lấy từ list_products hoặc check_stock")
+    quantity: int = Field(1, ge=1, le=100, description="Số lượng đặt")
+
+
+class OrderCustomerArgs(BaseModel):
+    phone: PhoneArg = Field(description="SĐT người đặt đúng như khách cung cấp")
+    full_name: str = Field(min_length=1, description="Họ tên người đặt")
+
+
+def _category_field(categories: list[ProductCategory]) -> tuple[Any, Any]:
     if not categories:
         return (str | None, Field(None, description="Nhóm sản phẩm"))
     names = "; ".join(f"{c.id}: {c.label}" for c in categories)
@@ -100,7 +117,7 @@ def _category_field(categories: list[ProductCategory]) -> tuple:
     )
 
 
-def _price_field(edge: str) -> tuple:
+def _price_field(edge: str) -> tuple[Any, Any]:
     return (
         int | None,
         Field(None, ge=0, description=f"Giá {edge} (VND, số nguyên) khi khách nêu khoảng giá, vd 'dưới 500k': 500000"),
@@ -121,21 +138,11 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             order_code=order_code,
             phone=_phone("người ĐẶT (không phải SĐT người nhận)"),
         )
-        order_item = create_model(
-            "OrderItemArgs",
-            sku=(CodeArg, Field(description="Mã sản phẩm (SKU) lấy từ list_products hoặc check_stock")),
-            quantity=(int, Field(1, ge=1, le=100, description="Số lượng đặt")),
-        )
-        order_customer = create_model(
-            "OrderCustomerArgs",
-            phone=_phone("người đặt"),
-            full_name=(str, Field(min_length=1, description="Họ tên người đặt")),
-        )
         models[Endpoint.CREATE_ORDER] = create_model(
             "CreateOrderArgs",
             __base__=_NeedAddressWhenDelivery,
-            items=(list[order_item], Field(min_length=1, description="Danh sách sản phẩm (sku + quantity)")),
-            customer=(order_customer, Field(description="Thông tin người đặt (SĐT 10 số + họ tên)")),
+            items=(list[OrderItemArgs], Field(min_length=1, description="Danh sách sản phẩm (sku + quantity)")),
+            customer=(OrderCustomerArgs, Field(description="Thông tin người đặt (SĐT 10 số + họ tên)")),
             fulfillment=(
                 Literal["delivery", "pickup"],
                 Field(
@@ -176,24 +183,28 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
         models[Endpoint.GET_BOOKING] = create_model(
             "GetBookingArgs", booking_code=booking_code, phone=_phone("người đặt")
         )
+        service_id_field: tuple[Any, Any] = (
+            choice([s.id for s in b.services]) | None,
+            Field(None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"),
+        )
         models[Endpoint.LIST_AVAILABLE_SLOTS] = create_model(
             "ListAvailableSlotsArgs",
             date=(
                 date,
                 Field(description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"),
             ),
-            service_id=(
-                choice([s.id for s in b.services]) | None,
-                Field(None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"),
-            ),
+            service_id=service_id_field,
             location_id=_location_field(meta.locations),
             resource_id=(
                 str | None,
                 Field(None, description="Mã HLV / tư vấn viên nếu khách nói, vd PT002"),
             ),
         )
-        customer_fields = {str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f])) for f in b.customer_fields}
-        customer = create_model("CustomerArgs", phone=_phone("người đặt"), **customer_fields)
+        customer_fields: dict[str, Any] = {
+            "phone": _phone("người đặt"),
+            **{str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f])) for f in b.customer_fields},
+        }
+        customer = create_model("CustomerArgs", **customer_fields)
         create_fields: dict[str, Any] = {
             "slot_id": (
                 str,
@@ -202,7 +213,8 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             "customer": (customer, Field(description="Thông tin người đặt")),
         }
         if b.extra_fields:
-            extra = create_model("ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields})
+            extra_fields: dict[str, Any] = {f.name: _extra_field(f) for f in b.extra_fields}
+            extra = create_model("ExtraArgs", **extra_fields)
             create_fields["extra"] = (
                 extra,
                 Field(description=f"Thông tin riêng khi đặt {b.label}"),

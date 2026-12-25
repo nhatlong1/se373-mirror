@@ -32,7 +32,13 @@ def _tool_statuses(outputs: list[Any]) -> list[str]:
 def step_summary(node: str, state: dict[str, Any], update: dict[str, Any] | None) -> dict[str, Any]:
     """Short input/output of one node. `state` is what the node received, `update` what it returned."""
     update = update or {}
-    details = update.get("details") if isinstance(update.get("details"), dict) else state.get("details") or {}
+    raw_details = update.get("details")
+    raw_state_details = state.get("details")
+    details: dict[str, Any] = (
+        raw_details
+        if isinstance(raw_details, dict)
+        else (raw_state_details if isinstance(raw_state_details, dict) else {})
+    )
     out: dict[str, Any] = {}
     inp: dict[str, Any] = {}
 

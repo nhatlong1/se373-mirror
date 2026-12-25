@@ -24,8 +24,10 @@ logger = logging.getLogger(__name__)
 
 def _ticket_event(name: str, args: dict[str, Any], res: dict[str, Any]) -> tuple[str, dict]:
     status = res.get("status")
-    data = res.get("data") if isinstance(res.get("data"), dict) else {}
-    ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else {}
+    raw_data = res.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+    raw_ticket = data.get("ticket")
+    ticket: dict[str, Any] = raw_ticket if isinstance(raw_ticket, dict) else {}
     info: dict[str, Any] = {
         "tool": name,
         "tool_status": status,
@@ -96,6 +98,8 @@ class TurnTools:
                     )
             elif isinstance(message, ToolMessage) and message.tool_call_id in called:
                 name, args = called[message.tool_call_id]
+                if not isinstance(message.content, str | bytes | bytearray):
+                    continue
                 try:
                     res = json.loads(message.content)
                 except (TypeError, ValueError):
@@ -119,8 +123,10 @@ class TurnTools:
         for name, res in self.calls:
             if name != "get_ticket" or not isinstance(res, dict):
                 continue
-            data = res.get("data") if isinstance(res.get("data"), dict) else {}
-            ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else {}
+            raw_data = res.get("data")
+            data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+            raw_ticket = data.get("ticket")
+            ticket: dict[str, Any] = raw_ticket if isinstance(raw_ticket, dict) else {}
             replies = ticket.get("staff_replies")
             if replies:
                 evidence.append(

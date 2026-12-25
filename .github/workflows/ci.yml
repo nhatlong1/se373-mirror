@@ -156,7 +156,9 @@ jobs:
 
       - name: Type check (ty)
         working-directory: backend
-        run: uv run ty check --baseline ty-baseline.json --output-format github
+        run: |
+          uv run ty check --baseline ty-baseline.json --output-format github
+          uv run python scripts/check_ty_baseline.py
 
       - name: Run unit and integration tests
         working-directory: backend

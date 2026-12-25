@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -43,11 +43,12 @@ from pydantic import BaseModel
 from memory.sanitizer import sanitize_text
 from memory.thread import build_write_gate_thread_id
 from security.sealed import SealBroken, seal, unseal
-from tools.result import ToolResult, tool_result
+from tools.result import ToolResult, ToolStatus, tool_result
 from utils.pii_mask import mask_args, mask_text
 from utils.text import fold, words
 
 Verdict = Literal["confirm", "reject", "unclear"]
+ReplyVerdict = Literal["confirm", "reject", "unclear", "expired", "recovered"]
 ActionStatus = Literal[
     "pending",
     "confirmed",
@@ -485,7 +486,7 @@ class ReplyOutcome:
     `args` (raw) is present only when the write tool was actually called.
     """
 
-    verdict: Literal["confirm", "reject", "unclear", "expired", "recovered"]
+    verdict: ReplyVerdict
     action: PendingAction
     result: ToolResult | None = None
     args: dict[str, Any] | None = None
@@ -536,7 +537,7 @@ class ConfirmationGate:
 
     # ------------------------------------------------------------------ graph
     def _build_graph(self, checkpointer: BaseCheckpointSaver):
-        graph = StateGraph(WriteGateState)
+        graph = StateGraph(cast(Any, WriteGateState))
         graph.add_node("await_confirmation", self._await_confirmation)
         graph.add_node("execute_write", self._execute_write)
         graph.add_edge(START, "await_confirmation")
@@ -552,6 +553,8 @@ class ConfirmationGate:
         # Điểm dừng. LangGraph chạy lại node từ đầu khi resume nên trước interrupt không có gì khác.
         decision = interrupt({"action_id": state["action_id"], "tool_name": state["tool_name"]})
         action = self.store.get(state["action_id"])
+        if action is None:
+            raise RuntimeError(f"Missing pending action {state['action_id']}")
         # Ghi nhận quyết định TRƯỚC khi chạy, để trace còn sự kiện kể cả khi API lỗi.
         self.store.transition(
             action.model_copy(
@@ -573,12 +576,18 @@ class ConfirmationGate:
         if action_id in state.get("executed_action_ids", []):
             return {}
         action = self.store.get(action_id)
+        if action is None:
+            raise RuntimeError(f"Missing pending action {action_id}")
         # Chốt 2: giành quyền chạy TRƯỚC khi gọi API. Crash sau khi API ghi xong nhưng trước khi
         # checkpoint lưu thì LangGraph chạy lại node này; state chưa kịp có action_id nên chốt 1
         # không bắt được, còn chốt này thì có.
         claimed = action.model_copy(update={"status": "executing"})
         if self.store.transition(claimed, expected="confirmed"):
             decision = state["decision"]
+            if decision is None:
+                raise RuntimeError(f"Missing confirmation decision for action {action_id}")
+            if self._executor is None:
+                raise RuntimeError("ConfirmationGate executor is not bound")
             ctx = TurnContext(
                 action.workspace_id,
                 action.conversation_id,
@@ -649,7 +658,7 @@ class ConfirmationGate:
         if paused is None:
             return None
         action, request = paused
-        if self._is_stale(action, request):
+        if request is None or self._is_stale(action, request):
             self._resume(ctx, "expired", callbacks=callbacks)
             return None
         return PendingWrite(action, request["args"], request["summary"])
@@ -725,7 +734,7 @@ class ConfirmationGate:
         if paused is None:
             return None
         action, request = paused
-        if self._is_stale(action, request):
+        if request is None or self._is_stale(action, request):
             self._resume(ctx, "expired", callbacks=callbacks)
             return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
         verdict = classify_confirmation(ctx.customer_message, action.tool_name)
@@ -736,9 +745,9 @@ class ConfirmationGate:
             return self._closed("reject", action, "declined", PROPOSAL_DECLINED)
         return self._finished("confirm", action.action_id, values, request["args"])
 
-    def _closed(self, verdict: str, action: PendingAction, status: str, message: str) -> ReplyOutcome:
+    def _closed(self, verdict: ReplyVerdict, action: PendingAction, status: ToolStatus, message: str) -> ReplyOutcome:
         """The proposal is closed without calling the API."""
-        closed = self.store.get(action.action_id)
+        closed = self.store.get(action.action_id) or action
         result = tool_result(status, message, confirmation=closed.trace_info())
         return ReplyOutcome(verdict, closed, result=result)
 
@@ -751,8 +760,16 @@ class ConfirmationGate:
         args = unseal(values["sealed_request"])["args"]
         return self._finished("recovered", values["action_id"], values, args)
 
-    def _finished(self, verdict: str, action_id: str, values: dict[str, Any], args: dict[str, Any]) -> ReplyOutcome:
+    def _finished(
+        self,
+        verdict: ReplyVerdict,
+        action_id: str,
+        values: dict[str, Any],
+        args: dict[str, Any],
+    ) -> ReplyOutcome:
         action = self.store.get(action_id)
+        if action is None:
+            raise RuntimeError(f"Missing finished action {action_id}")
         result = ToolResult.model_validate(unseal(values["sealed_result"]))
         result.confirmation = action.trace_info()
         return ReplyOutcome(verdict, action, result=result, args=args)

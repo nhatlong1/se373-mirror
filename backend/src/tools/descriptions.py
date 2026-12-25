@@ -21,6 +21,8 @@ ASK_DONT_GUESS = "thiếu thứ nào thì hỏi khách đúng thứ đó, không
 def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
     o, b, s, p = meta.order, meta.booking, meta.stock, meta.product
     if endpoint == Endpoint.GET_ORDER:
+        if o is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình order cho {endpoint}")
         hint = f", {o.code_hint}" if o.code_hint else ""
         text = (
             f"Tra cứu MỘT {o.label} khách đã đặt: trạng thái, thời gian giao / nhận hoặc thời hạn, "
@@ -32,6 +34,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             text += f" Không dùng cho {b.label} (mã dạng {b.code_example}): dùng get_booking."
         return text + " Kết quả not_found nghĩa là chưa xác minh được: không nói gì về đơn."
     if endpoint == Endpoint.CREATE_ORDER:
+        if o is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình order cho {endpoint}")
         return (
             f"Tạo MỘT {o.label} mới cho khách (trạng thái chờ xác nhận / chưa thanh toán — việc thanh toán "
             "do doanh nghiệp xử lý trực tiếp, trợ lý không thu tiền). Dùng khi khách muốn đặt mua sản phẩm "
@@ -41,6 +45,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"{ASK_DONT_GUESS}. {GATE_NOTE}"
         )
     if endpoint == Endpoint.GET_BOOKING:
+        if b is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình booking cho {endpoint}")
         text = (
             f"Tra cứu MỘT {b.label} đã đặt (mã dạng {b.code_example}): trạng thái, giờ hẹn, chi "
             "nhánh, người phụ trách, phí, tiền cọc, điều kiện đổi / huỷ hiện tại. Bắt buộc có CẢ "
@@ -51,6 +57,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             text += f" Không dùng cho {o.label} (mã dạng {o.code_example}): dùng get_order."
         return text
     if endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
+        if b is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình booking cho {endpoint}")
         return (
             f"Xem các khung giờ của {b.label} trong MỘT ngày, gồm cả khung đã kín "
             "(available=false, remaining = số chỗ còn). Dùng khi khách muốn đặt / đổi lịch và hỏi "
@@ -61,6 +69,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             "resource_id; khách không nói chi nhánh thì bỏ trống location_id."
         )
     if endpoint == Endpoint.CHECK_STOCK:
+        if s is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình stock cho {endpoint}")
         note = f" Lưu ý: {s.note}." if s.note else ""
         catalog = " Khách chỉ hỏi giá hoặc tiệm có những mẫu nào (không hỏi còn hàng): dùng list_products." if p else ""
         return (
@@ -70,6 +80,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"Khách nói mã sản phẩm thì chỉ điền sku.{catalog}{note}"
         )
     if endpoint == Endpoint.LIST_PRODUCTS:
+        if p is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình product cho {endpoint}")
         note = f" Lưu ý: {p.note}." if p.note else ""
         stock = " Khách hỏi còn hàng ở chi nhánh nào thì dùng check_stock." if s else ""
         return (
@@ -79,6 +91,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"sản phẩm trả về thì nói còn mẫu khác và hỏi khách muốn lọc theo gì.{stock}{note}"
         )
     if endpoint == Endpoint.CREATE_BOOKING:
+        if b is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình booking cho {endpoint}")
         needs = ["SĐT", *(CUSTOMER_FIELD_LABELS[f].lower() for f in b.customer_fields)]
         needs += [f.label.lower() for f in b.extra_fields if f.required]
         return (
@@ -86,6 +100,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"Cần: {', '.join(needs)}; {ASK_DONT_GUESS}. {GATE_NOTE}"
         )
     if endpoint == Endpoint.RESCHEDULE_BOOKING:
+        if b is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình booking cho {endpoint}")
         return (
             f"Đổi một {b.label} đã có sang khung khác (cần mã lịch + SĐT người đặt + new_slot_id "
             "từ list_available_slots). Không cần get_booking trước: tool tự kiểm mã + SĐT. Nếu "
@@ -93,6 +109,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"gợi ý. {GATE_NOTE}"
         )
     if endpoint == Endpoint.CANCEL_BOOKING:
+        if b is None:
+            raise ValueError(f"BusinessMeta thiếu cấu hình booking cho {endpoint}")
         return (
             f"Huỷ một {b.label} đã có (cần mã lịch + SĐT người đặt). Câu tóm tắt cho biết phí huỷ, "
             f"mức hoàn cọc theo chính sách và việc có phải chờ nhân viên duyệt. {GATE_NOTE}"

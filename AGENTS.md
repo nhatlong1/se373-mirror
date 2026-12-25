@@ -29,13 +29,20 @@ Notes:
 
 ## Running Tests (CI Suite)
 
-Run backend type checking (`ty`, installed via `uv sync` from the `dev` dependency group in `backend/pyproject.toml`) and the fast unit and integration test suite from `backend/` with a mock OpenAI key (matching the `test` job in `.github/workflows/ci.yml`):
+Run backend type checking (`ty`, pinned in the `dev` dependency group in `backend/pyproject.toml`), the stale-baseline ratchet check, and the fast unit and integration test suite from `backend/` with a mock OpenAI key (matching the `test` job in `.github/workflows/ci.yml` and the `ty` hook in `.pre-commit-config.yaml`):
 
 ```bash
 cd backend
 uv run ty check --baseline ty-baseline.json --output-format github
+uv run python scripts/check_ty_baseline.py
 export OPENAI_API_KEY="mock-key-for-tests"  # pragma: allowlist secret
 uv run pytest -m "not external_service and not slow"
+```
+
+When you fix a baselined type error and `scripts/check_ty_baseline.py` reports stale entries, prune `backend/ty-baseline.json` from `backend/` with:
+
+```bash
+uv run ty check --baseline ty-baseline.json --update-baseline
 ```
 
 Run the slow offline integration and conformance suites (matching the parallel `backend-slow-tests` job in `.github/workflows/ci.yml`):
