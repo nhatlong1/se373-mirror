@@ -103,7 +103,18 @@ class PiiRedactionFilter(logging.Filter):
                 if isinstance(masked_extra, dict):
                     for k, v in masked_extra.items():
                         record.__dict__[k] = v
+                else:
+                    for k in extra_keys:
+                        record.__dict__.pop(k, None)
         except Exception as exc:  # noqa: BLE001
+            # Fail closed: never emit unredacted message, args, traceback, stack_info, or extra fields
+            record.msg = f"[REDACTED: pii redaction error ({type(exc).__name__})]"
+            record.args = None
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+            for k in [k for k in record.__dict__ if k not in _STANDARD_RECORD_ATTRS]:
+                record.__dict__.pop(k, None)
             try:
                 sys.stderr.write(f"PiiRedactionFilter failed: {type(exc).__name__}\n")
             except Exception:  # noqa: BLE001, S110 - stderr fallback must never recurse or crash logging

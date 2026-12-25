@@ -90,6 +90,9 @@ REDACTED_PHONE = f"[{LABEL_VI.get('private_phone', 'SĐT')}]"
 REDACTED_EMAIL = f"[{LABEL_VI.get('private_email', 'EMAIL')}]"
 REDACTED_PERSON = f"[{LABEL_VI.get('private_person', 'TÊN')}]"
 
+# Metadata marker on SystemMessage instances that carry per-turn dynamic customer context
+CUSTOMER_CONTEXT_METADATA_KEY = "contains_customer_context"
+
 # Patterns used for strict post-masking regex audit scanners (DoD §3.7.b)
 STRICT_AUDIT_PATTERNS = [
     ("CCCD", re.compile(r"(?<!\d)\d{12}(?!\d)")),
@@ -112,7 +115,25 @@ STRICT_AUDIT_PATTERNS = [
     (
         "SECRET_KEY",
         re.compile(
-            r"\b(?:sk-lf-[a-zA-Z0-9_\-]{8,}|pk-lf-[a-zA-Z0-9_\-]{8,}|sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
+            r"(?<![A-Za-z0-9_-])(?:"
+            r"sk-lf-[a-zA-Z0-9_\-]{8,}"
+            r"|pk-lf-[a-zA-Z0-9_\-]{8,}"
+            r"|sk-[a-zA-Z0-9_\-]{15,}"
+            r"|EAAG[a-zA-Z0-9]{10,}"
+            r"|ghp_[a-zA-Z0-9]{15,}"
+            r"|lsv2_pt_[a-zA-Z0-9_\-]{10,}"
+            r"|AIza[0-9A-Za-z_\-]{20,}"
+            r")(?![A-Za-z0-9_-])"
+        ),
+    ),
+    (
+        "JWT",
+        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?![A-Za-z0-9_-])"),
+    ),
+    (
+        "URL_SECRET",
+        re.compile(
+            r"(?i)[?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|client_secret|password|passwd|auth|signature|sig)=(?!\[)([^&\s#\"'<>]+)"
         ),
     ),
     (

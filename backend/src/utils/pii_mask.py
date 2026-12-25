@@ -50,7 +50,9 @@ _BANK_CONTEXT_RE = re.compile(
     r"(?i)\b(?:stk|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản|tai\s+khoan|tk|thẻ|the|visa|mastercard|atm|ngân\s+hàng|ngan\s+hang|chuyển\s+khoản|chuyen\s+khoan|vietcombank|vcb|techcombank|acb|bidv|vietinbank|vpbank|tpbank|mbbank|sacombank)\b"
 )
 _PUBLIC_URL_RE = re.compile(r"^(?:https?://|www\.)", re.IGNORECASE)
-_URL_SECRET_PARAM_RE = re.compile(r"(?i)[?&](?:token|access_token|api_key|key|secret|password|auth)=")
+_URL_SECRET_PARAM_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|client_secret|password|passwd|auth|signature|sig)=)(?!\[)([^&\s#\"'<>]+)"
+)
 
 
 # Client PII-Tracer vendored trong repo (vendor/pii_tracer_client): model head + tokenizer nhúng
@@ -73,7 +75,16 @@ _PASSWORD_EXPLICIT_RE = re.compile(
 )
 _BEARER_EXPLICIT_RE = re.compile(r"(?i)(Bearer\s+)(?!\[)([a-zA-Z0-9_\-\.]{10,})")
 _API_KEY_EXPLICIT_RE = re.compile(
-    r"\b(?:sk-lf-[a-zA-Z0-9_\-]{8,}|pk-lf-[a-zA-Z0-9_\-]{8,}|sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"sk-lf-[a-zA-Z0-9_\-]{8,}"
+    r"|pk-lf-[a-zA-Z0-9_\-]{8,}"
+    r"|sk-[a-zA-Z0-9_\-]{10,}"
+    r"|EAAG[a-zA-Z0-9]{10,}"
+    r"|ghp_[a-zA-Z0-9]{10,}"
+    r"|lsv2_pt_[a-zA-Z0-9_\-]{10,}"
+    r"|AIza[0-9A-Za-z_\-]{20,}"
+    r"|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
+    r")(?![A-Za-z0-9_-])"
 )
 _SECRET_VALUE_STOPWORDS = frozenset(
     {
@@ -906,6 +917,9 @@ def _iter_explicit_secret_spans(text: str):
     for m in _BEARER_EXPLICIT_RE.finditer(text):
         yield m.start(2), m.end(2)
 
+    for m in _URL_SECRET_PARAM_RE.finditer(text):
+        yield m.start(2), m.end(2)
+
     for m in _API_KEY_EXPLICIT_RE.finditer(text):
         yield m.start(), m.end()
 
@@ -971,8 +985,9 @@ def _regex_mask(
         )
 
     masked = text
-    # 1. Explicit secrets: Bearer tokens, API keys, OTPs, passwords
+    # 1. Explicit secrets: Bearer tokens, URL query secrets, API keys / bare JWTs, OTPs, passwords
     masked = _BEARER_EXPLICIT_RE.sub(r"\1[BÍ MẬT]", masked)
+    masked = _URL_SECRET_PARAM_RE.sub(r"\g<1>[BÍ MẬT]", masked)
     masked = _API_KEY_EXPLICIT_RE.sub("[BÍ MẬT]", masked)
     masked = _OTP_EXPLICIT_RE.sub(r"\1[BÍ MẬT]", masked)
 
