@@ -2,7 +2,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
-import { DashboardData } from "@/types/portalConfig";
+import { DashboardData, ReadinessResponse } from "@/types/portalConfig";
 import { DailyChart, DashboardPanel } from "./DashboardPanel";
 
 const SAMPLE_SERIES: DashboardData["series"] = [
@@ -192,5 +192,114 @@ describe("DashboardPanel observability parity", () => {
     });
     expect(screen.getByText("Chưa có dữ liệu bộ xử lý.")).toBeInTheDocument();
     expect(screen.getByText("Chưa có dữ liệu chức năng.")).toBeInTheDocument();
+  });
+});
+
+const READY_OK: ReadinessResponse = {
+  status: "ok",
+  version: "1.4.2",
+  timestamp: "2026-12-25T08:00:00Z",
+  telemetry: {
+    enabled: true,
+    auth_verified: true,
+    error_count: 0,
+    last_error: null,
+  },
+};
+
+const READY_DISABLED: ReadinessResponse = {
+  status: "ok",
+  version: "1.4.2",
+  timestamp: "2026-12-25T08:00:00Z",
+  telemetry: {
+    enabled: false,
+    auth_verified: null,
+    error_count: 0,
+    last_error: null,
+  },
+};
+
+const READY_DEGRADED: ReadinessResponse = {
+  status: "degraded",
+  version: "1.4.2",
+  timestamp: "2026-12-25T08:05:00Z",
+  telemetry: {
+    enabled: true,
+    auth_verified: false,
+    error_count: 3,
+    last_error: "export: TimeoutError",
+  },
+};
+
+describe("DashboardPanel readiness & telemetry status", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders healthy readiness pill and expands diagnostic details on click", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.spyOn(portalConfigService, "getReadiness").mockResolvedValue(READY_OK);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const badgeButton = await screen.findByRole("button", { name: /Trạng thái hệ thống: Sẵn sàng/i });
+    expect(badgeButton).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(badgeButton);
+
+    expect(badgeButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("1.4.2")).toBeInTheDocument();
+    expect(screen.getByText("Đang bật")).toBeInTheDocument();
+    expect(screen.getByText("Đã xác thực")).toBeInTheDocument();
+    expect(screen.getByText("Không có")).toBeInTheDocument();
+  });
+
+  it("shows telemetry as disabled rather than degraded when enabled is false and status is ok", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.spyOn(portalConfigService, "getReadiness").mockResolvedValue(READY_DISABLED);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const badgeButton = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Sẵn sàng · Telemetry tắt/i,
+    });
+    expect(screen.queryByText(/Hệ thống đang ở trạng thái suy giảm/i)).not.toBeInTheDocument();
+
+    fireEvent.click(badgeButton);
+    expect(screen.getByText("Đã tắt")).toBeInTheDocument();
+    expect(screen.getByText("Chưa kiểm tra")).toBeInTheDocument();
+  });
+
+  it("renders degraded warning banner with error_count and last_error and expands full details", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.spyOn(portalConfigService, "getReadiness").mockResolvedValue(READY_DEGRADED);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent(/Hệ thống đang ở trạng thái suy giảm/i);
+    expect(within(banner).getByText("export: TimeoutError")).toBeInTheDocument();
+    expect(within(banner).getByText("3")).toBeInTheDocument();
+
+    const badgeButton = screen.getByRole("button", {
+      name: /Trạng thái hệ thống: Hệ thống suy giảm/i,
+    });
+    fireEvent.click(badgeButton);
+
+    expect(within(banner).getByText("1.4.2")).toBeInTheDocument();
+    expect(within(banner).getByText("Thất bại")).toBeInTheDocument();
+  });
+
+  it("renders neutral unavailable pill on probe failure without blocking dashboard metrics", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.spyOn(portalConfigService, "getReadiness").mockRejectedValue(new Error("Network timeout"));
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Không kiểm tra được/i,
+    });
+    expect(await screen.findByText("Bộ xử lý & Chức năng")).toBeInTheDocument();
+    expect(screen.queryByText(/Hệ thống đang ở trạng thái suy giảm/i)).not.toBeInTheDocument();
   });
 });
