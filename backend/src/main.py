@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -9,18 +10,44 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.deps import HEADER_WORKSPACE_ID
-from api.v1.endpoints.health import router as health_router
-from api.v1.router import api_v1_router
 from core.config import get_settings, validate_config_on_startup
-from core.exceptions import register_exception_handlers
 from core.logging import setup_logging
-from core.middleware import (
+
+
+def _bootstrap_logging() -> None:
+    """Configure structured logging at module import time before router imports or app creation."""
+    try:
+        settings = get_settings()
+    except Exception:  # noqa: BLE001 - fall back to env vars if settings validation fails at import time
+        app_env = (os.getenv("APP_ENV") or "development").strip().lower()
+        raw_debug = (os.getenv("APP_DEBUG") or os.getenv("DEBUG") or "").strip().lower()
+        debug = raw_debug in ("1", "true", "yes", "on")
+        raw_level = (os.getenv("LOG_LEVEL") or "").strip()
+        level: str | None = raw_level or None
+        raw_format = (os.getenv("LOG_FORMAT") or "").strip().lower()
+        log_format = raw_format or ("json" if app_env in ("staging", "production") else "text")
+        setup_logging(debug=debug, level=level, log_format=log_format)
+        return
+
+    setup_logging(
+        debug=settings.debug,
+        level=settings.log_level,
+        log_format=settings.log_format,
+    )
+
+
+_bootstrap_logging()
+
+from api.deps import HEADER_WORKSPACE_ID  # noqa: E402
+from api.v1.endpoints.health import router as health_router  # noqa: E402
+from api.v1.router import api_v1_router  # noqa: E402
+from core.exceptions import register_exception_handlers  # noqa: E402
+from core.middleware import (  # noqa: E402
     HEADER_REQUEST_ID,
     AccessLogMiddleware,
     RequestIDMiddleware,
 )
-from core.rate_limit import (
+from core.rate_limit import (  # noqa: E402
     HEADER_RATELIMIT_LIMIT,
     HEADER_RATELIMIT_REMAINING,
     HEADER_RATELIMIT_RESET,
@@ -28,15 +55,15 @@ from core.rate_limit import (
     RateLimitMiddleware,
     SlidingWindowRateLimiter,
 )
-from observability.langfuse_client import (
+from observability.langfuse_client import (  # noqa: E402
     flush_and_shutdown as flush_and_shutdown_langfuse,
 )
-from observability.langfuse_client import (
+from observability.langfuse_client import (  # noqa: E402
     record_langfuse_error,
     set_langfuse_auth_verified,
     verify_langfuse_auth,
 )
-from observability.trace_writer import (
+from observability.trace_writer import (  # noqa: E402
     flush_external_trace_clients,
     shutdown_trace_writer,
 )

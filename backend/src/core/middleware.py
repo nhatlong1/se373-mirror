@@ -100,7 +100,12 @@ class AccessLogMiddleware:
             if ws_id is not None:
                 log_extra["workspace_id"] = ws_id
 
-            logger.info(
+            log_level = (
+                logging.DEBUG if method == "GET" and sanitized_path == "/health" and status_code < 400 else logging.INFO
+            )
+
+            logger.log(
+                log_level,
                 "%s %s -> %d (%.2fms) [request_id=%s]",
                 method,
                 sanitized_path,
