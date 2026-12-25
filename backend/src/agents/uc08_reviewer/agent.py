@@ -75,15 +75,15 @@ from .prompt import (
     load_workspace_policy,
 )
 
+logger = logging.getLogger(__name__)
+
 if "PYTEST_CURRENT_TEST" not in os.environ:
     try:
         import dotenv
 
         dotenv.load_dotenv()
-    except Exception:  # noqa: BLE001, S110
-        pass
-
-logger = logging.getLogger(__name__)
+    except Exception:  # noqa: BLE001
+        logger.debug("Optional dotenv.load_dotenv() failed during uc08_reviewer import", exc_info=True)
 _ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
 MAX_REVISION_ROUNDS = 2

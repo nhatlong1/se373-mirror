@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime
 import enum
 import json
+import logging
 import os
 import re
 import threading
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 _audit_lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 class ConsentDecision(enum.StrEnum):
@@ -157,6 +159,13 @@ def log_consent_event(
     with _audit_lock, open(audit_file, "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
+    logger.info(
+        "Health consent audit record persisted (workspace_id=%s, conversation_id=%s, decision=%s, terms_count=%d)",
+        clean_ws,
+        conversation_id,
+        decision.value,
+        len(health_terms),
+    )
     return record
 
 
@@ -170,7 +179,15 @@ def filter_health_data_by_consent(
 
     # If NOT granted, purge all health keys
     filtered = dict(verified_info)
+    purged = 0
     for k in list(filtered.keys()):
         if any(h in k.lower() for h in ("health", "suc_khoe", "benh_ly", "di_ung", "chan_thuong")):
             filtered.pop(k, None)
+            purged += 1
+    if purged:
+        logger.debug(
+            "Purged %d health field(s) from verified_info because consent_decision=%s",
+            purged,
+            consent_decision.value,
+        )
     return filtered

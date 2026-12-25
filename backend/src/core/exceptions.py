@@ -273,11 +273,12 @@ async def unhandled_exception_handler(
 ) -> JSONResponse:
     """Catch-all handler for unexpected internal exceptions."""
     req_id = getattr(request.state, "request_id", "unknown")
-    logger.exception(
+    logger.error(
         "Unhandled server error [%s] processing %s: %s",
         req_id,
         request.url.path,
         exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
     )
     return _build_error_response(
         status_code=500,

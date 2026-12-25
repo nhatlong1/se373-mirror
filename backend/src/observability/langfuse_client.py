@@ -1,8 +1,9 @@
 """Centralized Langfuse SDK v3 client lifecycle, callback factory, and shutdown flush.
 
 Maintains a single process-wide ``Langfuse`` client instance configured with
-``mask=mask_sensitive_data`` so background OpenTelemetry batch workers are not
-leaked per request and raw PII/secrets never leave the backend.
+``mask=make_external_trace_masker()`` (routed through ``security.hook.mask_for_trace``)
+so background OpenTelemetry batch workers are not leaked per request and raw PII/secrets
+never leave the backend.
 
 All public helpers fail open: missing credentials, disabled flags, unreachable
 Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startup.
@@ -15,7 +16,7 @@ import threading
 from typing import Any
 
 from core.config import AgentConfig, load_agent_config
-from observability.pii_masker import mask_sensitive_data
+from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
                 public_key=public_key,
                 secret_key=secret_key,
                 host=host,
-                mask=mask_sensitive_data,
+                mask=make_external_trace_masker(),
             )
             _client = client
             _client_public_key = public_key
@@ -84,7 +85,10 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             return None
 
 
-def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+def create_langfuse_handler(
+    config: AgentConfig | None = None,
+    trace_id: str | None = None,
+) -> Any | None:
     """Create a Langfuse SDK v3 LangChain ``CallbackHandler`` backed by the singleton client.
 
     Returns ``None`` silently when Langfuse is disabled or unconfigured, and fails open on errors.
@@ -98,6 +102,13 @@ def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
         from langfuse.langchain import CallbackHandler
 
         public_key = (cfg.langfuse_public_key or "").strip() or _client_public_key
+        normalized_trace_id = trace_id.strip() if isinstance(trace_id, str) and trace_id.strip() else None
+        if normalized_trace_id is not None:
+            return CallbackHandler(
+                public_key=public_key,
+                update_trace=True,
+                trace_context={"trace_id": normalized_trace_id},
+            )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         logger.warning(

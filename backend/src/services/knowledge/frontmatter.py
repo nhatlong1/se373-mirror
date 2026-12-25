@@ -1,8 +1,11 @@
 """YAML frontmatter extraction and stripping utilities for Markdown ingestion."""
 
+import logging
 import re
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 FRONTMATTER_PATTERN = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
 MAX_FRONTMATTER_BYTES = 65536
@@ -31,6 +34,7 @@ def extract_and_strip_frontmatter(text: str) -> tuple[str, dict[str, str]]:
         if not isinstance(parsed, dict):
             return text, {}
     except Exception:  # noqa: BLE001
+        logger.warning("Failed to parse YAML frontmatter; returning raw markdown", exc_info=True)
         return text, {}
 
     metadata: dict[str, str] = {}

@@ -53,6 +53,14 @@ repos:
         additional_dependencies: [pyyaml==6.0.5]
         files: ^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md|Dockerfile\.(backend|frontend|demo))$
         pass_filenames: false
+      - id: actionlint
+        name: Lint GitHub Actions workflows
+        entry: actionlint
+        language: python
+        additional_dependencies:
+          - actionlint-py==1.7.12.25
+          - shellcheck-py==0.12.0.1
+        files: ^\.github/workflows/.*\.ya?ml$
       - id: frontend-lint
         name: Frontend ESLint
         entry: sh -c 'pnpm --dir frontend lint'

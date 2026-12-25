@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from security.consent import (
@@ -18,6 +19,8 @@ from security.constants import (
     SensitiveDataType,
 )
 from utils.pii_mask import detect_pii, is_workspace_public_entity
+
+logger = logging.getLogger(__name__)
 
 SECURITY_CUSTOMER_REMINDER = (
     "Để đảm bảo an toàn thông tin cá nhân và tài khoản, "
@@ -118,6 +121,8 @@ def enforce_sensitive_reply_guard(
        addresses (`private_address`), or public shop hotline/Zalo numbers in customer replies.
     """
     cleaned_reply = reply
+    redacted_labels: set[str] = set()
+    redacted_count = 0
 
     # 1. Anti-echo: strip ONLY truly sensitive secret/credential labels that leaked into the reply
     for lbl, pii_list in detected_inputs.items():
@@ -130,6 +135,16 @@ def enforce_sensitive_reply_guard(
                 continue
             if val in cleaned_reply:
                 cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
+                redacted_labels.add(lbl)
+                redacted_count += 1
+
+    if redacted_count:
+        logger.warning(
+            "Sensitive reply guard stripped leaked credential(s) (workspace_id=%s, count=%d, labels=%s)",
+            workspace_id,
+            redacted_count,
+            ",".join(sorted(redacted_labels)),
+        )
 
     # 2. Customer reminder: only when user submitted sensitive credentials (CCCD, Cards, Bank Account, Secrets)
     has_sensitive = any(lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals) for lbl, vals in detected_inputs.items())
@@ -147,6 +162,13 @@ def enforce_sensitive_reply_guard(
         has_reminder = any(k in text_without_placeholder.lower() for k in reminder_keywords)
         if not has_reminder:
             cleaned_reply = f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
+            logger.warning(
+                "Sensitive reply guard appended customer security reminder (workspace_id=%s, labels=%s)",
+                workspace_id,
+                ",".join(
+                    sorted(lbl for lbl, vals in detected_inputs.items() if lbl in SENSITIVE_REPLY_GUARD_LABELS and vals)
+                ),
+            )
 
     return cleaned_reply
 
@@ -182,6 +204,13 @@ def process_health_consent_turn(
                 health_terms=pending_terms,
                 user_message=message,
             )
+            logger.info(
+                "Health consent transition recorded (workspace_id=%s, conversation_id=%s, decision=%s, terms_count=%d)",
+                workspace_id,
+                conversation_id,
+                ConsentDecision.GRANTED.value,
+                len(pending_terms),
+            )
             reply = (
                 "Cảm ơn anh/chị đã tin tưởng và đồng ý. Em đã ghi nhận thông tin sức khỏe "
                 f"({', '.join(pending_terms)}) vào hồ sơ để hỗ trợ chăm sóc và tư vấn dịch vụ "
@@ -199,6 +228,13 @@ def process_health_consent_turn(
                 decision=ConsentDecision.DENIED,
                 health_terms=pending_terms,
                 user_message=message,
+            )
+            logger.info(
+                "Health consent transition recorded (workspace_id=%s, conversation_id=%s, decision=%s, terms_count=%d)",
+                workspace_id,
+                conversation_id,
+                ConsentDecision.DENIED.value,
+                len(pending_terms),
             )
             reply = (
                 "Dạ em hiểu ạ. Hệ thống đã hủy và tuyệt đối không lưu lại bất kỳ thông tin sức khỏe nào của anh/chị. "
@@ -218,6 +254,13 @@ def process_health_consent_turn(
             decision=ConsentDecision.PENDING,
             health_terms=new_terms,
             user_message=message,
+        )
+        logger.info(
+            "Health consent transition recorded (workspace_id=%s, conversation_id=%s, decision=%s, terms_count=%d)",
+            workspace_id,
+            conversation_id,
+            ConsentDecision.PENDING.value,
+            len(new_terms),
         )
         reply = format_health_policy_disclosure_prompt(new_terms)
         return reply, updated_meta

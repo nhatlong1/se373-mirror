@@ -57,6 +57,9 @@ pip install -r .github/requirements-lint.txt
 # Validate pre-commit hook configuration
 pre-commit validate-config
 
+# Lint GitHub Actions workflows (uses pinned actionlint + shellcheck)
+actionlint
+
 # Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
 ruff format --check .
@@ -96,7 +99,7 @@ pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only:
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `deploy/.env.example`, GitOps branch-reference, and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
 
 ```bash
 python3 deploy/validate_portainer_gitops.py
