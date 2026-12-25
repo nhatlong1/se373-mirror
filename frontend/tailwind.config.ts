@@ -6,12 +6,9 @@ import type { Config } from "tailwindcss";
  * Colours are routed through CSS custom properties defined in globals.css so
  * one Tailwind class (`bg-surface`, `text-ink`, `text-accent`) follows the
  * light/dark system preference without a `dark:` twin at every call-site.
- * The `ink`, `paper` and `obsidian` scales keep their legacy step names for
- * any call-site that has not yet moved onto the semantic tokens.
  */
 const config: Config = {
   content: [
-    "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
@@ -39,21 +36,6 @@ const config: Config = {
           DEFAULT: "rgb(var(--text-primary-rgb) / <alpha-value>)",
           soft: "rgb(var(--text-secondary-rgb) / <alpha-value>)",
           mute: "rgb(var(--text-muted-rgb) / <alpha-value>)",
-          // Legacy obsidian steps: dark-mode surfaces in older components
-          950: "#0F172A",
-          900: "#1E293B",
-          850: "#263348",
-        },
-        paper: {
-          DEFAULT: "#F8FAFC",
-          50: "#F8FAFC",
-          100: "#F1F5F9",
-          200: "#E2E8F0",
-        },
-        obsidian: {
-          950: "#0F172A",
-          900: "#1E293B",
-          850: "#263348",
         },
         // Clean modern blue — the single interactive accent
         accent: {
@@ -61,11 +43,7 @@ const config: Config = {
           hover: "rgb(var(--accent-hover-rgb) / <alpha-value>)",
           ink: "rgb(var(--accent-ink-rgb) / <alpha-value>)",
           soft: "var(--accent-soft)",
-          50: "#EFF6FF",
-          300: "#93C5FD",
-          500: "#3B82F6",
           600: "#2563EB",
-          pine: "#2563EB",
         },
         status: {
           urgent: "rgb(var(--status-urgent-rgb) / <alpha-value>)",
@@ -73,14 +51,6 @@ const config: Config = {
           success: "rgb(var(--status-success-rgb) / <alpha-value>)",
           info: "rgb(var(--status-info-rgb) / <alpha-value>)",
           neutral: "rgb(var(--status-neutral-rgb) / <alpha-value>)",
-        },
-        // Legacy alias kept for the widget's own scale
-        brand: {
-          50: "#eff6ff",
-          100: "#dbeafe",
-          500: "#3b82f6",
-          600: "#2563eb",
-          700: "#1d4ed8",
         },
       },
       ringColor: {
@@ -98,9 +68,6 @@ const config: Config = {
         lift: "0 1px 2px rgba(15,23,42,0.06)",
         // Theme-aware popover shadow (solid in dark mode via CSS variable).
         popover: "var(--shadow-popover)",
-        glass: "0 1px 2px rgba(15,23,42,0.05), 0 4px 12px -6px rgba(15,23,42,0.08)",
-        // Legacy alias: now the same quiet hairline lift as `card`.
-        glow: "0 1px 2px rgba(15,23,42,0.05), 0 4px 12px -6px rgba(15,23,42,0.08)",
       },
       keyframes: {
         enter: {
