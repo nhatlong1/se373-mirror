@@ -50,6 +50,10 @@ jobs:
       - name: Standard logger names
         run: python backend/scripts/check_logger_names.py
 
+      # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
+      - name: Workflow action SHA pinning
+        run: python tools/check_workflow_action_pins.py
+
       - name: Detect secrets
         run: |
           git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
@@ -115,7 +119,7 @@ jobs:
         run: pnpm test
 
       - name: Cache Next.js build
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: frontend/.next/cache
           key: ${{ runner.os }}-nextjs-${{ hashFiles('frontend/pnpm-lock.yaml') }}-${{ hashFiles('frontend/src/**', 'frontend/next.config.mjs') }}
