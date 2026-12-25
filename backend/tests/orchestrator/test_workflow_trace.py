@@ -178,7 +178,14 @@ def test_trace_lists_nodes_skills_tokens_and_memory():
 
 def _fake_llm(n_calls: int) -> GenericFakeChatModel:
     usage = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
-    return GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=usage) for _ in range(n_calls)]))
+    return GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(content="ok", usage_metadata=usage, response_metadata={"model_name": "gpt-4o-mini"})
+                for _ in range(n_calls)
+            ]
+        )
+    )
 
 
 class LLMClassifier(FakeClassifier):

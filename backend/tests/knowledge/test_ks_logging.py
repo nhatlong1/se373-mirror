@@ -121,7 +121,7 @@ def test_embedder_logs_error_on_client_failure(caplog: pytest.LogCaptureFixture)
         sparse_model=MagicMock(),
     )
     embedder._client = MagicMock()
-    embedder._client.embed_query.side_effect = RuntimeError("upstream down")
+    embedder._client.embeddings.create.side_effect = RuntimeError("upstream down")
 
     with caplog.at_level(logging.ERROR, logger="services.knowledge.embedder"):
         caplog.clear()

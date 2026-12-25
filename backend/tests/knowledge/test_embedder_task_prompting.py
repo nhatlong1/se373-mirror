@@ -1,5 +1,6 @@
 """Unit tests for configurable embedding task prompt formatting and startup validation."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -247,7 +248,13 @@ class TestKnowledgeEmbedderTaskPrompting:
         )
 
         mock_client = MagicMock()
-        mock_client.embed_documents.return_value = [[0.1] * 768, [0.2] * 768]
+        mock_client.embeddings.create.return_value = SimpleNamespace(
+            data=[
+                SimpleNamespace(index=0, embedding=[0.1] * 768),
+                SimpleNamespace(index=1, embedding=[0.2] * 768),
+            ],
+            usage=SimpleNamespace(prompt_tokens=12, total_tokens=12),
+        )
         embedder._client = mock_client
 
         raw_texts = ["Chunk 1 body", "Chunk 2 body"]
@@ -257,8 +264,8 @@ class TestKnowledgeEmbedderTaskPrompting:
         vectors = embedder.embed_texts(raw_texts, titles=titles)
         assert len(vectors) == 2
 
-        # Verify that mock_client.embed_documents received formatted texts
-        called_batch = mock_client.embed_documents.call_args[0][0]
+        # Verify that mock_client.embeddings.create received formatted texts
+        called_batch = mock_client.embeddings.create.call_args.kwargs["input"]
         assert called_batch == [
             "title: Doc A | text: Chunk 1 body",
             "title: Doc B | text: Chunk 2 body",
@@ -281,7 +288,10 @@ class TestKnowledgeEmbedderTaskPrompting:
         )
 
         mock_client = MagicMock()
-        mock_client.embed_query.return_value = [0.1] * 768
+        mock_client.embeddings.create.return_value = SimpleNamespace(
+            data=[SimpleNamespace(index=0, embedding=[0.1] * 768)],
+            usage=SimpleNamespace(prompt_tokens=8, total_tokens=8),
+        )
         embedder._client = mock_client
 
         query = "Phí ship quận 7 là bao nhiêu?"
@@ -289,7 +299,10 @@ class TestKnowledgeEmbedderTaskPrompting:
         assert len(vec) == 768
 
         # Dense client received formatted query
-        mock_client.embed_query.assert_called_once_with("task: search result | query: Phí ship quận 7 là bao nhiêu?")
+        mock_client.embeddings.create.assert_called_once_with(
+            model="mock-model",
+            input=["task: search result | query: Phí ship quận 7 là bao nhiêu?"],
+        )
 
         # Sparse client received raw query
         embedder.embed_sparse_query(query)

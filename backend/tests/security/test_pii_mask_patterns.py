@@ -235,7 +235,7 @@ def test_scan_for_unmasked_sensitive_data_detects_all_patterns():
 def test_allowlisted_nested_containers_are_recursively_masked(tmp_path):
     import json
 
-    from observability.storage import save_run_trace
+    from observability.storage import export_workspace_traces_jsonl, save_run_trace
 
     sample_trace = {
         "run_id": "verify-nested-allowlist-001",
@@ -264,7 +264,9 @@ def test_allowlisted_nested_containers_are_recursively_masked(tmp_path):
     }
 
     trace_file = Path(save_run_trace("test-workspace", sample_trace, base_dir=str(tmp_path)))
-    persisted = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+    assert trace_file.is_file()
+    exported = export_workspace_traces_jsonl("test-workspace", "test-workspace", base_dir=str(tmp_path))
+    persisted = json.loads(exported.splitlines()[-1])
 
     assert scan_for_unmasked_sensitive_data(persisted) == []
 

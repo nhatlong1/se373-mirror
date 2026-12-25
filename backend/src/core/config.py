@@ -754,6 +754,8 @@ class WorkspaceAgentFile(BaseSchema):
     compaction_turn_threshold: int | None = Field(default=None, ge=1)
     compaction_message_threshold: int | None = Field(default=None, ge=2)
     profile_retention_days: int | None = Field(default=None, ge=1, le=90)
+    trace_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    trace_max_runs: int | None = Field(default=None, ge=1, le=1_000_000)
     staff_hours: str | None = None
     # Which ReviewTrigger values send a reply to staff review; [] = none, unset = all.
     review_triggers: list[ReviewTrigger] | None = None
@@ -822,6 +824,8 @@ class AgentConfig(BaseSchema):
     compaction_turn_threshold: int = Field(default=30, ge=1)
     compaction_message_threshold: int = Field(default=40, ge=2)
     profile_retention_days: int = Field(default=30, ge=1, le=90)
+    trace_retention_days: int = Field(default=30, ge=1, le=3650)
+    trace_max_runs: int = Field(default=10_000, ge=1, le=1_000_000)
     staff_hours: StaffHours | None = None
     review_triggers: frozenset[ReviewTrigger] = frozenset(ReviewTrigger)
     business_api_url: str | None = None
@@ -971,6 +975,8 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
         "compaction_turn_threshold": _env("COMPACTION_TURN_THRESHOLD", allow_empty=True),
         "compaction_message_threshold": _env("COMPACTION_MESSAGE_THRESHOLD", allow_empty=True),
         "profile_retention_days": _env("CUSTOMER_PROFILE_RETENTION_DAYS", allow_empty=True),
+        "trace_retention_days": _env("TRACE_RETENTION_DAYS", allow_empty=True),
+        "trace_max_runs": _env("TRACE_MAX_RUNS", allow_empty=True),
         "staff_hours": _env("STAFF_HOURS", allow_empty=True),
         "pii_tracer_url": _env("PII_TRACER_URL", allow_empty=True),
         "pii_tracer_timeout_seconds": _env("PII_TRACER_TIMEOUT", allow_empty=True),

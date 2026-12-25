@@ -23,6 +23,7 @@ import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import StreamingResponse
 
 from api.deps import (
     get_auth_service_dep,
@@ -30,6 +31,7 @@ from api.deps import (
     require_portal_owner,
 )
 from core.exceptions import NotFoundError
+from observability.storage import iter_workspace_traces_jsonl
 from schemas.auth import (
     StaffCreateRequest,
     StaffDeleteResponse,
@@ -241,6 +243,29 @@ def get_traces(
         use_case=use_case,
         query=q,
         limit=limit,
+    )
+
+
+@router.get("/traces/export", summary="S11: xuất trace của workspace dạng JSONL")
+def export_traces(
+    owner: Owner,
+    tenant: Tenant,
+    since: Annotated[str | None, Query(max_length=64)] = None,
+    until: Annotated[str | None, Query(max_length=64)] = None,
+    limit: Annotated[int, Query(ge=0, le=50_000)] = 0,
+) -> StreamingResponse:
+    stream = iter_workspace_traces_jsonl(
+        requester_workspace_id=tenant.workspace_id,
+        target_workspace_id=tenant.workspace_id,
+        since=since,
+        until=until,
+        limit=limit,
+    )
+    filename = f"{tenant.workspace_id}-traces.jsonl"
+    return StreamingResponse(
+        stream,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

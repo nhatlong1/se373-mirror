@@ -12,9 +12,10 @@ import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
-from langchain_openai import OpenAIEmbeddings
+import openai
 
 # Add src/ to python path to resolve modules when invoked directly as a script
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -45,12 +46,13 @@ def create_patched_embedder(batch_size: int, max_connections: int = 10) -> Knowl
         ),
     )
     embedder = KnowledgeEmbedder(batch_size=batch_size)
-    embedder._client = OpenAIEmbeddings(
+    embedder._http_client.close()
+    embedder._http_client = http_client
+    embedder._client = openai.OpenAI(
         base_url=embedder.endpoint_url,
         api_key=embedder.api_key,
-        model=embedder.model_name,
-        http_client=http_client,
-        check_embedding_ctx_length=False,
+        http_client=cast(Any, http_client),
+        max_retries=0,
     )
     return embedder
 

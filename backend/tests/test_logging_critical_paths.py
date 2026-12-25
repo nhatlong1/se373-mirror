@@ -361,7 +361,7 @@ def test_observability_tracer_and_storage_log_warnings(
     finally:
         reset_langfuse_client()
 
-    # 3. Malformed JSONL line in observability.storage.get_workspace_traces
+    # 3. Malformed legacy JSONL line imported via observability.storage.get_workspace_traces
     ws_dir = tmp_path / "ws-obs"
     ws_dir.mkdir(parents=True, exist_ok=True)
     trace_file = ws_dir / "trace.jsonl"
@@ -369,11 +369,11 @@ def test_observability_tracer_and_storage_log_warnings(
         json.dumps({"run_id": "ok-1"}) + "\n{not valid json\n",
         encoding="utf-8",
     )
-    with caplog.at_level(logging.WARNING, logger="observability.storage"):
+    with caplog.at_level(logging.WARNING, logger="observability.trace_index"):
         caplog.clear()
         traces = get_workspace_traces("ws-obs", "ws-obs", base_dir=str(tmp_path))
     assert len(traces) == 1
-    assert any("Skipping malformed JSONL trace record" in r.getMessage() for r in caplog.records)
+    assert any("Skipping malformed" in r.getMessage() for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from observability.storage import save_run_trace
+from observability.storage import export_workspace_traces_jsonl, save_run_trace
 from security.agent_guard import enforce_sensitive_reply_guard
 from security.hook import mask_for_trace
 from security.pii_mask import mask_sensitive_payload, mask_text_comprehensive
@@ -228,7 +228,8 @@ def test_trace_preserves_business_fields_and_workspace_public_entities(monkeypat
         }
 
         trace_file = Path(save_run_trace("moc-mien-florist", trace_payload, base_dir=str(tmp_path)))
-        saved_text = trace_file.read_text(encoding="utf-8")
+        assert trace_file.is_file()
+        saved_text = export_workspace_traces_jsonl("moc-mien-florist", "moc-mien-florist", base_dir=str(tmp_path))
         saved = json.loads(saved_text.strip())
 
         # Structured business fields were NOT passed to remote PII-Tracer
@@ -352,7 +353,8 @@ def test_offline_or_timeout_fallback_masks_100_percent_of_customer_pii_in_trace(
         }
 
         trace_file = Path(save_run_trace("moc-mien-florist", trace_payload, base_dir=str(tmp_path)))
-        content = trace_file.read_text(encoding="utf-8")
+        assert trace_file.is_file()
+        content = export_workspace_traces_jsonl("moc-mien-florist", "moc-mien-florist", base_dir=str(tmp_path))
         saved = json.loads(content.strip())
 
         # 100% of raw customer PII MUST NOT exist anywhere in trace

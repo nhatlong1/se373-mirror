@@ -18,14 +18,14 @@ import time
 import unicodedata
 from collections.abc import Callable
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import openai
-from langchain_openai import OpenAIEmbeddings
 from pyvi import ViTokenizer
 
 from core.config import get_settings
+from observability.cost_calculator import calculate_cost_details
 from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import get_trace_handler
 from observability.pii_masker import mask_sensitive_data
@@ -53,6 +53,10 @@ def _build_embedding_lf_metadata(
     model_name: str | None = None,
     error: BaseException | str | None = None,
     metadata: dict[str, Any] | None = None,
+    prompt_tokens: int | None = None,
+    total_tokens: int | None = None,
+    estimated_cost_usd: float | None = None,
+    unpriced_model: bool = False,
 ) -> dict[str, Any]:
     """Build bounded, PII-masked metadata for Langfuse embedding observations."""
     lf_meta: dict[str, Any] = {
@@ -63,11 +67,48 @@ def _build_embedding_lf_metadata(
     }
     if model_name:
         lf_meta["model_name"] = model_name
+    if prompt_tokens is not None:
+        lf_meta["prompt_tokens"] = int(prompt_tokens)
+    if total_tokens is not None:
+        lf_meta["total_tokens"] = int(total_tokens)
+    if estimated_cost_usd is not None:
+        lf_meta["estimated_cost_usd"] = round(float(estimated_cost_usd), 6)
+    if unpriced_model:
+        lf_meta["unpriced_model"] = True
     if error is not None:
         lf_meta["error"] = mask_sensitive_data(str(error))
     if metadata:
         lf_meta.update(mask_sensitive_data(metadata))
     return lf_meta
+
+
+def _compute_embedding_telemetry(
+    model_name: str,
+    usage: dict[str, int] | None,
+) -> tuple[int | None, int | None, float | None, bool, dict[str, int] | None]:
+    """Extract embedding token counts, estimated cost, unpriced flag, and Langfuse usage_details.
+
+    Always fails open so telemetry or pricing errors never block indexing or retrieval.
+    """
+    if not usage:
+        return None, None, None, False, None
+    try:
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or prompt_tokens)
+        if prompt_tokens == 0 and total_tokens > 0:
+            prompt_tokens = total_tokens
+        if prompt_tokens <= 0 and total_tokens <= 0:
+            return None, None, None, False, None
+        calc = calculate_cost_details(
+            model_name=model_name,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=0,
+        )
+        usage_details = {"input": prompt_tokens, "total": total_tokens}
+        return prompt_tokens, total_tokens, calc.cost_usd, calc.unpriced_model, usage_details
+    except Exception:  # noqa: BLE001 - embedding telemetry must always fail open
+        logger.debug("Failed to compute embedding token/cost telemetry for model=%s", model_name, exc_info=True)
+        return None, None, None, False, None
 
 
 def _emit_embedding_trace(
@@ -80,6 +121,10 @@ def _emit_embedding_trace(
     model_name: str | None = None,
     error: BaseException | str | None = None,
     metadata: dict[str, Any] | None = None,
+    prompt_tokens: int | None = None,
+    total_tokens: int | None = None,
+    estimated_cost_usd: float | None = None,
+    unpriced_model: bool = False,
     _emit_langfuse: bool = True,
 ) -> None:
     """Emit structured embedding telemetry to Langfuse, HelpdeskTraceCallbackHandler,
@@ -94,6 +139,15 @@ def _emit_embedding_trace(
             model_name=model_name,
             error=error,
             metadata=metadata,
+            prompt_tokens=prompt_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=estimated_cost_usd,
+            unpriced_model=unpriced_model,
+        )
+        usage_details = (
+            {"input": int(prompt_tokens or 0), "total": int(total_tokens or prompt_tokens or 0)}
+            if (prompt_tokens is not None or total_tokens is not None)
+            else None
         )
         with langfuse_observation(
             f"kb.embedding.{operation}",
@@ -106,6 +160,7 @@ def _emit_embedding_trace(
                 lf_obs,
                 output={"status": status, "batch_size": batch_size},
                 metadata=lf_meta,
+                usage_details=usage_details,
                 level="ERROR" if status == "error" or error is not None else None,
                 status_message=str(error) if error is not None else None,
             )
@@ -123,6 +178,10 @@ def _emit_embedding_trace(
                 model_name=model_name,
                 error=error,
                 metadata=metadata,
+                prompt_tokens=prompt_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=estimated_cost_usd,
+                unpriced_model=unpriced_model if (prompt_tokens is not None or total_tokens is not None) else None,
             )
             return
         if callable(trace_callback):
@@ -134,6 +193,14 @@ def _emit_embedding_trace(
             }
             if model_name:
                 payload["model_name"] = model_name
+            if prompt_tokens is not None:
+                payload["prompt_tokens"] = int(prompt_tokens)
+            if total_tokens is not None:
+                payload["total_tokens"] = int(total_tokens)
+            if estimated_cost_usd is not None:
+                payload["estimated_cost_usd"] = round(float(estimated_cost_usd), 6)
+            if unpriced_model:
+                payload["unpriced_model"] = True
             if error is not None:
                 payload["error"] = mask_sensitive_data(str(error))
             if metadata:
@@ -389,12 +456,10 @@ class KnowledgeEmbedder:
             transport=httpx.HTTPTransport(retries=0, verify=False),
             timeout=httpx.Timeout(timeout=30.0, connect=30.0),
         )
-        self._client = OpenAIEmbeddings(
+        self._client = openai.OpenAI(
             base_url=self.endpoint_url,
             api_key=self.api_key,
-            model=self.model_name,
-            http_client=self._http_client,
-            check_embedding_ctx_length=False,
+            http_client=cast(Any, self._http_client),
             max_retries=0,
         )
 
@@ -413,6 +478,33 @@ class KnowledgeEmbedder:
     def close(self) -> None:
         """Close underlying HTTP client pool cleanly."""
         self._http_client.close()
+
+    def _create_embeddings(self, inputs: list[str]) -> tuple[list[list[float]], dict[str, int] | None]:
+        """Call OpenAI-compatible embeddings API directly and capture provider token usage."""
+        response = self._client.embeddings.create(
+            model=self.model_name,
+            input=inputs,
+        )
+        data_items = list(getattr(response, "data", None) or [])
+        if data_items and all(isinstance(getattr(item, "index", None), int) for item in data_items):
+            data_items.sort(key=lambda item: int(item.index))
+        vectors = [list(item.embedding) for item in data_items]
+
+        usage_obj = getattr(response, "usage", None)
+        usage: dict[str, int] | None = None
+        if usage_obj is not None:
+            try:
+                prompt_tokens = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+                total_tokens = int(getattr(usage_obj, "total_tokens", 0) or prompt_tokens)
+                if prompt_tokens == 0 and total_tokens > 0:
+                    prompt_tokens = total_tokens
+                if prompt_tokens > 0 or total_tokens > 0:
+                    usage = {"prompt_tokens": prompt_tokens, "total_tokens": total_tokens}
+            except Exception:  # noqa: BLE001 - malformed usage metadata must fail open
+                logger.debug("Failed to parse embedding response usage metadata", exc_info=True)
+                usage = None
+
+        return vectors, usage
 
     def _retry_embed_call[R](
         self,
@@ -628,9 +720,9 @@ class KnowledgeEmbedder:
             ) as lf_obs:
                 try:
                     with self.slot_gate.batch_slot():
-                        batch_vectors = self._retry_embed_call(
+                        batch_vectors, batch_usage = self._retry_embed_call(
                             "embed_texts",
-                            lambda current_batch=batch: self._client.embed_documents(current_batch),
+                            lambda current_batch=batch: self._create_embeddings(current_batch),
                         )
                     for vec in batch_vectors:
                         if len(vec) != TARGET_VECTOR_DIMENSION:
@@ -671,6 +763,10 @@ class KnowledgeEmbedder:
                     raise
                 elapsed = time.perf_counter() - t0
                 elapsed_ms = elapsed * 1000.0
+                prompt_tokens, total_tokens, cost_usd, is_unpriced, usage_details = _compute_embedding_telemetry(
+                    self.model_name,
+                    batch_usage,
+                )
                 update_langfuse_observation(
                     lf_obs,
                     output={"status": "success", "batch_size": len(batch)},
@@ -680,7 +776,12 @@ class KnowledgeEmbedder:
                         latency_ms=elapsed_ms,
                         status="success",
                         model_name=self.model_name,
+                        prompt_tokens=prompt_tokens,
+                        total_tokens=total_tokens,
+                        estimated_cost_usd=cost_usd,
+                        unpriced_model=is_unpriced,
                     ),
+                    usage_details=usage_details,
                 )
                 _emit_embedding_trace(
                     trace_callback,
@@ -689,6 +790,10 @@ class KnowledgeEmbedder:
                     latency_ms=elapsed_ms,
                     status="success",
                     model_name=self.model_name,
+                    prompt_tokens=prompt_tokens,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=cost_usd,
+                    unpriced_model=is_unpriced,
                     _emit_langfuse=False,
                 )
             if elapsed > 5.0:
@@ -923,10 +1028,13 @@ class KnowledgeEmbedder:
         ) as lf_obs:
             try:
                 with self.slot_gate.query_slot():
-                    vec = self._retry_embed_call(
+                    query_vectors, query_usage = self._retry_embed_call(
                         "embed_query",
-                        lambda: self._client.embed_query(formatted_query),
+                        lambda: self._create_embeddings([formatted_query]),
                     )
+                if not query_vectors:
+                    raise ValueError("Embedding provider returned empty data for query")
+                vec = query_vectors[0]
             except Exception as exc:
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 update_langfuse_observation(
@@ -958,6 +1066,10 @@ class KnowledgeEmbedder:
                 raise
             elapsed = time.perf_counter() - t0
             elapsed_ms = elapsed * 1000.0
+            prompt_tokens, total_tokens, cost_usd, is_unpriced, usage_details = _compute_embedding_telemetry(
+                self.model_name,
+                query_usage,
+            )
             update_langfuse_observation(
                 lf_obs,
                 output={"status": "success", "batch_size": 1},
@@ -968,7 +1080,12 @@ class KnowledgeEmbedder:
                     status="success",
                     model_name=self.model_name,
                     metadata={"task": task},
+                    prompt_tokens=prompt_tokens,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=cost_usd,
+                    unpriced_model=is_unpriced,
                 ),
+                usage_details=usage_details,
             )
             _emit_embedding_trace(
                 trace_callback,
@@ -978,6 +1095,10 @@ class KnowledgeEmbedder:
                 status="success",
                 model_name=self.model_name,
                 metadata={"task": task},
+                prompt_tokens=prompt_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=cost_usd,
+                unpriced_model=is_unpriced,
                 _emit_langfuse=False,
             )
         if elapsed > 5.0:

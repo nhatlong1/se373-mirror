@@ -6,6 +6,7 @@ import threading
 import uuid
 import warnings
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -796,15 +797,26 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
 
     embedder = KnowledgeEmbedder(
         endpoint_url="http://localhost:8080/v1",
-        model_name="test-dense-embed",
+        model_name="text-embedding-3-small",
         api_key="mock-key",  # pragma: allowlist secret
         batch_size=2,
         sparse_model=_FakeSparseClient(),
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_documents.return_value = [[0.1] * 768, [0.2] * 768]
-    embedder._client.embed_query.return_value = [0.3] * 768
+    embedder._client.embeddings.create.side_effect = [
+        SimpleNamespace(
+            data=[
+                SimpleNamespace(index=0, embedding=[0.1] * 768),
+                SimpleNamespace(index=1, embedding=[0.2] * 768),
+            ],
+            usage=SimpleNamespace(prompt_tokens=200, total_tokens=200),
+        ),
+        SimpleNamespace(
+            data=[SimpleNamespace(index=0, embedding=[0.3] * 768)],
+            usage=SimpleNamespace(prompt_tokens=50, total_tokens=50),
+        ),
+    ]
 
     local_handler = HelpdeskTraceCallbackHandler(
         workspace_id="moc-mien-florist",
@@ -821,7 +833,7 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
         embedder.embed_sparse_query("hoa hồng", trace_callback=callable_events.append)
 
         # Error path masks PII/secrets in Langfuse observation
-        embedder._client.embed_query.side_effect = RuntimeError(
+        embedder._client.embeddings.create.side_effect = RuntimeError(
             "Upstream failed for 0901234567 with sk-lf-secretkey12345678"  # pragma: allowlist secret
         )
         with pytest.raises(RuntimeError):
@@ -834,7 +846,7 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
             batch_size=3,
             latency_ms=12.5,
             status="success",
-            model_name="test-dense-embed",
+            model_name="text-embedding-3-small",
         )
 
     assert len(lf_client.observations) == 6
@@ -849,12 +861,17 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     ]
     assert all(obs["as_type"] == "embedding" for obs in lf_client.observations)
 
-    # Raw chunk body must not appear in Langfuse embedding span attributes
+    # Raw chunk body must not appear in Langfuse embedding span attributes; usage_details and cost are recorded
     dense_batch_obs = lf_client.observations[0]
     assert "Chunk body secret" not in str(dense_batch_obs)
-    assert dense_batch_obs["model"] == "test-dense-embed"
+    assert dense_batch_obs["model"] == "text-embedding-3-small"
     assert dense_batch_obs["metadata"]["batch_size"] == 2
     assert dense_batch_obs["metadata"]["status"] == "success"
+    assert dense_batch_obs["usage_details"] == {"input": 200, "total": 200}
+    assert dense_batch_obs["metadata"]["prompt_tokens"] == 200
+    assert dense_batch_obs["metadata"]["total_tokens"] == 200
+    assert dense_batch_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.000004)
+    assert not dense_batch_obs["metadata"].get("unpriced_model")
 
     sparse_batch_obs = lf_client.observations[2]
     assert sparse_batch_obs["model"] == "test-bm25"
@@ -906,7 +923,10 @@ def test_retriever_emits_nested_langfuse_spans_for_query_and_read_chunks(
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+    embedder._client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[1.0] + [0.0] * 767)],
+        usage=SimpleNamespace(prompt_tokens=15, total_tokens=15),
+    )
 
     meta = ChunkMetadata(
         doc_id="faq/shipping.md",
@@ -1016,7 +1036,10 @@ def test_faq_agent_propagates_child_config_and_nests_retrieval_under_turn_trace(
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+    embedder._client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[1.0] + [0.0] * 767)],
+        usage=SimpleNamespace(prompt_tokens=15, total_tokens=15),
+    )
 
     meta = ChunkMetadata(
         doc_id="faq/hours.md",
@@ -1132,7 +1155,10 @@ def test_ingestion_pipeline_ingest_reindex_rollback_emit_root_traces_and_nested_
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_documents.side_effect = lambda batch: [[0.1] * 768 for _ in batch]
+    embedder._client.embeddings.create.side_effect = lambda *, model, input: SimpleNamespace(
+        data=[SimpleNamespace(index=i, embedding=[0.1] * 768) for i, _ in enumerate(input)],
+        usage=SimpleNamespace(prompt_tokens=len(input) * 10, total_tokens=len(input) * 10),
+    )
 
     doc_root = tmp_path / "docs"
     doc_root.mkdir()
@@ -1265,7 +1291,10 @@ async def test_knowledge_service_query_propagates_otel_context_across_executor(
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+    embedder._client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[1.0] + [0.0] * 767)],
+        usage=SimpleNamespace(prompt_tokens=10, total_tokens=10),
+    )
 
     meta = ChunkMetadata(
         doc_id="faq/warranty.md",
@@ -1511,8 +1540,10 @@ async def test_langfuse_disabled_and_outage_fail_open_across_kb_and_embeddings(
         use_task_prompting=False,
     )
     embedder._client = MagicMock()
-    embedder._client.embed_documents.side_effect = lambda batch: [[0.1] * 768 for _ in batch]
-    embedder._client.embed_query.return_value = [1.0] + [0.0] * 767
+    embedder._client.embeddings.create.side_effect = lambda *, model, input: SimpleNamespace(
+        data=[SimpleNamespace(index=i, embedding=[1.0] + [0.0] * 767) for i, _ in enumerate(input)],
+        usage=SimpleNamespace(prompt_tokens=len(input) * 10, total_tokens=len(input) * 10),
+    )
 
     meta = ChunkMetadata(
         doc_id="faq/failopen.md",

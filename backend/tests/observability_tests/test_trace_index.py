@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
-import logging
+import multiprocessing
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
@@ -14,7 +14,12 @@ from typing import Any
 import pytest
 
 from observability import storage, trace_index
-from observability.storage import save_run_trace
+from observability.storage import (
+    export_workspace_traces_jsonl,
+    get_workspace_traces,
+    prune_workspace_traces,
+    save_run_trace,
+)
 from services import trace_explorer
 
 
@@ -261,105 +266,413 @@ def test_sqlite_index_equivalence_on_historical_repo_traces(monkeypatch: pytest.
             assert idx_detail == _full_scan_run_detail(mp, ws, first_run_id)
 
 
-def test_incremental_catchup_and_in_place_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
-    ws = "ws-catchup"
-    ws_dir = tmp_path / ws
-    ws_dir.mkdir(parents=True)
-    trace_file = ws_dir / "trace.jsonl"
-    now = datetime.now(UTC).isoformat()
+def _mp_trace_writer_worker(base_dir: str, ws: str, worker_id: int, writes_per_worker: int) -> None:
+    """Top-level multiprocessing worker for concurrent cross-process SQLite WAL writes."""
+    import os
 
-    rec1 = {
-        "run_id": "run-1",
-        "node": "workflow",
-        "workspace_id": ws,
-        "conversation_id": "c1",
-        "timestamp": now,
-        "handler": "uc02",
-        "input_message": "First message",
-        "final_response": "First reply",
-    }
-    trace_file.write_text(json.dumps(rec1, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert trace_explorer.list_runs(ws)["total"] == 1
-
-    # External append outside save_run_trace
-    rec2 = {
-        "run_id": "run-2",
-        "node": "workflow",
-        "workspace_id": ws,
-        "conversation_id": "c2",
-        "timestamp": now,
-        "handler": "uc03",
-        "input_message": "Second message",
-        "final_response": "Second reply",
-    }
-    with trace_file.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec2, ensure_ascii=False) + "\n")
-    res = trace_explorer.list_runs(ws)
-    assert res["total"] == 2
-    assert {r["run_id"] for r in res["runs"]} == {"run-1", "run-2"}
-
-    # In-place overwrite with completely different content (even if larger)
-    rec3 = {
-        "run_id": "run-replaced",
-        "node": "workflow",
-        "workspace_id": ws,
-        "conversation_id": "c3",
-        "timestamp": now,
-        "handler": "uc02",
-        "input_message": "Replaced trace file content " + ("x" * 500),
-        "final_response": "Replaced reply",
-    }
-    trace_file.write_text(json.dumps(rec3, ensure_ascii=False) + "\n", encoding="utf-8")
-    res_replaced = trace_explorer.list_runs(ws)
-    assert res_replaced["total"] == 1
-    assert res_replaced["runs"][0]["run_id"] == "run-replaced"
-
-    # Deleting trace.jsonl clears stale results
-    trace_file.unlink()
-    assert trace_explorer.list_runs(ws) == {"workspace_id": ws, "total": 0, "runs": []}
-    assert trace_explorer.run_detail(ws, "run-replaced") is None
-
-
-def test_save_run_trace_survives_sqlite_failure_and_next_read_catches_up(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
-    ws = "ws-fault"
-    now = datetime.now(UTC).isoformat()
-
-    def _boom(**kwargs: Any) -> None:
-        raise sqlite3.OperationalError("simulated disk error")
-
-    monkeypatch.setattr(storage, "index_appended_record", _boom)
-
-    with caplog.at_level(logging.ERROR, logger="observability.storage"):
-        saved_path = save_run_trace(
+    os.environ["LOCAL_TRACE_DIR"] = base_dir
+    now = datetime.now(UTC)
+    for i in range(writes_per_worker):
+        run_id = f"mp-w{worker_id}-{i:03d}"
+        save_run_trace(
             ws,
             {
-                "run_id": "run-after-sql-error",
+                "run_id": run_id,
                 "node": "workflow",
                 "workspace_id": ws,
-                "conversation_id": "c-fault",
-                "timestamp": now,
+                "conversation_id": f"conv-mp-{worker_id}",
+                "timestamp": (now + timedelta(milliseconds=worker_id * 100 + i)).isoformat(),
                 "handler": "uc02",
-                "input_message": "Still saved to jsonl",
-                "final_response": "Yes",
+                "status": "success",
+                "total_latency_ms": 50 + i,
+                "input_message": f"MP write {run_id}",
+                "final_response": "OK",
+                "token_usage": {
+                    "prompt_tokens": 50,
+                    "completion_tokens": 10,
+                    "total_tokens": 60,
+                    "estimated_cost_usd": 0.0001,
+                },
             },
+            base_dir=base_dir,
         )
 
-    assert Path(saved_path).is_file()
-    assert "Failed to update SQLite trace index" in caplog.text
 
-    # Next read catches up from trace.jsonl automatically
-    listed = trace_explorer.list_runs(ws)
+def test_legacy_jsonl_auto_migrates_once_on_first_read_and_first_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    now = datetime.now(UTC).isoformat()
+
+    # 1. Auto-import on first read
+    ws_read = "ws-legacy-read"
+    ws_read_dir = tmp_path / ws_read
+    ws_read_dir.mkdir(parents=True)
+    legacy_read_rec = {
+        "run_id": "run-legacy-1",
+        "node": "workflow",
+        "workspace_id": ws_read,
+        "conversation_id": "c-read",
+        "timestamp": now,
+        "handler": "uc02",
+        "input_message": "Legacy read msg",
+        "final_response": "Legacy read reply",
+    }
+    (ws_read_dir / "trace.jsonl").write_text(
+        json.dumps(legacy_read_rec, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    listed = trace_explorer.list_runs(ws_read)
     assert listed["total"] == 1
-    assert listed["runs"][0]["run_id"] == "run-after-sql-error"
-    detail = trace_explorer.run_detail(ws, "run-after-sql-error")
-    assert detail is not None
-    assert detail["input_message"] == "Still saved to jsonl"
+    assert listed["runs"][0]["run_id"] == "run-legacy-1"
+    assert (ws_read_dir / "trace_index.db").is_file()
+
+    # Subsequent writes go only to SQLite (no dual-write to trace.jsonl)
+    legacy_size_before = (ws_read_dir / "trace.jsonl").stat().st_size
+    saved_path = save_run_trace(
+        ws_read,
+        {
+            "run_id": "run-new-after-read",
+            "node": "workflow",
+            "workspace_id": ws_read,
+            "conversation_id": "c-read-2",
+            "timestamp": now,
+            "handler": "uc03",
+            "input_message": "New msg",
+            "final_response": "New reply",
+        },
+        base_dir=str(tmp_path),
+    )
+    assert Path(saved_path).name == "trace_index.db"
+    assert (ws_read_dir / "trace.jsonl").stat().st_size == legacy_size_before
+    assert trace_explorer.list_runs(ws_read)["total"] == 2
+
+    # 2. Auto-import on first write (before any read)
+    ws_write = "ws-legacy-write"
+    ws_write_dir = tmp_path / ws_write
+    ws_write_dir.mkdir(parents=True)
+    legacy_write_rec = {
+        "run_id": "run-legacy-before-write",
+        "node": "workflow",
+        "workspace_id": ws_write,
+        "conversation_id": "c-write",
+        "timestamp": now,
+        "handler": "uc02",
+        "input_message": "Legacy before write",
+        "final_response": "Reply",
+    }
+    (ws_write_dir / "trace.jsonl").write_text(
+        json.dumps(legacy_write_rec, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    save_run_trace(
+        ws_write,
+        {
+            "run_id": "run-fresh-write",
+            "node": "workflow",
+            "workspace_id": ws_write,
+            "conversation_id": "c-write-2",
+            "timestamp": now,
+            "handler": "uc02",
+            "input_message": "Fresh write",
+            "final_response": "Fresh reply",
+        },
+        base_dir=str(tmp_path),
+    )
+    records = get_workspace_traces(ws_write, ws_write, base_dir=str(tmp_path))
+    assert {r["run_id"] for r in records} == {"run-legacy-before-write", "run-fresh-write"}
+    assert not hasattr(storage, "_file_write_lock")
+
+
+def test_multiprocessing_concurrent_writes_produce_zero_errors_and_no_dropped_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-mp-concurrent"
+    workers = 4
+    writes_per_worker = 15
+
+    ctx = multiprocessing.get_context("spawn")
+    procs = [
+        ctx.Process(
+            target=_mp_trace_writer_worker,
+            args=(str(tmp_path), ws, w, writes_per_worker),
+        )
+        for w in range(workers)
+    ]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+        assert p.exitcode == 0
+
+    expected = workers * writes_per_worker
+    records = get_workspace_traces(ws, ws, limit=expected + 10, base_dir=str(tmp_path))
+    assert len(records) == expected
+    assert len({r["run_id"] for r in records}) == expected
+    assert not (tmp_path / ws / "trace.jsonl").exists()
+
+
+def test_retention_pruning_by_age_and_max_runs_reclaims_space(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-retention"
+    now = datetime.now(UTC)
+    padding = "x" * 16_000
+
+    # Write 40 old records (45 days old) and 15 recent records
+    for i in range(40):
+        save_run_trace(
+            ws,
+            {
+                "run_id": f"run-old-{i:03d}",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": f"conv-old-{i}",
+                "timestamp": (now - timedelta(days=45, minutes=i)).isoformat(),
+                "handler": "uc02",
+                "input_message": f"Old {i} {padding}",
+                "final_response": padding,
+            },
+            base_dir=str(tmp_path),
+        )
+    for i in range(15):
+        save_run_trace(
+            ws,
+            {
+                "run_id": f"run-recent-{i:03d}",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": f"conv-recent-{i}",
+                "timestamp": (now - timedelta(hours=15 - i)).isoformat(),
+                "handler": "uc02",
+                "input_message": f"Recent {i}",
+                "final_response": "OK",
+            },
+            base_dir=str(tmp_path),
+        )
+
+    db_path = tmp_path / ws / "trace_index.db"
+    # Force a checkpoint first so DB file size reflects all written pages
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size_before = db_path.stat().st_size
+
+    # Prune with max_age_days=30 and max_runs=10 -> deletes all 40 old + 5 oldest recent runs
+    result = prune_workspace_traces(
+        ws,
+        ws,
+        max_age_days=30,
+        max_runs=10,
+        base_dir=str(tmp_path),
+    )
+    assert result["deleted_runs"] == 45
+    assert result["deleted_records"] == 45
+
+    remaining = trace_explorer.list_runs(ws, limit=50)
+    assert remaining["total"] == 10
+    assert {r["run_id"] for r in remaining["runs"]} == {f"run-recent-{i:03d}" for i in range(5, 15)}
+
+    size_after = db_path.stat().st_size
+    assert size_after < size_before
+
+
+def test_on_demand_jsonl_export_and_portal_endpoint_tenant_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from api.deps import get_tenant_context, require_portal_owner
+    from main import create_app
+    from schemas.common import TenantContext
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws_a = "ws-export-a"
+    ws_b = "ws-export-b"
+    now = datetime.now(UTC)
+
+    save_run_trace(
+        ws_a,
+        {
+            "run_id": "run-a-old",
+            "node": "workflow",
+            "workspace_id": ws_a,
+            "conversation_id": "c-a-1",
+            "timestamp": (now - timedelta(days=10)).isoformat(),
+            "input_message": "Old A",
+        },
+        base_dir=str(tmp_path),
+    )
+    save_run_trace(
+        ws_a,
+        {
+            "run_id": "run-a-new",
+            "node": "workflow",
+            "workspace_id": ws_a,
+            "conversation_id": "c-a-2",
+            "timestamp": now.isoformat(),
+            "input_message": "New A",
+        },
+        base_dir=str(tmp_path),
+    )
+    save_run_trace(
+        ws_b,
+        {
+            "run_id": "run-b-secret",
+            "node": "workflow",
+            "workspace_id": ws_b,
+            "conversation_id": "c-b-1",
+            "timestamp": now.isoformat(),
+            "input_message": "Secret B",
+        },
+        base_dir=str(tmp_path),
+    )
+
+    # Python helper: cross-workspace export forbidden
+    with pytest.raises(PermissionError):
+        export_workspace_traces_jsonl(ws_a, ws_b, base_dir=str(tmp_path))
+
+    # Python helper: string and file export with date filtering
+    since_ts = (now - timedelta(days=2)).isoformat()
+    exported_str = export_workspace_traces_jsonl(
+        ws_a,
+        ws_a,
+        since=since_ts,
+        base_dir=str(tmp_path),
+    )
+    lines = [json.loads(line) for line in exported_str.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["run_id"] == "run-a-new"
+
+    out_file = tmp_path / "audit_export.jsonl"
+    written_path = export_workspace_traces_jsonl(
+        ws_a,
+        ws_a,
+        output_path=out_file,
+        since=since_ts,
+        base_dir=str(tmp_path),
+    )
+    assert written_path == str(out_file)
+    assert out_file.read_text(encoding="utf-8") == exported_str
+
+    # Portal endpoint: GET /api/v1/portal/traces/export
+    app = create_app()
+    app.dependency_overrides[require_portal_owner] = lambda: SimpleNamespace(
+        id="u-owner-a",
+        username="owner_a",
+        email="owner_a@example.com",
+        role="owner",
+        workspace_id=ws_a,
+    )
+    app.dependency_overrides[get_tenant_context] = lambda: TenantContext(workspace_id=ws_a)
+    client = TestClient(app)
+    resp = client.get("/api/v1/portal/traces/export")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/x-ndjson")
+    resp_lines = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+    assert {r["run_id"] for r in resp_lines} == {"run-a-old", "run-a-new"}
+    assert "Secret B" not in resp.text
+
+
+def test_embedding_tokens_cost_and_unpriced_model_propagate_to_run_and_dashboard_totals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-embed-totals"
+    now = datetime.now(UTC).isoformat()
+
+    # Run 1: LLM + priced embedding call (separate embedding_calls record not yet folded into token_usage)
+    save_run_trace(
+        ws,
+        {
+            "run_id": "run-emb-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "c-1",
+            "timestamp": now,
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 150,
+            "token_usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 200,
+                "total_tokens": 1200,
+                "estimated_cost_usd": 0.001,
+            },
+            "embedding_calls": [
+                {
+                    "operation": "embed_query",
+                    "model_name": "text-embedding-3-small",
+                    "prompt_tokens": 500,
+                    "total_tokens": 500,
+                    "estimated_cost_usd": 0.00001,
+                    "unpriced_model": False,
+                }
+            ],
+        },
+        base_dir=str(tmp_path),
+    )
+
+    # Run 2: Unpriced embedding model -> $0.00 cost + explicit unpriced indicator
+    save_run_trace(
+        ws,
+        {
+            "run_id": "run-emb-2",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "c-2",
+            "timestamp": now,
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 100,
+            "token_usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+            "embedding_calls": [
+                {
+                    "operation": "embed_query",
+                    "model_name": "mystery-embed-v9",
+                    "prompt_tokens": 250,
+                    "total_tokens": 250,
+                    "estimated_cost_usd": 0.0,
+                    "unpriced_model": True,
+                }
+            ],
+        },
+        base_dir=str(tmp_path),
+    )
+
+    detail1 = trace_explorer.run_detail(ws, "run-emb-1")
+    assert detail1 is not None
+    assert detail1["tokens"]["prompt_tokens"] == 1500
+    assert detail1["tokens"]["completion_tokens"] == 200
+    assert detail1["tokens"]["total_tokens"] == 1700
+    assert detail1["tokens"]["embedding_tokens"] == 500
+    assert detail1["tokens"]["embedding_cost_usd"] == pytest.approx(0.00001)
+    assert detail1["tokens"]["estimated_cost_usd"] == pytest.approx(0.00101)
+    assert not detail1["tokens"].get("has_unpriced_model")
+
+    detail2 = trace_explorer.run_detail(ws, "run-emb-2")
+    assert detail2 is not None
+    assert detail2["tokens"]["total_tokens"] == 250
+    assert detail2["tokens"]["estimated_cost_usd"] == 0.0
+    assert detail2["tokens"]["has_unpriced_model"] is True
+    assert "mystery-embed-v9" in detail2["tokens"]["unpriced_models"]
+
+    dash = trace_explorer.dashboard(ws, 14, [])
+    assert dash["totals"]["total_tokens"] == 1950
+    assert dash["totals"]["estimated_cost_usd"] == pytest.approx(0.00101)
 
 
 def test_concurrent_save_run_trace_and_portal_reads_have_no_busy_errors(
@@ -448,13 +761,14 @@ def test_concurrent_save_run_trace_and_portal_reads_have_no_busy_errors(
 
 
 def test_trace_index_module_uses_no_regular_expressions() -> None:
-    src = Path(trace_index.__file__).read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            assert all(alias.name != "re" for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert node.module != "re"
+    for mod in (trace_index, trace_explorer):
+        src = Path(mod.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(alias.name != "re" for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module != "re"
 
 
 def test_schema_version_bump_rebuilds_stale_sqlite_index_from_jsonl(

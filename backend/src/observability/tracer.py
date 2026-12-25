@@ -12,7 +12,7 @@ from langchain_core.outputs import LLMResult
 
 from core.config import load_agent_config
 from core.logging import workspace_id_var
-from observability.cost_calculator import calculate_cost
+from observability.cost_calculator import calculate_cost_details
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import save_run_trace
 from observability.trace_writer import submit_trace_task
@@ -174,8 +174,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         model_name: str | None = None,
         error: BaseException | str | None = None,
         metadata: dict[str, Any] | None = None,
+        prompt_tokens: int | None = None,
+        total_tokens: int | None = None,
+        estimated_cost_usd: float | None = None,
+        unpriced_model: bool | None = None,
     ) -> None:
-        """Record a non-LangChain embedding operation with masked metadata and sanitized errors."""
+        """Record an embedding operation with token usage, estimated cost, masked metadata, and sanitized errors."""
         event: dict[str, Any] = {
             "operation": operation,
             "batch_size": batch_size,
@@ -188,6 +192,58 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             event["error"] = self._sanitize_error(error)
         if metadata:
             event["metadata"] = mask_sensitive_data(metadata)
+
+        eff_prompt = int(prompt_tokens or 0)
+        eff_total = int(total_tokens or eff_prompt)
+        if eff_prompt == 0 and eff_total > 0:
+            eff_prompt = eff_total
+
+        if prompt_tokens is not None or total_tokens is not None or eff_total > 0:
+            resolved_cost = estimated_cost_usd
+            resolved_unpriced = unpriced_model
+            resolved_model = (model_name or "").lower().strip()
+            if resolved_cost is None or resolved_unpriced is None:
+                try:
+                    calc = calculate_cost_details(
+                        model_name=model_name or "",
+                        prompt_tokens=eff_prompt,
+                        completion_tokens=0,
+                    )
+                    if resolved_cost is None:
+                        resolved_cost = calc.cost_usd
+                    if resolved_unpriced is None:
+                        resolved_unpriced = calc.unpriced_model
+                    resolved_model = calc.model_name
+                except Exception:  # noqa: BLE001 - fail open on telemetry pricing errors
+                    resolved_cost = float(resolved_cost or 0.0)
+                    resolved_unpriced = bool(resolved_unpriced)
+
+            event["prompt_tokens"] = eff_prompt
+            event["total_tokens"] = eff_total
+            event["estimated_cost_usd"] = round(float(resolved_cost), 6)
+            if resolved_unpriced:
+                event["unpriced_model"] = True
+
+            if eff_total > 0:
+                self.token_usage["prompt_tokens"] += eff_prompt
+                self.token_usage["total_tokens"] += eff_total
+                self.token_usage["embedding_prompt_tokens"] = (
+                    int(self.token_usage.get("embedding_prompt_tokens") or 0) + eff_prompt
+                )
+                self.token_usage["embedding_tokens"] = int(self.token_usage.get("embedding_tokens") or 0) + eff_total
+                self.token_usage["embedding_cost_usd"] = round(
+                    float(self.token_usage.get("embedding_cost_usd") or 0.0) + float(resolved_cost),
+                    6,
+                )
+                self._accumulated_cost_usd += float(resolved_cost)
+                self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
+                self.token_usage["token_usage_available"] = True
+                if resolved_unpriced:
+                    self.token_usage["has_unpriced_model"] = True
+                    unpriced_list = self.token_usage.setdefault("unpriced_models", [])
+                    if resolved_model and resolved_model not in unpriced_list:
+                        unpriced_list.append(resolved_model)
+
         self.embedding_calls.append(event)
 
     def record_agent_coordination(
@@ -570,30 +626,35 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         model_name = (
             (llm_info or {}).get("model_name") or (response.llm_output or {}).get("model_name") or self.model_name
         )
-        self.llm_calls.append(
-            mask_sensitive_data(
-                {
-                    "model_name": str(model_name),
-                    "latency_ms": latency_ms,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
-                    "status": "success",
-                }
-            )
-        )
+        llm_call_entry: dict[str, Any] = {
+            "model_name": str(model_name),
+            "latency_ms": latency_ms,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "status": "success",
+        }
 
         if total_tokens > 0:
-            self.token_usage["prompt_tokens"] += prompt_tokens
-            self.token_usage["completion_tokens"] += completion_tokens
-            self.token_usage["total_tokens"] += total_tokens
-            self._accumulated_cost_usd += calculate_cost(
+            calc = calculate_cost_details(
                 model_name=str(model_name),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
             )
+            self.token_usage["prompt_tokens"] += prompt_tokens
+            self.token_usage["completion_tokens"] += completion_tokens
+            self.token_usage["total_tokens"] += total_tokens
+            self._accumulated_cost_usd += calc.cost_usd
             self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
             self.token_usage["token_usage_available"] = True
+            if calc.unpriced_model:
+                llm_call_entry["unpriced_model"] = True
+                self.token_usage["has_unpriced_model"] = True
+                unpriced_list = self.token_usage.setdefault("unpriced_models", [])
+                if calc.model_name not in unpriced_list:
+                    unpriced_list.append(calc.model_name)
+
+        self.llm_calls.append(mask_sensitive_data(llm_call_entry))
 
     def on_llm_error(
         self,

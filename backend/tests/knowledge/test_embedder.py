@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 import unicodedata
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -292,6 +293,21 @@ def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start(
     assert len(set(query_results)) == 1
 
 
+def _make_embeddings_response(
+    vectors: list[list[float]],
+    *,
+    prompt_tokens: int | None = None,
+    total_tokens: int | None = None,
+) -> SimpleNamespace:
+    data = [SimpleNamespace(index=idx, embedding=vec) for idx, vec in enumerate(vectors)]
+    usage = (
+        SimpleNamespace(prompt_tokens=prompt_tokens, total_tokens=total_tokens)
+        if (prompt_tokens is not None or total_tokens is not None)
+        else None
+    )
+    return SimpleNamespace(data=data, usage=usage)
+
+
 def test_dense_methods_preserve_unsegmented_text_without_underscores():
     recording_model = RecordingSparseModel()
     embedder = KnowledgeEmbedder(
@@ -302,15 +318,24 @@ def test_dense_methods_preserve_unsegmented_text_without_underscores():
         sparse_model=recording_model,
     )
     mock_client = MagicMock()
-    mock_client.embed_documents.return_value = [[0.1] * 768]
-    mock_client.embed_query.return_value = [0.2] * 768
+    mock_client.embeddings.create.side_effect = [
+        _make_embeddings_response([[0.1] * 768], prompt_tokens=10, total_tokens=10),
+        _make_embeddings_response([[0.2] * 768], prompt_tokens=5, total_tokens=5),
+    ]
     embedder._client = mock_client
 
     embedder.embed_texts(["Chính sách miễn phí"])
     embedder.embed_query("Chính sách miễn phí")
 
-    mock_client.embed_documents.assert_called_once_with(["Chính sách miễn phí"])
-    mock_client.embed_query.assert_called_once_with("Chính sách miễn phí")
+    assert mock_client.embeddings.create.call_count == 2
+    assert mock_client.embeddings.create.call_args_list[0].kwargs == {
+        "model": "fake-model",
+        "input": ["Chính sách miễn phí"],
+    }
+    assert mock_client.embeddings.create.call_args_list[1].kwargs == {
+        "model": "fake-model",
+        "input": ["Chính sách miễn phí"],
+    }
 
 
 def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
@@ -328,7 +353,7 @@ def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
     max_concurrent = 0
     lock = threading.Lock()
 
-    def fake_embed_documents(batch):
+    def fake_create(*, model, input):
         nonlocal current_concurrent, max_concurrent
         with lock:
             current_concurrent += 1
@@ -336,21 +361,10 @@ def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
         time.sleep(0.03)
         with lock:
             current_concurrent -= 1
-        return [[0.1] * 768 for _ in batch]
-
-    def fake_embed_query(query):
-        nonlocal current_concurrent, max_concurrent
-        with lock:
-            current_concurrent += 1
-            max_concurrent = max(max_concurrent, current_concurrent)
-        time.sleep(0.03)
-        with lock:
-            current_concurrent -= 1
-        return [0.1] * 768
+        return _make_embeddings_response([[0.1] * 768 for _ in input])
 
     mock_client = MagicMock()
-    mock_client.embed_documents.side_effect = fake_embed_documents
-    mock_client.embed_query.side_effect = fake_embed_query
+    mock_client.embeddings.create.side_effect = fake_create
     embedder._client = mock_client
 
     threads: list[threading.Thread] = []
@@ -386,12 +400,12 @@ def test_embed_texts_acquires_and_releases_per_batch():
 
     active_counts: list[int] = []
 
-    def fake_embed_documents(batch):
+    def fake_create(*, model, input):
         active_counts.append(gate.active)
-        return [[0.1] * 768 for _ in batch]
+        return _make_embeddings_response([[0.1] * 768 for _ in input])
 
     mock_client = MagicMock()
-    mock_client.embed_documents.side_effect = fake_embed_documents
+    mock_client.embeddings.create.side_effect = fake_create
     embedder._client = mock_client
 
     # 4 texts with batch_size 2 means 2 separate batches
@@ -418,21 +432,16 @@ def test_waiting_embed_query_preempts_queued_embed_texts_batches():
     batch1_started = threading.Event()
     release_batch1 = threading.Event()
 
-    def fake_embed_documents(batch):
-        name = batch[0]
+    def fake_create(*, model, input):
+        name = input[0]
         if "batch1" in name:
             batch1_started.set()
             release_batch1.wait(timeout=2.0)
         execution_order.append(name)
-        return [[0.1] * 768]
-
-    def fake_embed_query(query):
-        execution_order.append(query)
-        return [0.1] * 768
+        return _make_embeddings_response([[0.1] * 768])
 
     mock_client = MagicMock()
-    mock_client.embed_documents.side_effect = fake_embed_documents
-    mock_client.embed_query.side_effect = fake_embed_query
+    mock_client.embeddings.create.side_effect = fake_create
     embedder._client = mock_client
 
     # Thread 1 starts batch 1 (occupying capacity=1)
@@ -711,5 +720,93 @@ def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
     )
     try:
         assert embedder._http_client.timeout == httpx.Timeout(timeout=30.0, connect=30.0)
+    finally:
+        embedder.close()
+
+
+def test_embedder_captures_openai_usage_tokens_cost_and_fails_open(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    """Direct openai.OpenAI SDK captures usage tokens/cost and fails open on telemetry errors."""
+    from observability.cost_calculator import calculate_cost
+    from observability.tracer import HelpdeskTraceCallbackHandler
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        body = request.read().decode("utf-8")
+        # Return 2 vectors for embed_texts batch or 1 vector for embed_query
+        if '"doc-b"' in body:
+            data = [
+                {"object": "embedding", "index": 1, "embedding": [0.2] * 768},
+                {"object": "embedding", "index": 0, "embedding": [0.1] * 768},
+            ]
+            usage = {"prompt_tokens": 300, "total_tokens": 300}
+        else:
+            data = [{"object": "embedding", "index": 0, "embedding": [0.3] * 768}]
+            usage = {"prompt_tokens": 120, "total_tokens": 120}
+        return httpx.Response(
+            status_code=200,
+            json={"object": "list", "data": data, "model": "text-embedding-3-small", "usage": usage},
+            request=request,
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "HTTPTransport",
+        lambda *_a, **_kw: httpx.MockTransport(mock_handler),
+    )
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="text-embedding-3-small",
+        api_key="fake-key",
+        use_task_prompting=False,
+        sparse_model=RecordingSparseModel(),
+    )
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id="ws-emb-cost",
+        conversation_id="conv-emb-cost",
+        run_id="run-emb-cost",
+        base_dir=str(tmp_path),
+    )
+    try:
+        vecs = embedder.embed_texts(["doc-a", "doc-b"], trace_callback=handler)
+        # Verify out-of-order response indices are sorted back to [0, 1]
+        assert vecs[0][0] == pytest.approx(0.1)
+        assert vecs[1][0] == pytest.approx(0.2)
+
+        qvec = embedder.embed_query("query-1", trace_callback=handler)
+        assert qvec[0] == pytest.approx(0.3)
+
+        assert len(handler.embedding_calls) == 2
+        assert handler.embedding_calls[0]["prompt_tokens"] == 300
+        assert handler.embedding_calls[0]["total_tokens"] == 300
+        assert handler.embedding_calls[0]["estimated_cost_usd"] == calculate_cost("text-embedding-3-small", 300, 0)
+        assert not handler.embedding_calls[0].get("unpriced_model")
+
+        assert handler.embedding_calls[1]["prompt_tokens"] == 120
+        assert handler.embedding_calls[1]["total_tokens"] == 120
+        assert handler.embedding_calls[1]["estimated_cost_usd"] == calculate_cost("text-embedding-3-small", 120, 0)
+
+        # Handler run totals include embedding tokens & cost
+        assert handler.token_usage["prompt_tokens"] == 420
+        assert handler.token_usage["total_tokens"] == 420
+        assert handler.token_usage["embedding_tokens"] == 420
+        expected_total_cost = round(calculate_cost("text-embedding-3-small", 420, 0), 6)
+        assert handler.token_usage["estimated_cost_usd"] == expected_total_cost
+        assert handler.token_usage["embedding_cost_usd"] == expected_total_cost
+        assert handler.token_usage["token_usage_available"] is True
+
+        # Telemetry failure (broken cost calculator + broken trace callback) must fail open
+        monkeypatch.setattr(
+            "services.knowledge.embedder.calculate_cost_details",
+            MagicMock(side_effect=RuntimeError("pricing boom")),
+        )
+
+        def broken_callback(_event: dict[str, Any]) -> None:
+            raise RuntimeError("callback boom")
+
+        vec_after_telemetry_err = embedder.embed_query("query-fail-open", trace_callback=broken_callback)
+        assert len(vec_after_telemetry_err) == 768
     finally:
         embedder.close()
