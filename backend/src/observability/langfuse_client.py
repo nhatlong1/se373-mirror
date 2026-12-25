@@ -85,7 +85,10 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             return None
 
 
-def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+def create_langfuse_handler(
+    config: AgentConfig | None = None,
+    trace_id: str | None = None,
+) -> Any | None:
     """Create a Langfuse SDK v3 LangChain ``CallbackHandler`` backed by the singleton client.
 
     Returns ``None`` silently when Langfuse is disabled or unconfigured, and fails open on errors.
@@ -99,6 +102,13 @@ def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
         from langfuse.langchain import CallbackHandler
 
         public_key = (cfg.langfuse_public_key or "").strip() or _client_public_key
+        normalized_trace_id = trace_id.strip() if isinstance(trace_id, str) and trace_id.strip() else None
+        if normalized_trace_id is not None:
+            return CallbackHandler(
+                public_key=public_key,
+                update_trace=True,
+                trace_context={"trace_id": normalized_trace_id},
+            )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         logger.warning(

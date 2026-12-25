@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import sys
 import traceback
+from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +16,21 @@ from typing import Any
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=None)
 trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
+
+
+def with_current_context[T](
+    fn: Callable[..., T],
+    *args: Any,
+    **kwargs: Any,
+) -> Callable[[], T]:
+    """Capture the current contextvars.Context and return a zero-arg callable executing ``fn`` inside it."""
+    ctx = contextvars.copy_context()
+
+    def _wrapped() -> T:
+        return ctx.run(fn, *args, **kwargs)
+
+    return _wrapped
+
 
 # Re-entrancy guard preventing recursive logging loops during PII redaction
 _in_pii_redaction: ContextVar[bool] = ContextVar("_in_pii_redaction", default=False)
