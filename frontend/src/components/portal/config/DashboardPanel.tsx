@@ -1,12 +1,13 @@
 "use client";
 import { RefreshCw } from "lucide-react";
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { REVIEW_VERDICT_LABELS, USE_CASE_LABELS, getUseCaseLabel } from "@/config/labels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { DashboardData } from "@/types/portalConfig";
+import { ReadinessStatusBadge, ReadinessStatusBanner, useReadinessStatus } from "./ReadinessStatusBadge";
 import { LoadingRow, Notice, Panel, formatNumber, formatUsd } from "./shared";
 import { cn } from "@/utils";
 
@@ -526,6 +527,8 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const fetchReadiness = useCallback(() => portalConfigService.getReadiness(), []);
+  const readinessStatus = useReadinessStatus(fetchReadiness, reload);
 
   const [drawerView, setDrawerView] = useState<DashboardDrawerView | null>(null);
   const [lastDrawerView, setLastDrawerView] = useState<DashboardDrawerView>("intents");
@@ -650,6 +653,7 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
         description="Tính từ trace của chính không gian này (mỗi tin nhắn của khách là một lượt) và kho ticket. Chi phí là ước tính theo bảng giá model."
         actions={
           <>
+            <ReadinessStatusBadge status={readinessStatus} />
             <div
               className="inline-flex items-center rounded-lg border border-edgeHair bg-surface-subtle p-0.5 text-xs"
               role="group"
@@ -680,6 +684,7 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
           </>
         }
       >
+        <ReadinessStatusBanner status={readinessStatus} />
         {loading && !data ? (
           <LoadingRow />
         ) : error ? (
