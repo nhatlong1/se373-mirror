@@ -258,6 +258,12 @@ async def validation_exception_handler(
             }
         )
 
+    logger.warning(
+        "Request validation error (422) processing %s: %d invalid param(s) fields=%s",
+        request.url.path,
+        len(invalid_params),
+        [p["name"] for p in invalid_params],
+    )
     return _build_error_response(
         status_code=422,
         title="Unprocessable Entity",
@@ -293,6 +299,12 @@ async def queue_full_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Handle domain QueueFullError mapping to HTTP 429 with RFC 9457 error envelope."""
+    logger.warning(
+        "Workspace queue full (429) processing %s (%s): %s",
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
     return _build_error_response(
         status_code=429,
         title="Workspace Queue Full",
@@ -308,6 +320,12 @@ async def invalid_doc_id_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Handle domain InvalidDocIdError mapping to HTTP 400 with RFC 9457 error envelope."""
+    logger.warning(
+        "Invalid document ID rejected (400) processing %s (%s): %s",
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
     return _build_error_response(
         status_code=400,
         title="Bad Request",
@@ -321,6 +339,12 @@ async def invalid_ingestion_path_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Handle domain InvalidIngestionPathError mapping to HTTP 400 with RFC 9457 error envelope."""
+    logger.warning(
+        "Invalid ingestion path rejected (400) processing %s (%s): %s",
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
     return _build_error_response(
         status_code=400,
         title="Bad Request",

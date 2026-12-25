@@ -608,6 +608,7 @@ class IngestionPipeline:
                         "Failed to record index failure for '%s': %s",
                         doc_id,
                         rec_exc,
+                        exc_info=True,
                     )
             return self._fail(
                 doc_id,

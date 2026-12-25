@@ -8,6 +8,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -21,6 +22,7 @@ from core.exceptions import BadRequestError
 from memory.manager import ConversationMemoryManager
 from schemas.auth import User
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_CONTEXT_TURNS = 20
@@ -128,6 +130,10 @@ def get_staff_conversation_context(
     """Return up to the latest 20 customer and AI turns for a session in the staff workspace."""
     clean_session = session_id.strip()
     if not clean_session:
+        logger.warning(
+            "Rejected staff conversation context request with empty session_id workspace_id=%s",
+            workspace_id,
+        )
         raise BadRequestError(detail="session_id is required and cannot be empty")
 
     raw_messages = memory.load_messages(clean_session)
@@ -135,6 +141,13 @@ def get_staff_conversation_context(
     total_turns = len(all_turns)
     recent_turns = all_turns[-limit:] if total_turns > limit else all_turns
 
+    logger.debug(
+        "Loaded staff conversation context workspace_id=%s session_id=%s returned=%d total=%d",
+        workspace_id,
+        clean_session,
+        len(recent_turns),
+        total_turns,
+    )
     return StaffConversationContextResponse(
         session_id=clean_session,
         workspace_id=workspace_id,

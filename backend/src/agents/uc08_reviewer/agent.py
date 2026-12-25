@@ -1801,7 +1801,7 @@ class ReviewerAgent:
                 return parsed.findings
             raise TypeError(f"Unexpected LLM review response type: {type(res).__name__}")
         except Exception as exc:  # noqa: BLE001
-            logger.warning("UC-08 LLM reviewer pass failed; failing closed: %s", exc)
+            logger.warning("UC-08 LLM reviewer pass failed; failing closed: %s", exc, exc_info=True)
             draft = ctx.draft or ""
             first_clause = clauses(draft)[0] if clauses(draft) else draft
             span = _snap_span_to_draft(first_clause, draft) or draft[: min(len(draft), 80)] or " "

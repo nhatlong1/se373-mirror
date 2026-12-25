@@ -91,6 +91,12 @@ def get_customer_profile(
 ) -> CustomerProfileResponse:
     """Retrieve long-term profile with workspace isolation and audit logging."""
     if tenant.workspace_id != workspace_id:
+        logger.warning(
+            "Cross-tenant profile read blocked: caller_workspace=%s target_workspace=%s user_id=%s",
+            tenant.workspace_id,
+            workspace_id,
+            user.user_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Cross-tenant access forbidden: caller workspace '{tenant.workspace_id}' "
@@ -121,6 +127,7 @@ def get_customer_profile(
         },
     )
 
+    logger.debug("Customer profile retrieved workspace_id=%s operator_id=%s", workspace_id, user.user_id)
     return CustomerProfileResponse.from_domain(profile)
 
 
@@ -139,6 +146,12 @@ def delete_customer_profile(
 ) -> DeleteProfileResponse:
     """Delete profile with workspace isolation, audit logging, and confirmation."""
     if tenant.workspace_id != workspace_id:
+        logger.warning(
+            "Cross-tenant profile delete blocked: caller_workspace=%s target_workspace=%s user_id=%s",
+            tenant.workspace_id,
+            workspace_id,
+            user.user_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Cross-tenant access forbidden: caller workspace '{tenant.workspace_id}' "
@@ -155,6 +168,7 @@ def delete_customer_profile(
     if not deleted:
         raise NotFoundError(detail=f"Customer profile for '{customer_id}' was not found in workspace '{workspace_id}'.")
 
+    logger.info("Customer profile deleted workspace_id=%s operator_id=%s", workspace_id, user.user_id)
     return DeleteProfileResponse(
         status="deleted",
         workspace_id=workspace_id,

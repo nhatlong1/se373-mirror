@@ -220,10 +220,23 @@ async def create_workspace(
             hotline=workspace.hotline,
         )
     except Exception:
-        await asyncio.to_thread(
-            auth_service.delete_workspace,
+        logger.exception(
+            "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back workspace",
+            current_user.user_id,
             workspace.workspace_id,
         )
+        try:
+            await asyncio.to_thread(
+                auth_service.delete_workspace,
+                workspace.workspace_id,
+            )
+        except Exception:
+            logger.exception(
+                "Workspace rollback failed for user_id=%s workspace_id=%s",
+                current_user.user_id,
+                workspace.workspace_id,
+            )
+            raise
         raise
     return workspace
 

@@ -6,12 +6,15 @@ way" around the review. The owner only chooses which of them apply to their work
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Collection
 from typing import Any
 
 from agents.uc01_intent_extraction.schemas import Intent, Route, Sentiment
 from core.config import ReviewTrigger
+
+logger = logging.getLogger(__name__)
 
 # Ý định nhạy cảm: khiếu nại, hoàn tiền/đổi trả, đòi gặp người thật.
 REVIEW_INTENTS: dict[str, str] = {
@@ -49,15 +52,22 @@ def review_reason(
     - The customer is very upset, or the intent is in REVIEW_INTENTS -> review.
     """
     if not review_enabled():
+        logger.debug("Human review disabled via HUMAN_REVIEW_ENABLED")
         return None
     on = {str(t) for t in (ReviewTrigger if triggers is None else triggers)}
     if ungrounded_facts and ReviewTrigger.UNGROUNDED_FACTS.value in on:
-        return "Câu trả lời có thông tin chưa khớp dữ liệu hệ thống: " + ", ".join(ungrounded_facts[:3])
+        reason = "Câu trả lời có thông tin chưa khớp dữ liệu hệ thống: " + ", ".join(ungrounded_facts[:3])
+        logger.debug("Review triggered by ungrounded_facts count=%d", len(ungrounded_facts))
+        return reason
     if awaiting_confirmation or not intent:
         return None
     if intent.get("route") == Route.CLARIFY.value:
         return None
     if intent.get("sentiment") == Sentiment.ANGRY.value and ReviewTrigger.ANGRY.value in on:
+        logger.debug("Review triggered by angry sentiment")
         return "Khách đang rất bức xúc"
     primary = str(intent.get("primary_intent"))
-    return REVIEW_INTENTS.get(primary) if primary in on else None
+    reason = REVIEW_INTENTS.get(primary) if primary in on else None
+    if reason:
+        logger.debug("Review triggered by primary_intent=%s", primary)
+    return reason

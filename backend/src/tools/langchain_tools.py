@@ -10,6 +10,7 @@ so it can fix them or ask the customer.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -29,6 +30,8 @@ from tools.schemas import (
 )
 from tools.service import ToolService
 from tools.ticket_service import TicketService, ticket_validation_message
+
+logger = logging.getLogger(__name__)
 
 # 9 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
 UC03_TOOLS = (
@@ -67,11 +70,18 @@ def _tool(
 
 
 def build_tools(ctx: TurnContext, service: ToolService, *, callbacks: Any = None) -> list[BaseTool]:
-    return [
+    tools = [
         _tool(ctx, service, endpoint, service.arg_models[endpoint], callbacks=callbacks)
         for endpoint in UC03_TOOLS
         if endpoint in service.arg_models
     ]
+    logger.debug(
+        "Built %d UC-03 LangChain tool(s) for workspace_id=%s conversation_id=%s",
+        len(tools),
+        ctx.workspace_id,
+        ctx.conversation_id,
+    )
+    return tools
 
 
 # ---------------------------------------------------------------------------------- UC-04 tickets
