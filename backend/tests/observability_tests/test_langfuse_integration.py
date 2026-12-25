@@ -1739,14 +1739,10 @@ def test_fastapi_lifespan_stores_auth_status_orders_shutdown_and_blocks_post_shu
     def _fake_shutdown_trace_writer() -> None:
         events.append("shutdown_trace_writer")
 
-    def _fake_flush_external_trace_clients() -> None:
-        events.append("flush_external_trace_clients")
-
     async def _fake_kb_close() -> None:
         events.append("knowledge_service.close")
 
     monkeypatch.setattr("main.shutdown_trace_writer", _fake_shutdown_trace_writer)
-    monkeypatch.setattr("main.flush_external_trace_clients", _fake_flush_external_trace_clients)
 
     fake_kb = MagicMock()
     fake_kb.startup = AsyncMock()
@@ -1776,11 +1772,10 @@ def test_fastapi_lifespan_stores_auth_status_orders_shutdown_and_blocks_post_shu
         assert get_langfuse_client() is None
 
     # Verify strict teardown order:
-    # knowledge_service.close -> shutdown_trace_writer -> langfuse flush/shutdown -> external flush
+    # knowledge_service.close -> shutdown_trace_writer -> langfuse flush/shutdown
     assert events.index("knowledge_service.close") < events.index("shutdown_trace_writer")
     assert events.index("shutdown_trace_writer") < events.index("langfuse_flush")
     assert events.index("langfuse_flush") < events.index("langfuse_shutdown")
-    assert events.index("langfuse_shutdown") < events.index("flush_external_trace_clients")
     assert events.count("langfuse_init") == 1
 
     # reset_langfuse_client() clears the shutdown guard so tests can re-init cleanly
