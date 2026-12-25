@@ -773,6 +773,61 @@ describe("StaffInboxPage shared workspace review SSE and fallback polling", () =
         });
         expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount + 2);
     });
+
+    it("pauses review SSE when hidden, resumes immediately on visible, and stops reconnecting on HTTP 401/403", async () => {
+        vi.useFakeTimers();
+        const { SseHttpError } = await import("@/utils/managedSse");
+        const signals: AbortSignal[] = [];
+
+        mockSubscribeReviewEvents.mockImplementation((_ws, _onEvent, options) => {
+            if (options?.signal) signals.push(options.signal);
+            if (signals.length === 1) {
+                options?.onOpen?.();
+                return new Promise<void>(() => {});
+            }
+            options?.onError?.(new SseHttpError("Unauthorized", 401));
+            return Promise.resolve();
+        });
+
+        render(<StaffInboxPage />);
+        await act(async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(1);
+
+        // Hide tab -> aborts active stream, 0 reconnects while hidden
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+        });
+        act(() => {
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        expect(signals[0]?.aborted).toBe(true);
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(30000);
+        });
+        expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(1);
+
+        // Show tab -> reconnects immediately, receives terminal 401 -> stops reconnecting
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+        await act(async () => {
+            document.dispatchEvent(new Event("visibilitychange"));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(120000);
+        });
+        expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe("StaffInboxPage startup profile hydration via authService.getMe()", () => {

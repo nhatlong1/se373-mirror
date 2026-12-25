@@ -23,6 +23,7 @@ import { chatService } from "@/services/chatService";
 import { ChatStreamPart } from "@/services/apiChatClient";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
+import { startManagedSse } from "@/utils/managedSse";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { useSendMessage } from "./useSendMessage";
 
@@ -477,21 +478,7 @@ export function useChat({
       return;
     }
 
-    const controller = new AbortController();
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let isDisposed = false;
-    let hasDisconnected = false;
-
-    const scheduleReconnect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, 3000);
-    };
 
     const handleEvent = (event: ChatSessionEvent) => {
       if (isDisposed) return;
@@ -502,57 +489,44 @@ export function useChat({
       }
     };
 
-    const connect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      chatService
-        .subscribeEvents(resolvedWorkspaceId, sessionId, handleEvent, {
-          signal: controller.signal,
-          onOpen: () => {
-            if (isDisposed) return;
-            setSseConnected(true);
-            if (hasDisconnected) {
-              hasDisconnected = false;
-              void chatService
-                .fetchNotifications(resolvedWorkspaceId, sessionId)
-                .then((notes) => {
-                  if (!isDisposed) applyNotifications(notes);
-                })
-                .catch(() => {});
-              if (pendingReviewsRef.current.length > 0) {
-                void chatService
-                  .fetchUpdates(resolvedWorkspaceId, sessionId)
-                  .then((updates) => {
-                    if (!isDisposed) applyReviewUpdates(updates);
-                  })
-                  .catch(() => {});
-              }
-            }
-          },
-          onError: () => {
-            if (!isDisposed) {
-              hasDisconnected = true;
-              setSseConnected(false);
-            }
-          },
-        })
-        .finally(() => {
-          if (!isDisposed) {
-            hasDisconnected = true;
-            setSseConnected(false);
+    const stop = startManagedSse({
+      connect: ({ signal, onOpen, onError }) =>
+        chatService.subscribeEvents(resolvedWorkspaceId, sessionId, handleEvent, {
+          signal,
+          onOpen,
+          onError,
+        }),
+      onOpen: ({ isReconnect }) => {
+        if (isDisposed) return;
+        setSseConnected(true);
+        if (isReconnect) {
+          void chatService
+            .fetchNotifications(resolvedWorkspaceId, sessionId)
+            .then((notes) => {
+              if (!isDisposed) applyNotifications(notes);
+            })
+            .catch(() => {});
+          if (pendingReviewsRef.current.length > 0) {
+            void chatService
+              .fetchUpdates(resolvedWorkspaceId, sessionId)
+              .then((updates) => {
+                if (!isDisposed) applyReviewUpdates(updates);
+              })
+              .catch(() => {});
           }
-          scheduleReconnect();
-        });
-    };
-
-    connect();
+        }
+      },
+      onDisconnect: () => {
+        if (!isDisposed) {
+          setSseConnected(false);
+        }
+      },
+    });
 
     return () => {
       isDisposed = true;
+      stop();
       setSseConnected(false);
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      controller.abort();
     };
   }, [shouldStream, resolvedWorkspaceId, sessionId, applyNotifications, applyReviewUpdates]);
 

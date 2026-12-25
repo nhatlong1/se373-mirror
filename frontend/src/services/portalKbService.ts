@@ -1,6 +1,7 @@
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
 import { isTerminalOperationStatus } from "@/components/portal/portalStatus";
+import { SseHttpError } from "@/utils/managedSse";
 import {
   AuditEvent,
   DirectoryIndex,
@@ -105,8 +106,9 @@ async function streamSseEvents(
     });
 
     if (!response.ok) {
-      throw new Error(
-        await parseKbError(response, "Không thể kết nối luồng sự kiện index")
+      throw new SseHttpError(
+        await parseKbError(response, "Không thể kết nối luồng sự kiện index"),
+        response.status
       );
     }
 

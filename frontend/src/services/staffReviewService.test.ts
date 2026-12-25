@@ -97,4 +97,23 @@ describe("staffReviewService", () => {
       etag: 'W/"abc123"',
     });
   });
+
+  it("surfaces numeric HTTP status on failed SSE connection errors via onError", async () => {
+    for (const status of [401, 403, 503]) {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: `Error ${status}` }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+      const onError = vi.fn();
+      await staffReviewService.subscribeEvents("ws-1", vi.fn(), { onError });
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      const err = onError.mock.calls[0][0] as { status?: number };
+      expect(err).toBeInstanceOf(Error);
+      expect(err.status).toBe(status);
+    }
+  });
 });

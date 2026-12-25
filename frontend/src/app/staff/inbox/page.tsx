@@ -31,6 +31,7 @@ import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn } from "@/utils";
+import { startManagedSse } from "@/utils/managedSse";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 
 type InboxTab = "tickets" | "reviews";
@@ -272,24 +273,10 @@ function StaffInboxContent({
       return;
     }
 
-    const controller = new AbortController();
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let isDisposed = false;
 
-    const scheduleReconnect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, 3000);
-    };
-
-    const connect = () => {
-      if (isDisposed || controller.signal.aborted) return;
-      Promise.resolve(
+    const stop = startManagedSse({
+      connect: ({ signal, onOpen, onError }) =>
         staffReviewService.subscribeEvents(
           currentWorkspace,
           (ev) => {
@@ -299,37 +286,24 @@ function StaffInboxContent({
               setReviewEventVersion((v) => v + 1);
             }
           },
-          {
-            signal: controller.signal,
-            onOpen: () => {
-              if (!isDisposed) {
-                setReviewSseConnected(true);
-              }
-            },
-            onError: () => {
-              if (!isDisposed) {
-                setReviewSseConnected(false);
-              }
-            },
-          }
-        )
-      ).finally(() => {
-          if (!isDisposed) {
-            setReviewSseConnected(false);
-          }
-          scheduleReconnect();
-        });
-    };
-
-    connect();
+          { signal, onOpen, onError }
+        ),
+      onOpen: () => {
+        if (!isDisposed) {
+          setReviewSseConnected(true);
+        }
+      },
+      onDisconnect: () => {
+        if (!isDisposed) {
+          setReviewSseConnected(false);
+        }
+      },
+    });
 
     return () => {
       isDisposed = true;
+      stop();
       setReviewSseConnected(false);
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-      controller.abort();
     };
   }, [currentWorkspace]);
 

@@ -526,6 +526,63 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     ).toBeInTheDocument();
   });
 
+  it("pauses SSE when hidden, resumes immediately on visible, and stops reconnecting on HTTP 401/403", async () => {
+    vi.useFakeTimers();
+    const { SseHttpError } = await import("@/utils/managedSse");
+    const signals: AbortSignal[] = [];
+
+    vi.mocked(portalKbService.subscribeWorkspaceEvents).mockImplementation(
+      (_wsId, _onEvent, options) => {
+        if (options?.signal) signals.push(options.signal);
+        if (signals.length === 1) {
+          options?.onOpen?.();
+          return new Promise<void>(() => {});
+        }
+        options?.onError?.(new SseHttpError("Forbidden", 403));
+        return Promise.resolve();
+      }
+    );
+
+    render(<PortalPage />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+
+    // Hide tab -> aborts active stream, issues 0 reconnects while hidden
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(signals[0]?.aborted).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+
+    // Show tab -> reconnects immediately, receives terminal 403 -> stops reconnecting
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(2);
+  });
+
   it("opens AuthModal directly on create_ws tab from header '+ Tạo doanh nghiệp mới' button and places DocumentListView before KnowledgeQueryPanel", async () => {
     render(<PortalPage />);
 

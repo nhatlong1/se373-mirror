@@ -13,6 +13,7 @@ import {
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
+import { SseHttpError } from "@/utils/managedSse";
 
 export const WIDGET_SESSION_HEADER = "X-Widget-Session-Token";
 const WIDGET_SESSION_STORAGE_PREFIX = "bizcare:widget-session:";
@@ -605,7 +606,10 @@ export async function subscribeApiChatEvents(
     }
 
     if (!response.ok) {
-      throw new Error(`Chat events SSE error: ${response.status} ${response.statusText}`);
+      throw new SseHttpError(
+        `Chat events SSE error: ${response.status} ${response.statusText}`,
+        response.status
+      );
     }
 
     if (!response.body) {

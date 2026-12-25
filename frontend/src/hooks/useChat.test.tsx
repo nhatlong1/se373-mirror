@@ -831,6 +831,101 @@ describe("useChat SSE push stream and visibility-guarded fallback polling", () =
     });
     expect(chatService.fetchNotifications).toHaveBeenCalledTimes(callsAfterReconnect);
   });
+
+  it("pauses SSE when tab hides, reconnects immediately on visible, and runs catch-up fetches", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const onOpens: Array<() => void> = [];
+
+    const subscribeSpy = vi
+      .spyOn(chatService, "subscribeEvents")
+      .mockImplementation((_ws, _sid, _onEvent, options) => {
+        if (options?.signal) signals.push(options.signal);
+        if (options?.onOpen) onOpens.push(options.onOpen);
+        return new Promise<void>(() => {});
+      });
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Open chat and create a pending review so fetchUpdates is also exercised on catch-up
+    act(() => {
+      result.current.openChat();
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      onOpens[0]?.();
+    });
+    expect(chatService.fetchNotifications).not.toHaveBeenCalled();
+
+    // Hide tab -> aborts active SSE and issues 0 reconnects while hidden
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(signals[0]?.aborted).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    // Show tab -> reconnects immediately and runs catch-up fetchNotifications on onOpen
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(2);
+    const callsBeforeOnOpen = vi.mocked(chatService.fetchNotifications).mock.calls.length;
+
+    act(() => {
+      onOpens[1]?.();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(chatService.fetchNotifications).toHaveBeenCalledTimes(callsBeforeOnOpen + 1);
+  });
+
+  it("stops reconnecting SSE on terminal HTTP 401/403 auth errors", async () => {
+    vi.useFakeTimers();
+    const { SseHttpError } = await import("@/utils/managedSse");
+
+    const subscribeSpy = vi
+      .spyOn(chatService, "subscribeEvents")
+      .mockImplementation((_ws, _sid, _onEvent, options) => {
+        options?.onError?.(new SseHttpError("Unauthorized", 401));
+        return Promise.resolve();
+      });
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      result.current.openChat();
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("useChat backend contract alignment (tickets, notifications, reviews, SSE status errors)", () => {
