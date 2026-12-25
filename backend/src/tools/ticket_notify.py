@@ -168,14 +168,10 @@ class TicketNotifier:
 
     def mark_delivered(self, workspace_id: str, conversation_id: str, notification_id: str) -> None:
         """Mark a single widget notification as delivered after pushing over SSE."""
-        now = self._clock()
-        pending = self.store.notifications(
-            workspace_id,
-            conversation_id=conversation_id,
-            status=NotificationStatus.PENDING,
-        )
-        for note in pending:
-            if note.notification_id == notification_id and note.channel == Channel.WIDGET:
-                updated = note.model_copy(update={"status": NotificationStatus.DELIVERED, "delivered_at": now})
-                self.store.save_notification(updated)
-                break
+        self.mark_delivered_batch(workspace_id, [(conversation_id, notification_id)])
+
+    def mark_delivered_batch(self, workspace_id: str, items: list[tuple[str, str]]) -> int:
+        """Mark multiple widget (conversation_id, notification_id) notifications delivered in one transaction."""
+        if not items:
+            return 0
+        return self.store.mark_notifications_delivered(workspace_id, items, self._clock())

@@ -251,6 +251,9 @@ class TicketStore:
                 Path(self.path).parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, timeout=self.timeout, check_same_thread=False)
             try:
+                if self.path != ":memory:":
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("PRAGMA synchronous=NORMAL")
                 db.executescript(SCHEMA)
                 self._migrate_schema(db)
             except Exception:
@@ -595,6 +598,60 @@ class TicketStore:
             note.model_dump_json(),
         )
         self._run(lambda db: db.execute("INSERT OR REPLACE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)", row))
+
+    def mark_notifications_delivered(
+        self,
+        workspace_id: str,
+        items: list[tuple[str, str]],
+        delivered_at: datetime,
+    ) -> int:
+        """Mark a batch of pending widget (conversation_id, notification_id) items delivered in one transaction."""
+        if not items:
+            return 0
+        unique_items = list(dict.fromkeys(items))
+        note_ids = [note_id for _, note_id in unique_items]
+        allowed_pairs = set(unique_items)
+        chunk_size = 500
+
+        def _update(db: sqlite3.Connection) -> int:
+            updated_rows: list[tuple[str, str, str | None, str, str, str, str]] = []
+            for start in range(0, len(note_ids), chunk_size):
+                chunk = note_ids[start : start + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT body FROM notifications "
+                    f"WHERE workspace_id = ? AND status = ? AND notification_id IN ({placeholders})",
+                    [workspace_id, str(NotificationStatus.PENDING), *chunk],
+                ).fetchall()
+                for (body,) in rows:
+                    note = Notification.model_validate_json(body)
+                    if (
+                        note.channel == Channel.WIDGET
+                        and note.conversation_id is not None
+                        and (note.conversation_id, note.notification_id) in allowed_pairs
+                    ):
+                        updated = note.model_copy(
+                            update={"status": NotificationStatus.DELIVERED, "delivered_at": delivered_at}
+                        )
+                        updated_rows.append(
+                            (
+                                updated.notification_id,
+                                updated.workspace_id,
+                                updated.conversation_id,
+                                updated.ticket_id,
+                                updated.status,
+                                updated.created_at.isoformat(),
+                                updated.model_dump_json(),
+                            )
+                        )
+            if updated_rows:
+                db.executemany(
+                    "INSERT OR REPLACE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    updated_rows,
+                )
+            return len(updated_rows)
+
+        return int(self._run(_update))
 
     def notifications(
         self,
