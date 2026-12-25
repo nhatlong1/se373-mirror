@@ -42,7 +42,7 @@ repos:
         pass_filenames: false
       - id: ty
         name: ty type check
-        entry: uv run --directory backend ty check --baseline ty-baseline.json
+        entry: sh -c 'uv run --directory backend ty check --baseline ty-baseline.json && uv run --directory backend python scripts/check_ty_baseline.py'
         language: system
         files: ^(backend/.*\.py|backend/pyproject\.toml|backend/ty-baseline\.json)$
         pass_filenames: false

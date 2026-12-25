@@ -5,10 +5,11 @@ from __future__ import annotations
 import datetime
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.messages import BaseMessage
-from langgraph.checkpoint.base import CheckpointTuple
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata, CheckpointTuple
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from memory.checkpoint import get_checkpointer
@@ -45,7 +46,7 @@ class ConversationMemoryManager:
     def checkpointer(self) -> SqliteSaver:
         return self._checkpointer
 
-    def get_config(self, conversation_id: str) -> dict[str, Any]:
+    def get_config(self, conversation_id: str) -> RunnableConfig:
         """Generate the RunnableConfig dictionary with isolated thread_id."""
         thread_id = build_thread_id(self.workspace_id, conversation_id)
         return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
@@ -55,7 +56,7 @@ class ConversationMemoryManager:
         config = self.get_config(conversation_id)
         checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
 
-        if not checkpoint_tuple or not checkpoint_tuple.checkpoint:
+        if not checkpoint_tuple:
             return ConversationState(
                 workspace_id=self.workspace_id,
                 conversation_id=conversation_id,
@@ -84,7 +85,7 @@ class ConversationMemoryManager:
         """Load message history from the latest checkpoint for the given conversation_id."""
         config = self.get_config(conversation_id)
         checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
-        if not checkpoint_tuple or not checkpoint_tuple.checkpoint:
+        if not checkpoint_tuple:
             return []
 
         channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
@@ -101,6 +102,7 @@ class ConversationMemoryManager:
         """Persist conversation state and messages into SQLite checkpointer with pre-sanitization."""
         config = self.get_config(conversation_id)
 
+        state_dict: dict[str, Any]
         if isinstance(state, ConversationState):
             clean_state = sanitize_conversation_state(state)
             state_dict = {
@@ -129,19 +131,19 @@ class ConversationMemoryManager:
         # Strictly monotonic checkpoint_id for SqliteSaver descending order query
         checkpoint_id = f"chk-{now.strftime('%Y%m%d%H%M%S%f')}-{uuid.uuid4().hex[:6]}"
 
-        channel_versions = {k: 1 for k in clean_channels}
+        channel_versions: ChannelVersions = {str(k): 1 for k in clean_channels}
 
-        checkpoint = {
+        checkpoint: Checkpoint = {
             "v": 1,
             "ts": now_iso,
             "id": checkpoint_id,
             "channel_values": clean_channels,
             "channel_versions": channel_versions,
             "versions_seen": {},
-            "pending_sends": [],
+            "updated_channels": None,
         }
 
-        metadata = {
+        metadata: dict[str, Any] = {
             "source": "memory_manager",
             "run_id": run_id or f"run-{uuid.uuid4().hex[:8]}",
             "workspace_id": self.workspace_id,
@@ -149,7 +151,7 @@ class ConversationMemoryManager:
             "turn_count": clean_channels.get("turn_count", 0),
         }
 
-        self._checkpointer.put(config, checkpoint, metadata, channel_versions)
+        self._checkpointer.put(config, checkpoint, cast(CheckpointMetadata, metadata), channel_versions)
 
         return ConversationState(
             workspace_id=self.workspace_id,
