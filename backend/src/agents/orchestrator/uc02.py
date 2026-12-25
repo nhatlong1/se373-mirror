@@ -68,7 +68,7 @@ def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
 
         store = get_shared_document_store()
         return store.get_source_url_map(workspace_id)
-    except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+    except Exception:  # S3 may be unconfigured in unit tests or offline evals
         logger.warning(
             "Failed to resolve source URLs from DocumentStore (workspace_id=%s)",
             workspace_id,
@@ -84,7 +84,7 @@ def _resolve_citation_settings(workspace_id: str) -> tuple[dict[str, str], dict[
 
         store = get_shared_document_store()
         return store.get_citation_settings_map(workspace_id)
-    except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+    except Exception:  # S3 may be unconfigured in unit tests or offline evals
         logger.warning(
             "Failed to resolve citation settings from DocumentStore (workspace_id=%s)",
             workspace_id,
@@ -124,7 +124,7 @@ class FaqAnswerer:
                 out = agent.answer(question, history, config=config)
             else:
                 out = agent.answer(question, history)
-        except Exception as exc:  # noqa: BLE001 - lỗi kho tri thức không được làm hỏng lượt chat
+        except Exception as exc:  # lỗi kho tri thức không được làm hỏng lượt chat
             logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc, exc_info=True)
             return FaqAnswer(
                 NO_INFO_REPLY,

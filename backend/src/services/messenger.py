@@ -269,7 +269,7 @@ def greeting_text(workspace_id: str) -> str:
     try:
         greeting = get_assistant_config(workspace_id).greeting.strip()
         profile = public_profile(workspace_id)
-    except Exception as exc:  # noqa: BLE001 - a broken config file must not stop the reply
+    except Exception as exc:  # a broken config file must not stop the reply
         logger.warning("Cannot read the greeting of %s: %s", workspace_id, exc, exc_info=True)
         greeting, profile = "", {}
     if not has_ai_notice(greeting):
@@ -290,7 +290,7 @@ def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: Orche
     try:
         with _conversation_lock(f"{workspace_id}/{event.conversation_id}"):
             return _handle(workspace_id, event, orchestrator_for)
-    except Exception:  # noqa: BLE001 - a background task has nobody to report to but the log
+    except Exception:  # a background task has nobody to report to but the log
         logger.exception(
             "Messenger message of %s in %s was not handled",
             event.conversation_id,
@@ -327,7 +327,7 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
                 result = orchestrator.handle(message=event.text, session_id=conversation_id, run_id=run_id)
             else:
                 result = orchestrator.handle(message=event.text, session_id=conversation_id)
-        except Exception:  # noqa: BLE001 - the customer still gets an answer
+        except Exception:  # the customer still gets an answer
             logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
             return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
         # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
@@ -692,7 +692,7 @@ def _trace(
         record["error"] = f"send_message {outcome.reason}: {outcome.detail}"
     try:
         save_run_trace(workspace_id, record)
-    except Exception as exc:  # noqa: BLE001 - a trace failure never breaks the channel
+    except Exception as exc:  # a trace failure never breaks the channel
         logger.warning("Cannot write the send trace of %s: %s", run_id, exc, exc_info=True)
 
 

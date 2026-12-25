@@ -159,7 +159,7 @@ def known_workspace_names(exclude: str | None = None) -> dict[str, str]:
     ids: set[str] = set(_env_workspace_urls()) | set(_loaded)
     try:
         ids.update(configured_workspaces())
-    except Exception:  # noqa: BLE001 - discovery must not break classification
+    except Exception:  # discovery must not break classification
         logger.warning("Failed to discover configured workspaces", exc_info=True)
     names: dict[str, str] = {}
     for ws in sorted(ids):

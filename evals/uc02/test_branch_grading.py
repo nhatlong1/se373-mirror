@@ -176,7 +176,7 @@ def test_runner_exit_code_is_nonzero_for_a_failed_conditional_policy_case(
     assert failed.status == "failed"
 
     stub = types.ModuleType("evals.harness.suites.uc02")
-    stub.run = lambda ctx: failed  # noqa: ARG005 - runner passes its own Ctx
+    stub.run = lambda ctx: failed  # runner passes its own Ctx
     monkeypatch.setitem(sys.modules, "evals.harness.suites.uc02", stub)
 
     code = runner.main(["--uc", "uc02", "--offline", "--out", str(tmp_path / "out"), "--tag", "test"])

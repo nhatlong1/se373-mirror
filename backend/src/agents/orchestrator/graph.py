@@ -275,7 +275,7 @@ def default_trace_writer(workspace_id: str, record: dict[str, Any]) -> None:
 def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> None:
     try:
         default_trace_writer(workspace_id, record)
-    except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
+    except Exception as exc:  # ghi trace lỗi không được làm hỏng/làm sập lượt chat
         logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
 
@@ -877,7 +877,7 @@ class BizCareOrchestrator:
             if cb is not None and label is not None:
                 try:
                     cb(name, label)
-                except Exception:  # noqa: BLE001 - progress emission must never fail a turn
+                except Exception:  # progress emission must never fail a turn
                     logger.debug("Progress callback failed on node %s", name, exc_info=True)
             update: dict[str, Any] | None = None
             error: str | None = None
@@ -899,7 +899,7 @@ class BizCareOrchestrator:
                 }
                 try:
                     summary = step_summary(name, dict(state), update)
-                except Exception:  # noqa: BLE001 - a trace summary must never fail a turn
+                except Exception:  # a trace summary must never fail a turn
                     logger.debug("Step summary failed on node %s", name, exc_info=True)
                     summary = {}
                 if summary:
@@ -1190,7 +1190,7 @@ class BizCareOrchestrator:
             return
         try:
             self._trace_writer(self.workspace_id, record)
-        except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
+        except Exception as exc:  # ghi trace lỗi không được làm hỏng lượt chat
             logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc, exc_info=True)
 
     def take_updates(self, session_id: str) -> list[Review]:
@@ -1269,7 +1269,7 @@ class BizCareOrchestrator:
     def _public_profile(self) -> dict[str, Any]:
         try:
             return public_profile(self.workspace_id)
-        except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
+        except Exception:  # fallback cleanly in isolated unit tests
             logger.debug(
                 "Failed to load public profile for workspace_id=%s; using empty fallback",
                 self.workspace_id,
@@ -1392,7 +1392,7 @@ class BizCareOrchestrator:
             if callbacks is not None and supports_kwarg(gate.pending, "callbacks"):
                 return gate.pending(ctx, callbacks=callbacks)
             return gate.pending(ctx)
-        except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
+        except Exception:  # test fakes or unavailable workspace have no real gate
             logger.debug(
                 "Failed to inspect pending write gate for workspace_id=%s",
                 self.workspace_id,
@@ -1430,7 +1430,7 @@ class BizCareOrchestrator:
                 else:
                     disarmed = gate.disarm(ctx, reason=reason)
                 disarmed_gate = disarmed is not None
-        except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
+        except Exception:  # test fakes or unavailable workspace have no real gate
             logger.debug("ConfirmationGate disarm skipped for session %s", session, exc_info=True)
 
         if had_memory_pending:
@@ -1489,7 +1489,7 @@ class BizCareOrchestrator:
     def _after_context(
         self,
         state: TurnState,
-        config: Optional[RunnableConfig] = None,  # noqa: UP007, UP045 - LangGraph inspects stringified annotations
+        config: Optional[RunnableConfig] = None,  # noqa: UP045 - LangGraph inspects stringified annotations
     ) -> str:
         if state.get("awaiting_confirmation"):
             pending = (
@@ -1703,7 +1703,7 @@ class BizCareOrchestrator:
             return
         try:
             cb(stage, resolved)
-        except Exception:  # noqa: BLE001 - progress emission must never fail a turn
+        except Exception:  # progress emission must never fail a turn
             logger.debug("Progress callback failed on stage %s", stage, exc_info=True)
 
     def _branch_passes_partial_gate(
@@ -1771,7 +1771,7 @@ class BizCareOrchestrator:
                 review = self.reviewer.review_context(ctx, config=config)
             else:
                 review = self.reviewer.review_context(ctx)
-        except Exception:  # noqa: BLE001 - fail closed so unreviewed text is never streamed
+        except Exception:  # fail closed so unreviewed text is never streamed
             logger.debug("Branch-scoped UC-08 partial check failed", exc_info=True)
             return False
         return review.verdict == "approve"
@@ -1831,7 +1831,7 @@ class BizCareOrchestrator:
             emitted_part_index += 1
             try:
                 part_cb(payload)
-            except Exception:  # noqa: BLE001 - partial emission must never fail a turn
+            except Exception:  # partial emission must never fail a turn
                 logger.debug("Partial callback failed for handler %s", handler_label, exc_info=True)
 
         parts: list[str] = []

@@ -110,7 +110,7 @@ def _compute_embedding_telemetry(
         )
         usage_details = {"input": prompt_tokens, "total": total_tokens}
         return prompt_tokens, total_tokens, calc.cost_usd, calc.unpriced_model, usage_details
-    except Exception:  # noqa: BLE001 - embedding telemetry must always fail open
+    except Exception:  # embedding telemetry must always fail open
         logger.debug("Failed to compute embedding token/cost telemetry for model=%s", model_name, exc_info=True)
         return None, None, None, False, None
 
@@ -210,7 +210,7 @@ def _emit_embedding_trace(
             if metadata:
                 payload["metadata"] = mask_sensitive_data(metadata)
             trace_callback(payload)
-    except Exception:  # noqa: BLE001 - trace hooks must never break embedding calls
+    except Exception:  # trace hooks must never break embedding calls
         logger.debug("Embedding trace callback failed for %s", operation, exc_info=True)
 
 
@@ -588,7 +588,7 @@ class KnowledgeEmbedder:
                     prompt_tokens = total_tokens
                 if prompt_tokens > 0 or total_tokens > 0:
                     usage = {"prompt_tokens": prompt_tokens, "total_tokens": total_tokens}
-            except Exception:  # noqa: BLE001 - malformed usage metadata must fail open
+            except Exception:  # malformed usage metadata must fail open
                 logger.debug("Failed to parse embedding response usage metadata", exc_info=True)
                 usage = None
 
@@ -712,7 +712,7 @@ class KnowledgeEmbedder:
         if (not titles) or ("{title}" not in tmpl):
             try:
                 return [tmpl.format(title="none", content=t) for t in texts]
-            except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+            except Exception as exc:  # operator prompt template; any failure must fall back
                 logger.warning(
                     "Indexing prompt template formatting failed (%s), falling back to raw texts",
                     exc,
@@ -729,7 +729,7 @@ class KnowledgeEmbedder:
                 tmpl.format(title=title, content=text)
                 for title, text in zip(raw_titles, texts)  # noqa: B905 - padded to len(texts); truncation is intended
             ]
-        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+        except Exception as exc:  # operator prompt template; any failure must fall back
             logger.warning(
                 "Indexing prompt template formatting failed (%s), falling back to raw texts",
                 exc,
@@ -760,7 +760,7 @@ class KnowledgeEmbedder:
             raise ValueError(f"No prompt template defined for task '{task}'")
         try:
             return template.format(query=query)
-        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+        except Exception as exc:  # operator prompt template; any failure must fall back
             logger.warning(
                 "Query prompt template formatting failed for task '%s' (%s), falling back to raw query",
                 task,

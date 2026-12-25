@@ -81,7 +81,7 @@ class ManagedTraceWriter:
         def _run_safely() -> None:
             try:
                 fn(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - trace persistence must never crash workers
+            except Exception as exc:  # trace persistence must never crash workers
                 logger.warning("Background trace write failed: %s", exc, exc_info=True)
 
         wrapped_task = with_current_context(_run_safely)
@@ -225,7 +225,7 @@ def _invoke_flush_bounded(client: Any, flush_fn: Callable[..., Any], timeout: fl
                 flush_fn(timeout=timeout)
             else:
                 flush_fn()
-        except Exception as exc:  # noqa: BLE001 - exporter failures must not break shutdown
+        except Exception as exc:  # exporter failures must not break shutdown
             logger.warning("External trace client %s flush failed: %s", type(client).__name__, exc, exc_info=True)
 
     worker = threading.Thread(

@@ -253,7 +253,7 @@ class UC01Workflow:
             profile = dataclasses.replace(
                 TenantProfile.from_meta(minimal_meta(state["workspace"])), meta_unavailable=True
             )
-        except Exception as exc:  # noqa: BLE001 - tiệm chưa cấu hình / /meta lỗi
+        except Exception as exc:  # tiệm chưa cấu hình / /meta lỗi
             logger.error(
                 "UC-01 prepare failed: workspace=%s conversation_id=%s error=%s",
                 state["workspace"],
@@ -396,7 +396,7 @@ class UC01Workflow:
                 "llm": None,
                 "trace": trace,
             }
-        except Exception as exc:  # noqa: BLE001 - lỗi hạ tầng của model cũng đi vòng retry
+        except Exception as exc:  # lỗi hạ tầng của model cũng đi vòng retry
             logger.warning(
                 "UC-01 classifier error on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
                 attempts + 1,
@@ -695,7 +695,7 @@ class UC01Workflow:
                     state["message"],
                     {},
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error(
                     "UC-01 fallback ticket creation failed (workspace=%s, conversation_id=%s): %s",
                     state["workspace"],
@@ -774,7 +774,7 @@ class UC01Workflow:
                 state["message"],
                 entities,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.error(
                 "UC-01 ticket creation failed (workspace=%s, conversation_id=%s, category=%s): %s",
                 state["workspace"],

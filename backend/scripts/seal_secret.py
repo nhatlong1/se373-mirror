@@ -13,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from core.config import SEALED_PREFIX  # noqa: E402
-from security.sealed import seal  # noqa: E402
+from core.config import SEALED_PREFIX
+from security.sealed import seal
 
 
 def main() -> int:

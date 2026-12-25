@@ -193,7 +193,7 @@ def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
             meta = _local_meta_or_minimal(workspace_id)
             if meta is not None:
                 result = meta.model_dump(mode="json")
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug(
             "Failed to load local meta summary for workspace_id=%s",
             workspace_id,
@@ -434,7 +434,7 @@ def extract_policy_rules(
                 _SESSION_POLICY_CACHE[ws_cache_key] = merged
                 _SESSION_POLICY_CACHE[cache_key] = merged
                 return merged
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "LLM policy rule extraction failed (workspace_id=%s); using base rules",
                 workspace_id,
@@ -581,7 +581,7 @@ def extract_brand_voice_rules(
                 _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = merged
                 _SESSION_BRAND_VOICE_CACHE[cache_key] = merged
                 return merged
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "LLM brand voice rule extraction failed (workspace_id=%s); using base rules",
                 workspace_id,

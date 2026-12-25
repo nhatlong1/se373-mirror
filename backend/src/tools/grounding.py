@@ -243,7 +243,7 @@ def _configured_staff_hours(workspace_id: str | None) -> str | None:
 
         hours = load_agent_config(workspace_id).staff_hours
         return str(hours) if hours else None
-    except Exception:  # noqa: BLE001 - grounding must still work offline / in tests
+    except Exception:  # grounding must still work offline / in tests
         logger.debug(
             "Failed to load configured staff hours for workspace_id=%s",
             workspace_id,

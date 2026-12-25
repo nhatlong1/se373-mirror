@@ -27,7 +27,7 @@ class _FakeRevisionLLM:
         self.reply = reply
         self.calls: list[object] = []
 
-    def invoke(self, messages, *_args, **_kwargs):  # noqa: ANN001, ANN002, ANN003
+    def invoke(self, messages, *_args, **_kwargs):
         self.calls.append(messages)
         return AIMessage(content=self.reply)
 

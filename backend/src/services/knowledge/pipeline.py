@@ -644,7 +644,7 @@ class IngestionPipeline:
                         update_index=update_index,
                         index_entry_collector=_capture_failed_entry,
                     )
-                except Exception as rec_exc:  # noqa: BLE001
+                except Exception as rec_exc:
                     logger.error(
                         "Failed to record index failure for '%s': %s",
                         doc_id,

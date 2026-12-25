@@ -82,7 +82,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
         import dotenv
 
         dotenv.load_dotenv()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("Optional dotenv.load_dotenv() failed during uc08_reviewer import", exc_info=True)
 _ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
@@ -276,7 +276,7 @@ def _invoke_llm_with_timeout(
     except FutureTimeoutError as exc:
         future.cancel()
         raise RevisionTimeoutError(f"LLM reviser exceeded timeout budget ({timeout_seconds:.2f}s)") from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise RevisionError(f"LLM reviser invocation failed: {exc}") from exc
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
@@ -1800,7 +1800,7 @@ class ReviewerAgent:
                 parsed = ReplyReview.model_validate(res)
                 return parsed.findings
             raise TypeError(f"Unexpected LLM review response type: {type(res).__name__}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("UC-08 LLM reviewer pass failed; failing closed: %s", exc, exc_info=True)
             draft = ctx.draft or ""
             first_clause = clauses(draft)[0] if clauses(draft) else draft

@@ -67,7 +67,7 @@ def _is_dev_seed_env() -> bool:
         return False
     try:
         return get_settings().app_env.strip().lower() in _DEV_SEED_ALLOWED_ENVS
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("Failed to read settings in _is_dev_seed_env; failing closed", exc_info=True)
         return False
 

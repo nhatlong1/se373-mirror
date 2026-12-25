@@ -393,7 +393,7 @@ class MessengerJobQueue:
                     socket_timeout=consumer_socket_timeout,
                 )
                 owns = True
-            except Exception as exc:  # noqa: BLE001 - fail open to in-process pool
+            except Exception as exc:  # fail open to in-process pool
                 logger.warning(
                     "Failed to initialize Valkey Messenger queue client; falling back to in-process pool: %s",
                     exc,
@@ -406,7 +406,7 @@ class MessengerJobQueue:
         try:
             cmd_client.ping()
             self._ensure_consumer_group(cmd_client)
-        except Exception as exc:  # noqa: BLE001 - fail open to in-process pool
+        except Exception as exc:  # fail open to in-process pool
             logger.warning(
                 "Valkey Messenger queue unavailable at startup; falling back to in-process pool: %s",
                 exc,
@@ -425,7 +425,7 @@ class MessengerJobQueue:
     def _ensure_consumer_group(self, client: Any) -> None:
         try:
             client.xgroup_create(self._stream_key, self._group_name, id="0", mkstream=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if "BUSYGROUP" in str(exc):
                 return
             raise
@@ -437,7 +437,7 @@ class MessengerJobQueue:
         if callable(close_fn):
             try:
                 close_fn()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("Error closing Valkey Messenger queue client: %s", exc, exc_info=True)
 
     def _close_valkey_clients(self) -> None:
@@ -495,7 +495,7 @@ class MessengerJobQueue:
                         pipe.xadd(self._stream_key, job.to_stream_fields())
                     pipe.execute()
                 return len(jobs)
-            except Exception as exc:  # noqa: BLE001 - fail open to bounded in-process worker pool
+            except Exception as exc:  # fail open to bounded in-process worker pool
                 logger.warning(
                     "Valkey XADD failed for %d Messenger job(s); falling back to in-process pool: %s",
                     len(jobs),
@@ -583,7 +583,7 @@ class MessengerJobQueue:
                 self._review_handler(job.workspace_id, job.conversation_id, orchestrator)
             else:
                 raise ValueError(f"Unsupported Messenger job type: {job.job_type}")
-        except Exception as exc:  # noqa: BLE001 - retry or dead-letter without crashing worker thread
+        except Exception as exc:  # retry or dead-letter without crashing worker thread
             logger.exception(
                 "Messenger queue job failed (type=%s workspace=%s conversation=%s entry_id=%s attempt=%d)",
                 job.job_type,
@@ -608,7 +608,7 @@ class MessengerJobQueue:
             self._recover_own_pending()
             self._reclaim_idle_entries()
             next_reclaim_at = time.monotonic() + reclaim_interval
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Initial Valkey pending recovery failed: %s", exc, exc_info=True)
 
         while not self._stop_event.is_set():
@@ -620,7 +620,7 @@ class MessengerJobQueue:
             if now >= next_reclaim_at:
                 try:
                     self._reclaim_idle_entries()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("Periodic Valkey pending reclaim failed: %s", exc, exc_info=True)
                 next_reclaim_at = time.monotonic() + reclaim_interval
 
@@ -635,13 +635,13 @@ class MessengerJobQueue:
                     count=max(1, self._worker_concurrency * 2),
                     block=self._block_ms,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if self._stop_event.is_set():
                     break
                 if "NOGROUP" in str(exc):
                     try:
                         self._ensure_consumer_group(client)
-                    except Exception as group_exc:  # noqa: BLE001
+                    except Exception as group_exc:
                         logger.warning("Failed to recreate Valkey consumer group: %s", group_exc, exc_info=True)
                 else:
                     logger.warning("Valkey XREADGROUP failed: %s", exc, exc_info=True)
@@ -750,7 +750,7 @@ class MessengerJobQueue:
             )
             if pending:
                 return max(1, int(pending[0].get("times_delivered", 1)))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to inspect Valkey XPENDING for %s: %s", entry_id, exc, exc_info=True)
         return 1
 
@@ -761,7 +761,7 @@ class MessengerJobQueue:
             return
         try:
             job = MessengerJob.from_stream_fields(raw_fields)
-        except Exception as exc:  # noqa: BLE001 - dead-letter poison payloads immediately
+        except Exception as exc:  # dead-letter poison payloads immediately
             logger.warning(
                 "Malformed Messenger job in Valkey entry %s; routing to DLQ: %s",
                 entry_id,
@@ -797,7 +797,7 @@ class MessengerJobQueue:
             pipe.xadd(self._stream_key, retried.to_stream_fields())
             pipe.xack(self._stream_key, self._group_name, work.entry_id)
             pipe.execute()
-        except Exception as retry_exc:  # noqa: BLE001 - leave unacked for pending recovery if re-enqueue fails
+        except Exception as retry_exc:  # leave unacked for pending recovery if re-enqueue fails
             logger.warning(
                 "Failed to re-enqueue Messenger job %s (attempt %d/%d): %s",
                 work.entry_id,
@@ -836,7 +836,7 @@ class MessengerJobQueue:
                 attempts,
                 type(exc).__name__,
             )
-        except Exception as dlq_exc:  # noqa: BLE001
+        except Exception as dlq_exc:
             logger.warning("Failed to write Messenger job %s to DLQ: %s", entry_id, dlq_exc, exc_info=True)
 
     def _ack(self, entry_id: str) -> None:
@@ -845,7 +845,7 @@ class MessengerJobQueue:
             return
         try:
             client.xack(self._stream_key, self._group_name, entry_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to XACK Messenger entry %s: %s", entry_id, exc, exc_info=True)
 
 

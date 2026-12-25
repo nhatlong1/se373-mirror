@@ -139,12 +139,12 @@ def test_client_blocks_loopback_before_opening_socket(monkeypatch):
     hits: list[str] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             hits.append(self.path)
             self.send_response(200)
             self.end_headers()
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             return
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
@@ -235,7 +235,7 @@ def test_client_allows_loopback_when_opt_in_enabled(monkeypatch):
     import threading
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             body = json.dumps({"ok": True}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -243,7 +243,7 @@ def test_client_allows_loopback_when_opt_in_enabled(monkeypatch):
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             return
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)

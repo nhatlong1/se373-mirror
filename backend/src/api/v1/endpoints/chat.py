@@ -362,7 +362,7 @@ async def stream_chat_message(
                 queue.put_nowait,
                 ("error", {"detail": exc.detail, "status_code": exc.status_code}),
             )
-        except Exception:  # noqa: BLE001 - keep stream error payload safe for widget clients
+        except Exception:  # keep stream error payload safe for widget clients
             logger.exception("Chat stream failed ws=%s run=%s", workspace_id, run_id)
             loop.call_soon_threadsafe(
                 queue.put_nowait,

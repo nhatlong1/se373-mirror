@@ -71,7 +71,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
         import dotenv
 
         dotenv.load_dotenv()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("Optional dotenv.load_dotenv() failed during uc03_agent import", exc_info=True)
 
 SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
@@ -395,7 +395,7 @@ class UC03Agent:
             return None
         try:
             tool.args_schema.model_validate(args)
-        except Exception:  # noqa: BLE001 - invalid args must fall back to the LLM
+        except Exception:  # invalid args must fall back to the LLM
             logger.debug(
                 "Deterministic fast-path args validation failed for tool=%s; falling back to LLM",
                 tool_name,
@@ -497,7 +497,7 @@ class UC03Agent:
             if owns_tracer:
                 try:
                     tracer._finalize_and_save(status="success")
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
             return {
@@ -544,7 +544,7 @@ class UC03Agent:
             if owns_tracer:
                 try:
                     tracer._finalize_and_save(status="success")
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
             return {
@@ -765,7 +765,7 @@ class UC03Agent:
                                     tracer.record_confirmation("proposed", res["confirmation"])
                                     paused_question = confirmation_question(res["message"])
                             self._remember_verified(state, hydrated_args, res)
-                        except Exception as err:  # noqa: BLE001
+                        except Exception as err:
                             logger.exception(
                                 "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
                                 tool_name,
@@ -815,7 +815,7 @@ class UC03Agent:
                         status="error",
                         error_message=f"{type(run_error).__name__}: {run_error}",
                     )
-                except Exception as finalize_err:  # noqa: BLE001
+                except Exception as finalize_err:
                     logger.warning("Failed to finalize error trace: %s", finalize_err, exc_info=True)
 
         # Enforce security reply guard: anti-repetition of sensitive credentials + customer reminder
@@ -842,7 +842,7 @@ class UC03Agent:
                     grounding_evidence(self.workspace_id, tool_outputs),
                     customer_text=message,
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.warning("Grounding check failed: %s", e, exc_info=True)
 
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
@@ -959,12 +959,12 @@ class UC03Agent:
                         prof.ticket_history.append(t_id)
 
                 self._profile_store.save_profile(prof)
-            except Exception as prof_err:  # noqa: BLE001
+            except Exception as prof_err:
                 logger.warning("Failed to auto-update customer profile: %s", prof_err, exc_info=True)
         elif customer_profile is not None:
             try:
                 self._profile_store.save_profile(customer_profile)
-            except Exception as prof_err:  # noqa: BLE001
+            except Exception as prof_err:
                 logger.warning("Failed to persist refreshed customer profile: %s", prof_err, exc_info=True)
 
         # Finalize and persist trace only when this agent owns the tracer lifecycle
@@ -972,7 +972,7 @@ class UC03Agent:
             try:
                 status = "flagged" if ungrounded else "success"
                 tracer._finalize_and_save(status=status)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
         return {

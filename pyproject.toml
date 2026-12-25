@@ -5,7 +5,7 @@ src = ["backend/src", "."]
 extend-exclude = ["vendor", "backend/vendored", "frontend", ".venv"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "BLE", "FAST", "T201", "S110", "S112", "LOG"]
+select = ["E", "F", "I", "UP", "B", "BLE", "FAST", "T201", "S110", "S112", "LOG", "RUF100"]
 
 [tool.ruff.lint.per-file-ignores]
 "assets/*.py" = ["T201"]
