@@ -191,12 +191,11 @@ def test_create_traced_config_handles_non_uuid_run_id_and_thread_id():
 
 
 def test_create_traced_config_offline_safe_when_external_tracer_fails_or_missing(monkeypatch):
-    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
-    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_ENABLED", raising=False)
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
 
-    with patch("observability.middleware.create_langsmith_tracer", side_effect=RuntimeError("offline")):
+    with patch("observability.middleware.create_langfuse_handler", side_effect=RuntimeError("offline")):
         cfg = create_traced_config(
             workspace_id="moc-mien-florist",
             conversation_id="sess-offline",
@@ -208,8 +207,8 @@ def test_create_traced_config_offline_safe_when_external_tracer_fails_or_missing
 
 
 def test_create_traced_config_attaches_mocked_external_tracer():
-    external = _RecordingCallbackHandler("langsmith-mock")
-    with patch("observability.middleware.create_langsmith_tracer", return_value=external):
+    external = _RecordingCallbackHandler("langfuse-mock")
+    with patch("observability.middleware.create_langfuse_handler", return_value=external):
         cfg = create_traced_config(
             workspace_id="moc-mien-florist",
             conversation_id="sess-ext",
@@ -771,7 +770,7 @@ def test_orchestrator_handle_and_decide_propagate_traced_config_and_write_single
         enable_reviewer=False,
     )
 
-    with patch("observability.middleware.create_langsmith_tracer", return_value=ext):
+    with patch("observability.middleware.create_langfuse_handler", return_value=ext):
         turn = orch.handle("Shop mở cửa mấy giờ? SĐT của mình là 0901234567", "sess-orch-1")
 
     # Both UC-01 and UC-02 received the external tracer callback

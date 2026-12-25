@@ -34,7 +34,7 @@ from observability.langfuse_client import (
 from observability.middleware import _to_run_uuid, create_traced_config, extract_callbacks, get_trace_handler
 from observability.pii_masker import mask_sensitive_data
 from observability.token_counter import TokenUsageCounter
-from observability.tracer import HelpdeskTraceCallbackHandler, create_langsmith_tracer
+from observability.tracer import HelpdeskTraceCallbackHandler
 from security.constants import (
     REDACTED_ADDRESS,
     REDACTED_CCCD,
@@ -610,27 +610,32 @@ def test_fastapi_lifespan_invokes_langfuse_verify_and_flush_and_shutdown(monkeyp
 
 
 # ---------------------------------------------------------------------------
-# 6. Deprecated create_langsmith_tracer emits DeprecationWarning when active
+# 6. Legacy LangSmith removal: no export, legacy env vars ignored cleanly
 # ---------------------------------------------------------------------------
 
 
-def test_create_langsmith_tracer_emits_deprecation_warning_when_enabled(monkeypatch: pytest.MonkeyPatch):
-    # Disabled -> silent, no warning
-    with warnings.catch_warnings(record=True) as caught_off:
-        warnings.simplefilter("always")
-        assert create_langsmith_tracer(workspace_id="ws-1") is None
-    assert len(caught_off) == 0
+def test_legacy_langsmith_removed_and_env_vars_ignored(monkeypatch: pytest.MonkeyPatch):
+    import observability
+    import observability.tracer as tracer_mod
 
-    # Enabled -> emits DeprecationWarning
+    assert not hasattr(observability, "create_langsmith_tracer")
+    assert "create_langsmith_tracer" not in observability.__all__
+    assert not hasattr(tracer_mod, "create_langsmith_tracer")
+
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
-    monkeypatch.setenv("LANGCHAIN_API_KEY", "lsv2_pt_deprecated_test_key_123")  # pragma: allowlist secret
-    with (
-        patch("langsmith.Client", MagicMock()),
-        patch("langchain_core.tracers.LangChainTracer", MagicMock()),
-        pytest.warns(DeprecationWarning, match="create_langsmith_tracer is deprecated"),
-    ):
-        tracer = create_langsmith_tracer(workspace_id="ws-1")
-    assert tracer is not None
+    monkeypatch.setenv("LANGCHAIN_API_KEY", "lsv2_pt_legacy_test_key_123456")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
+    monkeypatch.setenv("LANGCHAIN_PROJECT", "legacy-project")
+
+    cfg = load_agent_config()
+    assert cfg.langfuse_enabled is False
+    assert not hasattr(cfg, "langsmith_endpoint")
+    assert not hasattr(cfg, "langsmith_project")
+
+    run_cfg = create_traced_config(workspace_id="ws-1", conversation_id="conv-1")
+    cbs = extract_callbacks(run_cfg)
+    assert len(cbs) == 1
+    assert isinstance(cbs[0], HelpdeskTraceCallbackHandler)
 
 
 # ---------------------------------------------------------------------------

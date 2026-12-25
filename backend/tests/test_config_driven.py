@@ -621,12 +621,20 @@ def test_empty_optional_agent_env_vars_fall_back_to_defaults(monkeypatch, blank)
         "STAFF_HOURS",
         "PII_TRACER_URL",
         "PII_TRACER_TIMEOUT",
-        "LANGCHAIN_ENDPOINT",
-        "LANGCHAIN_PROJECT",
+        "LANGFUSE_ENABLED",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "LANGFUSE_HOST",
         "UC02_MODEL",
     )
     for key in optional_keys:
         monkeypatch.setenv(key, blank)
+
+    # Legacy LangSmith env vars must be ignored cleanly (AgentConfig uses extra="forbid")
+    monkeypatch.setenv("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
+    monkeypatch.setenv("LANGCHAIN_PROJECT", "legacy-project")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGCHAIN_API_KEY", "lsv2_pt_legacy_ignored_key_12345")  # pragma: allowlist secret
 
     cfg = load_agent_config()
 
@@ -643,8 +651,12 @@ def test_empty_optional_agent_env_vars_fall_back_to_defaults(monkeypatch, blank)
     assert cfg.staff_hours is None
     assert cfg.pii_tracer_url == "http://oracle-vps-arm-1:8980"
     assert cfg.pii_tracer_timeout_seconds == 3.0
-    assert cfg.langsmith_endpoint == "https://api.smith.langchain.com"
-    assert cfg.langsmith_project == "helpdesk-agent-se373"
+    assert cfg.langfuse_enabled is False
+    assert cfg.langfuse_public_key is None
+    assert cfg.langfuse_secret_key is None
+    assert cfg.langfuse_host == "https://cloud.langfuse.com"
+    assert not hasattr(cfg, "langsmith_endpoint")
+    assert not hasattr(cfg, "langsmith_project")
     assert cfg.uc02_model is None
     assert validate_config_on_startup()[0] == cfg
 

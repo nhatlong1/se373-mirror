@@ -59,4 +59,4 @@ The `get_workspace_traces(requester_workspace_id: str, target_workspace_id: str,
 - Multi-tenant boundary check: Compares `requester_workspace_id` against `target_workspace_id`.
 - Rejection behavior: If the IDs do not match, immediately raises `PermissionError` stating that cross-workspace trace access is forbidden.
 - Safe log retrieval: Upon authorization, reads `trace.jsonl`, parses valid JSON lines, skips corrupted lines gracefully, and returns up to `limit` of the most recent entries.
-- Path resolution behavior: Unlike `save_run_trace()`, which resolves relative paths via `get_trace_root()`, `get_workspace_traces()` constructs the trace file path directly as `(Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)) / target_workspace_id / "trace.jsonl"` without project root discovery.
+- Path resolution behavior: Matching `save_run_trace()`, `get_workspace_traces()` resolves the root directory via `get_trace_root(base_dir)` and reads `root / target_workspace_id / "trace.jsonl"`, ensuring consistent path resolution across working directories.

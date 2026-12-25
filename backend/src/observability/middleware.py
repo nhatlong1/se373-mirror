@@ -6,10 +6,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 from observability.langfuse_client import create_langfuse_handler
-from observability.tracer import (
-    HelpdeskTraceCallbackHandler,
-    create_langsmith_tracer,
-)
+from observability.tracer import HelpdeskTraceCallbackHandler
 
 
 def _to_run_uuid(run_id: str) -> uuid.UUID:
@@ -100,7 +97,6 @@ def create_traced_config(
     - Deterministic run UUID linked to conversation_id, workspace_id, and raw run_id.
     - Local JSONL Trace logging partitioned by workspace_id.
     - Langfuse SDK v3 tracing with client-side PII masking (when LANGFUSE_ENABLED=true).
-    - Legacy LangSmith tracing fallback (deprecated, when LANGCHAIN_TRACING_V2=true).
     """
     resolved_run_id = run_id or str(uuid.uuid4())
     run_uuid = _to_run_uuid(resolved_run_id)
@@ -127,14 +123,6 @@ def create_traced_config(
         langfuse_handler = None
     if langfuse_handler is not None:
         callbacks.append(langfuse_handler)
-
-    # Deprecated LangSmith Tracer fallback — must remain offline-safe
-    try:
-        langsmith_tracer = create_langsmith_tracer(workspace_id=resolved_ws)
-    except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
-        langsmith_tracer = None
-    if langsmith_tracer:
-        callbacks.append(langsmith_tracer)
 
     if extra_callbacks:
         callbacks.extend(extra_callbacks)

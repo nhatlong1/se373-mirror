@@ -4,7 +4,7 @@ This document specifies the personally identifiable information (PII) sanitizati
 
 ## Module overview
 
-The `observability.pii_masker` module strips sensitive user data, authentication credentials, and privacy-impacting identifiers before telemetry data is saved to disk or transmitted to external observability backends (such as LangSmith). Masking occurs in-memory via dictionary key inspection and regular expression pattern matching.
+The `observability.pii_masker` module strips sensitive user data, authentication credentials, and privacy-impacting identifiers before telemetry data is saved to disk or transmitted to external observability backends (such as Langfuse SDK v3). Masking occurs in-memory via dictionary key inspection and regular expression pattern matching.
 
 - Source path: [src/observability/pii_masker.py](../../src/observability/pii_masker.py)
 - Dependencies: `re`, `typing.Any`
@@ -73,7 +73,7 @@ def mask_string(text: str) -> str:
 ```python
 def mask_sensitive_data(data: Any) -> Any:
     """Recursively sanitize dict, list, tuple, or string data.
-    Designed for use standalone or as hide_inputs/hide_outputs in LangSmith Client.
+    Designed for use standalone or as the regex fallback under make_external_trace_masker() in the Langfuse SDK v3 client.
     """
 ```
 

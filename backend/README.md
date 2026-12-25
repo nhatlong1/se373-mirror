@@ -79,15 +79,17 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 49 | WORKSPACE_API_URLS | workspace_id=url pairs separated by commas | - | false | Business API address per workspace. |
 | 50 | PII_TRACER_URL | HTTP URL | http://oracle-vps-arm-1:8980 | false | Self-hosted PII masking service endpoint. |
 | 51 | PII_TRACER_TIMEOUT | number of seconds (greater than 0) | 15 | false | Timeout of one PII masking call. |
-| 52 | LANGCHAIN_ENDPOINT | HTTP URL | https://api.smith.langchain.com | false | LangSmith trace ingestion endpoint. |
-| 53 | LANGCHAIN_PROJECT | string | helpdesk-agent-se373 | false | LangSmith project name. |
-| 54 | OPENAI_MODEL | model identifier | - | false | Overrides MODEL_ID for agent chat models. |
-| 55 | UC02_MODEL | model identifier | - | false | Chat model used by UC-02 when set. |
-| 56 | LLM_TIMEOUT_SECONDS | finite number of seconds (greater than 0) | 120 | false | Request timeout of one agent chat model call. |
-| 57 | LLM_MAX_RETRIES | integer [1-3] | 2 | false | Retry attempts of an agent chat model call. |
-| 58 | AUTH_DB_PATH | file path or :memory: | data/auth.db | false | SQLite database location relative to repository root storing user accounts, workspace bindings, and active bearer sessions. |
-| 59 | ENABLE_DEV_AUTH_FIXTURES | boolean string (true/1/yes/on or false/0/no/off) | true | false | Controls seeding preconfigured development user accounts and workspaces outside production and staging; automatically disabled when APP_ENV is not a development or test environment. |
-| 60 | DEMO_ANCHOR_DATE | ISO date (YYYY-MM-DD) | - | false | Fixed calendar date injected into the FAQ assistant context for time-sensitive demonstrations; the real system date is used when unset. |
+| 52 | LANGFUSE_ENABLED | boolean string (true/1/yes or false/0/no) | false | false | Enables external Langfuse SDK v3 tracing alongside local JSONL tracing. |
+| 53 | LANGFUSE_PUBLIC_KEY | string | - | false | Langfuse project public key required when LANGFUSE_ENABLED is true. |
+| 54 | LANGFUSE_SECRET_KEY | string | - | false | Langfuse project secret key required when LANGFUSE_ENABLED is true. |
+| 55 | LANGFUSE_HOST | HTTP URL | https://cloud.langfuse.com | false | Langfuse server host URL (also accepts LANGFUSE_BASE_URL). |
+| 56 | OPENAI_MODEL | model identifier | - | false | Overrides MODEL_ID for agent chat models. |
+| 57 | UC02_MODEL | model identifier | - | false | Chat model used by UC-02 when set. |
+| 58 | LLM_TIMEOUT_SECONDS | finite number of seconds (greater than 0) | 120 | false | Request timeout of one agent chat model call. |
+| 59 | LLM_MAX_RETRIES | integer [1-3] | 2 | false | Retry attempts of an agent chat model call. |
+| 60 | AUTH_DB_PATH | file path or :memory: | data/auth.db | false | SQLite database location relative to repository root storing user accounts, workspace bindings, and active bearer sessions. |
+| 61 | ENABLE_DEV_AUTH_FIXTURES | boolean string (true/1/yes/on or false/0/no/off) | true | false | Controls seeding preconfigured development user accounts and workspaces outside production and staging; automatically disabled when APP_ENV is not a development or test environment. |
+| 62 | DEMO_ANCHOR_DATE | ISO date (YYYY-MM-DD) | - | false | Fixed calendar date injected into the FAQ assistant context for time-sensitive demonstrations; the real system date is used when unset. |
 
 ---
 
@@ -212,7 +214,7 @@ Module-level constants load endpoints once at startup from environment variables
 Comprehensive technical specifications, lifecycle state machines, format normalization matrices, and schemas are partitioned across the [docs/](docs/README.md) suite:
 
 - [API and Schemas](docs/api/README.md): Detailed route specifications, dependency injection providers, RFC 9457 error envelopes, and request/response validation schemas.
-- [Observability Infrastructure](docs/observability/README.md): Distributed LangSmith/local tracing, tenant storage isolation, PII sanitization rules, and operational token cost calculations.
+- [Observability Infrastructure](docs/observability/README.md): Distributed Langfuse SDK v3 and local JSONL tracing, tenant storage isolation, PII sanitization rules, and operational token cost calculations.
 - [Domain Services](docs/services/README.md): Multi-tenant knowledge base architecture, format normalization, Mistletoe AST chunking, S3 SeaweedFS versioning, Qdrant hybrid vector indexing, and data contracts.
 
 ---

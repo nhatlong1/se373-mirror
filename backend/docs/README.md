@@ -7,7 +7,7 @@ This documentation suite catalogues the technical specifications, architectural 
 The documentation is organized into three primary topic areas:
 
 - [API and schema layer](api/README.md): Details the FastAPI route definitions, request validation rules, dependency injection providers, and Request for Comments (RFC) 9457 error responses located in [src/api/](../src/api/) and [src/schemas/](../src/schemas/).
-- [Observability infrastructure](observability/README.md): Documents the distributed tracing callback handler, LangSmith integration, personally identifiable information (PII) masking, workspace storage isolation, and token cost estimation located in [src/observability/](../src/observability/).
+- [Observability infrastructure](observability/README.md): Documents the distributed tracing callback handler, Langfuse SDK v3 integration, personally identifiable information (PII) masking, workspace storage isolation, and token cost estimation located in [src/observability/](../src/observability/).
 - [Domain services](services/README.md): Specifies the service layer architecture, centering on the multi-tenant document ingestion pipeline, normalization matrix, structural chunking, Amazon Simple Storage Service (S3) compatible storage, and Qdrant vector store indexing located in [src/services/](../src/services/).
 
 ## Core conventions
