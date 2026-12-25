@@ -57,6 +57,9 @@ pip install -r .github/requirements-lint.txt
 # Validate pre-commit hook configuration
 pre-commit validate-config
 
+# Lint GitHub Actions workflows (uses pinned actionlint + shellcheck)
+actionlint
+
 # Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
 ruff format --check .

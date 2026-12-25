@@ -315,7 +315,7 @@ jobs:
           : > image-digests-sha256.txt
 
           {
-            echo '## BizCare Container Release (`linux/arm64`)'
+            echo "## BizCare Container Release (\`linux/arm64\`)"
             echo ""
             echo "- **Ref:** \`${GITHUB_REF_NAME_VALUE}\`"
             echo "- **Commit:** \`${GITHUB_SHA_VALUE}\`"
@@ -330,9 +330,9 @@ jobs:
               echo "::error::Missing expected digest file: $file"
               exit 1
             fi
-            IFS=$'\t' read -r digest image_name sha_tag tags_csv < "$file"
+            IFS=$'\t' read -r digest image_name _sha_tag tags_csv < "$file"
             printf '%s  %s@%s\n' "$digest" "$image_name" "$digest" >> image-digests-sha256.txt
-            printf '| `%s` | `linux/arm64` | `%s` | `%s` |\n' "$image_name" "$digest" "$tags_csv" >> "$GITHUB_STEP_SUMMARY"
+            printf "| \`%s\` | \`linux/arm64\` | \`%s\` | \`%s\` |\n" "$image_name" "$digest" "$tags_csv" >> "$GITHUB_STEP_SUMMARY"
           done
 
           {
