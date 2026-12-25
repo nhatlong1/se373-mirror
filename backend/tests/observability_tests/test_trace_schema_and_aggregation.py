@@ -272,3 +272,238 @@ def test_trace_explorer_module_uses_no_regular_expressions():
             assert all(alias.name != "re" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert node.module != "re"
+
+
+def test_non_uc03_orchestrator_runs_never_tag_uc03_or_duplicate_nodes():
+    for cb_extra in ({"node": "callback", "phase": "turn"}, {}):
+        for handler, intent_name, expected_ucs in (
+            ("uc01", "chitchat", ["UC-01"]),
+            ("uc02", "faq", ["UC-01", "UC-02"]),
+        ):
+            records = [
+                {
+                    "run_id": f"run-{handler}",
+                    "workspace_id": "ws-1",
+                    "conversation_id": "c-1",
+                    "timestamp": "2099-01-01T00:00:00+00:00",
+                    "status": "success",
+                    "nodes_executed": [
+                        {"node": "load_context", "latency_ms": 2.0, "status": "success"},
+                        {"node": "classify", "latency_ms": 15.0, "status": "success"},
+                    ],
+                    "tool_calls": [],
+                    "token_usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+                    **cb_extra,
+                },
+                {
+                    "run_id": f"run-{handler}",
+                    "node": "workflow",
+                    "workspace_id": "ws-1",
+                    "conversation_id": "c-1",
+                    "timestamp": "2099-01-01T00:00:01+00:00",
+                    "handler": handler,
+                    "intent": {"primary_intent": intent_name},
+                    "nodes": [
+                        {"node": "load_context", "latency_ms": 2, "status": "success"},
+                        {"node": "classify", "latency_ms": 15, "status": "success"},
+                    ],
+                    "tool_calls": [],
+                    "token_usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+                },
+            ]
+            assert trace_explorer.use_cases(records) == expected_ucs
+            assert "UC-03" not in trace_explorer.use_cases(records)
+            nodes = trace_explorer._nodes(records)
+            assert [n["node"] for n in nodes] == ["load_context", "classify"]
+            assert all(n["scope"] == "workflow" for n in nodes)
+
+
+def test_channel_send_sent_status_does_not_trigger_tool_failed(tmp_path, monkeypatch):
+    ws = "ws-messenger-ok"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    records = [
+        {
+            "run_id": "run-msg-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "messenger-psid-1",
+            "timestamp": "2099-01-01T00:00:00+00:00",
+            "handler": "uc02",
+            "status": "success",
+            "intent": {"primary_intent": "faq"},
+            "tool_calls": [],
+            "final_response": "Dạ shop mở cửa từ 8h ạ.",
+        },
+        {
+            "run_id": "run-msg-1",
+            "node": "channel_send",
+            "workspace_id": ws,
+            "conversation_id": "messenger-psid-1",
+            "timestamp": "2099-01-01T00:00:01+00:00",
+            "status": "success",
+            "tool_calls": [
+                {
+                    "tool_name": "send_message",
+                    "arguments": {"kind": "reply"},
+                    "output": {"status": "sent", "message_ids": ["mid.1"]},
+                    "status": "success",
+                }
+            ],
+        },
+    ]
+    assert "tool_failed" not in trace_explorer.flags(records)
+
+    (ws_dir / "trace.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+
+    dash = trace_explorer.dashboard(ws, 90, [])
+    assert dash["by_flag"].get("tool_failed", 0) == 0
+
+
+def test_callback_handler_records_node_phase_and_per_call_llm_latency(tmp_path):
+    import uuid
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    with sync_trace_writes():
+        tracer = HelpdeskTraceCallbackHandler(
+            workspace_id="ws-llm",
+            conversation_id="conv-llm",
+            run_id="run-llm-1",
+            base_dir=str(tmp_path),
+            async_save=False,
+            phase="review_resume",
+        )
+        llm_run_id = uuid.uuid4()
+        tracer.on_chat_model_start(
+            {"name": "ChatOpenAI"},
+            [[]],
+            run_id=llm_run_id,
+            metadata={"ls_model_name": "gpt-4o-mini"},
+        )
+        msg = AIMessage(
+            content="Dạ vâng ạ.",
+            usage_metadata={"input_tokens": 50, "output_tokens": 10, "total_tokens": 60},
+        )
+        tracer.on_llm_end(
+            LLMResult(generations=[[ChatGeneration(message=msg)]]),
+            run_id=llm_run_id,
+        )
+        record = tracer._finalize_and_save(status=TraceStatus.SUCCESS.value)
+
+    assert record["node"] == "callback"
+    assert record["phase"] == "review_resume"
+    assert len(record["llm_calls"]) == 1
+    call = record["llm_calls"][0]
+    assert call["model_name"] == "gpt-4o-mini"
+    assert isinstance(call["latency_ms"], float)
+    assert call["latency_ms"] >= 0.0
+    assert call["total_tokens"] == 60
+    assert call["status"] == "success"
+
+
+def test_run_detail_merges_multiphase_callbacks_and_surfaces_telemetry(tmp_path, monkeypatch):
+    ws = "ws-merge"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    records = [
+        {
+            "run_id": "run-merge-1",
+            "node": "callback",
+            "phase": "turn",
+            "workspace_id": ws,
+            "conversation_id": "c-merge",
+            "timestamp": "2099-01-01T00:00:00+00:00",
+            "status": "success",
+            "ticket_branch": [{"branch": "ticket", "event": "created", "ticket_id": "TK-1"}],
+            "money_guard": {"findings": [{"rule": "refund"}], "reply_replaced": True},
+            "confirmations": [{"event": "proposed", "tool_name": "cancel_order"}],
+            "embedding_calls": [{"operation": "embed_query", "batch_size": 1, "latency_ms": 12.5, "status": "success"}],
+            "llm_errors": [{"model_name": "gpt-4o-mini", "latency_ms": 95.0, "status": "error", "error": "timeout"}],
+            "llm_calls": [{"model_name": "gpt-4o-mini", "latency_ms": 123.4, "total_tokens": 200, "status": "success"}],
+            "fast_path": {"tool_name": "get_order", "matched": True},
+            "token_usage": {
+                "prompt_tokens": 150,
+                "completion_tokens": 50,
+                "total_tokens": 200,
+                "estimated_cost_usd": 0.0002,
+            },
+        },
+        {
+            "run_id": "run-merge-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "c-merge",
+            "timestamp": "2099-01-01T00:00:01+00:00",
+            "handler": "uc03",
+            "status": "pending_review",
+            "intent": {"primary_intent": "complaint"},
+            "review": {"status": "pending", "review_id": "rv-1", "reason": "complaint"},
+            "final_response": "Đang chờ nhân viên duyệt",
+            "token_usage": {
+                "prompt_tokens": 180,
+                "completion_tokens": 60,
+                "total_tokens": 240,
+                "estimated_cost_usd": 0.0003,
+            },
+        },
+        {
+            "run_id": "run-merge-1",
+            "node": "callback",
+            "phase": "review_resume",
+            "workspace_id": ws,
+            "conversation_id": "c-merge",
+            "timestamp": "2099-01-01T00:05:00+00:00",
+            "status": "success",
+            "llm_calls": [{"model_name": "gpt-4o-mini", "latency_ms": 45.2, "total_tokens": 30, "status": "success"}],
+            "token_usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "total_tokens": 30,
+                "estimated_cost_usd": 0.00005,
+            },
+        },
+        {
+            "run_id": "run-merge-1",
+            "node": "review_decision",
+            "workspace_id": ws,
+            "conversation_id": "c-merge",
+            "timestamp": "2099-01-01T00:05:01+00:00",
+            "handler": "staff_review",
+            "review": {"review_id": "rv-1", "status": "approve", "reason": "complaint"},
+            "token_usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "total_tokens": 30,
+                "estimated_cost_usd": 0.00005,
+            },
+            "final_response": "Dạ shop đã tiếp nhận khiếu nại ạ.",
+        },
+    ]
+    (ws_dir / "trace.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+
+    detail = trace_explorer.run_detail(ws, "run-merge-1")
+    assert detail is not None
+    assert detail["ticket_branch"] == [{"branch": "ticket", "event": "created", "ticket_id": "TK-1"}]
+    assert detail["money_guard"] == {"findings": [{"rule": "refund"}], "reply_replaced": True}
+    assert detail["confirmations"] == [{"event": "proposed", "tool_name": "cancel_order"}]
+    assert detail["embedding_calls"] == [
+        {"operation": "embed_query", "batch_size": 1, "latency_ms": 12.5, "status": "success"}
+    ]
+    assert detail["llm_errors"] == [
+        {"model_name": "gpt-4o-mini", "latency_ms": 95.0, "status": "error", "error": "timeout"}
+    ]
+    assert [c["latency_ms"] for c in detail["llm_calls"]] == [123.4, 45.2]
+    assert detail["fast_path"] == {"tool_name": "get_order", "matched": True}
+    assert detail["final_response"] == "Dạ shop đã tiếp nhận khiếu nại ạ."
+    # Deduplicated: max(workflow 240, turn_cb 200) + max(review_decision 30, resume_cb 30) = 270
+    assert detail["tokens"]["total_tokens"] == 270

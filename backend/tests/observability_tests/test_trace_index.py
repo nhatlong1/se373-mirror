@@ -455,3 +455,74 @@ def test_trace_index_module_uses_no_regular_expressions() -> None:
             assert all(alias.name != "re" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert node.module != "re"
+
+
+def test_schema_version_bump_rebuilds_stale_sqlite_index_from_jsonl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-schema-rebuild"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    now = datetime.now(UTC).isoformat()
+
+    records = [
+        {
+            "run_id": "run-rebuild-1",
+            "node": "callback",
+            "phase": "turn",
+            "workspace_id": ws,
+            "conversation_id": "messenger-user-1",
+            "timestamp": now,
+            "status": "success",
+            "tool_calls": [],
+        },
+        {
+            "run_id": "run-rebuild-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "messenger-user-1",
+            "timestamp": now,
+            "handler": "uc02",
+            "status": "success",
+            "intent": {"primary_intent": "faq"},
+            "final_response": "Dạ shop mở cửa ạ.",
+        },
+        {
+            "run_id": "run-rebuild-1",
+            "node": "channel_send",
+            "workspace_id": ws,
+            "conversation_id": "messenger-user-1",
+            "timestamp": now,
+            "status": "success",
+            "tool_calls": [{"tool_name": "send_message", "output": {"status": "sent"}, "status": "success"}],
+        },
+    ]
+    trace_file = ws_dir / "trace.jsonl"
+    trace_file.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+
+    # First build index normally, then simulate a stale v1 DB with old UC-03/tool_failed cache.
+    assert trace_explorer.list_runs(ws)["total"] == 1
+    db_path = ws_dir / "trace_index.db"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'")
+        conn.execute(
+            "UPDATE trace_runs SET use_cases_json = ?, flags_json = ? WHERE run_id = ?",
+            (json.dumps(["UC-01", "UC-02", "UC-03"]), json.dumps(["tool_failed"]), "run-rebuild-1"),
+        )
+        conn.commit()
+    trace_index._initialized_dbs.clear()
+
+    rebuilt_runs = trace_explorer.list_runs(ws)
+    assert rebuilt_runs["total"] == 1
+    run = rebuilt_runs["runs"][0]
+    assert run["use_cases"] == ["UC-01", "UC-02"]
+    assert "tool_failed" not in run["flags"]
+
+    with sqlite3.connect(str(db_path)) as conn:
+        version_row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+    assert version_row is not None and version_row[0] == trace_index.SCHEMA_VERSION
