@@ -409,7 +409,7 @@ def _default_document_store() -> DocumentStoreProtocol | None:
     """Return the shared fail-fast S3 DocumentStore client, or None if S3 config is unavailable."""
     try:
         return _shared_document_store()
-    except Exception as exc:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+    except Exception as exc:  # S3 may be unconfigured in unit tests or offline evals
         logger.warning("UC-02 document store unavailable: %s", exc, exc_info=True)
         return None
 
@@ -472,7 +472,7 @@ def _catalog_from_document_store(
         if item.active_version >= 1:
             try:
                 meta = document_store.get_version_metadata(workspace_id, item.doc_key, item.active_version)
-            except Exception as exc:  # noqa: BLE001 - isolate single-document metadata failure
+            except Exception as exc:  # isolate single-document metadata failure
                 item_had_error = True
                 logger.warning(
                     "UC-02 failed to load document metadata ws=%s doc_id=%s v=%d: %s",
@@ -678,7 +678,7 @@ class FaqAgent:
             if self._document_store is None:
                 return []
             return _catalog_from_document_store(self._document_store, self.namespace)
-        except Exception as exc:  # noqa: BLE001 - catalog outage must not break customer chat turns
+        except Exception as exc:  # catalog outage must not break customer chat turns
             logger.warning("UC-02 failed to load document catalog for %s: %s", self.namespace, exc, exc_info=True)
             return []
 
@@ -918,7 +918,7 @@ class FaqAgent:
                 ),
                 unproductive=True,
             )
-        except Exception as exc:  # noqa: BLE001 - isolate bad doc_id or store hiccup
+        except Exception as exc:  # isolate bad doc_id or store hiccup
             logger.warning(
                 "UC-02 query_table failed ws=%s doc_id=%s: %s",
                 self.namespace,
@@ -1000,7 +1000,7 @@ class FaqAgent:
                 max_chunks_per_doc=self.max_chunks_per_doc,
                 **retriever_kwargs,
             )
-        except Exception as exc:  # noqa: BLE001 - retriever error must preserve earlier evidence
+        except Exception as exc:  # retriever error must preserve earlier evidence
             logger.warning(
                 "UC-02 search_kb failed ws=%s query=%r: %s",
                 self.namespace,
@@ -1059,7 +1059,7 @@ class FaqAgent:
                 limit=effective_limit,
                 **read_kwargs,
             )
-        except Exception as exc:  # noqa: BLE001 - bad doc_id or store hiccup must not break the turn
+        except Exception as exc:  # bad doc_id or store hiccup must not break the turn
             logger.warning(
                 "UC-02 read_chunks failed ws=%s doc_id=%s: %s",
                 self.namespace,
@@ -1138,7 +1138,7 @@ class FaqAgent:
         """Retry one transient LLM failure before propagating the error."""
         try:
             return invoke_fn()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("UC-02 LLM call failed (%s), retrying once", exc, exc_info=True)
             return invoke_fn()
 
@@ -1167,7 +1167,7 @@ class FaqAgent:
                 max_chunks_per_doc=self.max_chunks_per_doc,
                 **retriever_kwargs,
             )
-        except Exception as exc:  # noqa: BLE001 - pre-seed failure must not crash the turn
+        except Exception as exc:  # pre-seed failure must not crash the turn
             logger.warning("UC-02 Round-1 pre-seed failed ws=%s: %s", self.namespace, exc, exc_info=True)
             return
         if result.status != QueryStatus.INSUFFICIENT_KNOWLEDGE and result.chunks:
@@ -1239,7 +1239,7 @@ class FaqAgent:
         tools = self._build_retrieval_tools(enabled_tools, single_call_submit=single_call_submit)
         try:
             bound = self._ensure_llm().bind_tools(tools)
-        except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
+        except Exception as exc:  # do not fabricate an answer when the LLM fails
             logger.warning("UC-02 retrieval LLM setup failed: %s", exc, exc_info=True)
             return pool, exc
         messages = self._build_search_messages(
@@ -1257,7 +1257,7 @@ class FaqAgent:
                     response = self._invoke_with_retry(lambda: bound.invoke(messages, config=config))
                 else:
                     response = self._invoke_with_retry(lambda: bound.invoke(messages))
-            except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
+            except Exception as exc:  # do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 retrieval LLM failed: %s", exc, exc_info=True)
                 return pool, exc
             tool_calls = response.tool_calls or []
@@ -1507,7 +1507,7 @@ class FaqAgent:
                     resolved_date,
                     config=child_config,
                 )
-            except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
+            except Exception as exc:  # do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 LLM failed: %s", exc, exc_info=True)
                 return no_info("llm_error", retrieved, pool=pool, flagged=pool.flagged, attempts=attempt)
             if draft is None or not draft.answerable or not draft.answer.strip():

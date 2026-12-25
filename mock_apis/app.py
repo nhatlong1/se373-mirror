@@ -70,7 +70,7 @@ from business_api.contract import (
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
 from mock_apis.store import BookingRecord, Customer, Fault, OrderRecord, RequestRecord, Store
-from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
+from utils.text import fold, words  # đặt sau sys.path trên
 
 MISMATCH_MESSAGE = "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."
 REQUEST_TYPE_VI = {

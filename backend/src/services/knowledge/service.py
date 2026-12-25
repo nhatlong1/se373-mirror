@@ -1084,7 +1084,7 @@ class KnowledgeService:
         if settings.knowledge_reconcile_on_startup:
             try:
                 await self.reconcile()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "Startup knowledge reconciliation pass skipped or failed: %s",
                     exc,

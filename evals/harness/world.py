@@ -162,7 +162,7 @@ def seed_tickets(tickets: TicketService, clock: FakeClock, workspace: str, setup
 
 
 def _path_to(target: TicketStatus) -> list[TicketStatus]:
-    S = TicketStatus  # noqa: N806
+    S = TicketStatus
     return {
         S.OPEN: [],
         S.IN_PROGRESS: [S.IN_PROGRESS],

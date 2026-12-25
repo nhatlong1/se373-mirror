@@ -80,7 +80,7 @@ class AuthSessionCache:
                 socket_timeout=socket_timeout_seconds,
             )
             return cls(client=client, cache_ttl_seconds=cache_ttl_seconds)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Failed to initialize Valkey session cache client; falling back to SQLite: %s",
                 exc,
@@ -106,7 +106,7 @@ class AuthSessionCache:
         key = session_cache_key(token)
         try:
             raw = self._client.get(key)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Valkey session cache read failed; falling back to SQLite: %s", exc, exc_info=True)
             return None
 
@@ -128,7 +128,7 @@ class AuthSessionCache:
                 full_name=payload["full_name"],
                 created_at=payload["created_at"],
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Valkey session cache payload invalid; evicting key and falling back to SQLite: %s",
                 exc,
@@ -172,7 +172,7 @@ class AuthSessionCache:
             pipe.sadd(u_key, digest)
             pipe.expire(u_key, self._cache_ttl_seconds)
             pipe.execute()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "Valkey session cache write failed; continuing with SQLite source of truth: %s",
                 exc,
@@ -192,7 +192,7 @@ class AuthSessionCache:
             if user_id:
                 pipe.srem(user_sessions_index_key(user_id), digest)
             pipe.execute()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Valkey session cache token eviction failed: %s", exc, exc_info=True)
 
     def evict_tokens(self, tokens_with_users: Iterable[tuple[str, str | None]]) -> None:
@@ -219,7 +219,7 @@ class AuthSessionCache:
             for uid, digests in by_user.items():
                 pipe.srem(user_sessions_index_key(uid), *digests)
             pipe.execute()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Valkey session cache batch eviction failed: %s", exc, exc_info=True)
 
     def evict_user(self, user_id: str, keep_token: str | None = None) -> None:
@@ -242,5 +242,5 @@ class AuthSessionCache:
             elif digests_to_evict:
                 pipe.srem(u_key, *digests_to_evict)
             pipe.execute()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Valkey session cache user eviction failed (user_id=%s): %s", user_id, exc, exc_info=True)

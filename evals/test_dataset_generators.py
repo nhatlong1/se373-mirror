@@ -21,7 +21,7 @@ def _serialize(rows: list[dict]) -> str:
 def test_gen_datasets_never_writes_curated_uc02_files(monkeypatch):
     written: list = []
 
-    def recorder(path, rows):  # noqa: ANN001 - test double
+    def recorder(path, rows):  # test double
         written.append(path)
 
     monkeypatch.setattr(gen_datasets, "write", recorder)

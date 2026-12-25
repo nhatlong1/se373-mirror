@@ -35,7 +35,7 @@ from agents.uc08_reviewer import (
     load_workspace_brand_voice,
     load_workspace_policy,
 )
-from evals.harness import config as eval_config  # noqa: F401 - ensures backend/src is on sys.path
+from evals.harness import config as eval_config  # ensures backend/src is on sys.path
 from evals.harness import graders02 as g2
 from evals.harness.llm import make_model
 from evals.harness.metrics import Meter, mean, percentile, rate

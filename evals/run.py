@@ -18,7 +18,7 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 
-from evals.harness import config  # noqa: F401  (đặt sys.path)
+from evals.harness import config  # đặt sys.path
 from evals.harness.freeze import freeze, verify
 from evals.harness.loader import dataset_report
 from evals.harness.report import run_metadata, write_report

@@ -49,7 +49,7 @@ def scan_sqlite_file_for_leakage(db_path: Path, sensitive_values: list[str]) -> 
 
     leaks = []
     for table in tables:
-        cursor.execute(f"SELECT * FROM {table};")  # noqa: S608
+        cursor.execute(f"SELECT * FROM {table};")
         rows = cursor.fetchall()
         dump_str = str(rows)
         for s in sensitive_values:

@@ -393,7 +393,7 @@ def compact_conversation(
             prompt_messages = [SystemMessage(content=prompt)]
             ai_msg = llm.invoke(prompt_messages, config=config) if config is not None else llm.invoke(prompt_messages)
             summary_text = str(ai_msg.content).strip()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("LLM compaction prompt failed: %s", e, exc_info=True)
 
     if not summary_text and llm is None and not force_invalid_test:

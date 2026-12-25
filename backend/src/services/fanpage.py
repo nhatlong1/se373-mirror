@@ -385,7 +385,7 @@ def close_all_stores() -> None:
     for store in stores:
         try:
             store.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error closing FanpageStore (%s): %s", store.db_path, exc, exc_info=True)
 
 
@@ -549,7 +549,7 @@ def get_shared_graph_client() -> httpx.Client:
     if old is not None and not old.is_closed:
         try:
             old.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error closing replaced Graph API client: %s", exc, exc_info=True)
     return client
 
@@ -564,7 +564,7 @@ def close_graph_client() -> None:
     if old is not None and not old.is_closed:
         try:
             old.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error closing shared Graph API client: %s", exc, exc_info=True)
 
 

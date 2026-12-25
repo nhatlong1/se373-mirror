@@ -820,7 +820,7 @@ def test_ssrf_loopback_listener_receives_zero_requests_and_opt_in_works(client, 
     hits: list[str] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             hits.append(self.path)
             payload = json.dumps({"detail": marker}).encode("utf-8")
             self.send_response(500)
@@ -829,7 +829,7 @@ def test_ssrf_loopback_listener_receives_zero_requests_and_opt_in_works(client, 
             self.end_headers()
             self.wfile.write(payload)
 
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             return
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)

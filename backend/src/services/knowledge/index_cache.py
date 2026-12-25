@@ -81,7 +81,7 @@ class DocumentIndexCache:
                 socket_timeout=socket_timeout_seconds,
             )
             return cls(client=client, ttl_seconds=ttl_seconds)
-        except Exception as exc:  # noqa: BLE001 - Valkey is strictly optional and fail-open
+        except Exception as exc:  # Valkey is strictly optional and fail-open
             logger.warning(
                 "Failed to initialize Valkey index cache client; falling back to in-process cache: %s",
                 exc,
@@ -115,7 +115,7 @@ class DocumentIndexCache:
         key = index_cache_key(workspace_id)
         try:
             raw = self._client.get(key)
-        except Exception as exc:  # noqa: BLE001 - Valkey read failure falls back to S3
+        except Exception as exc:  # Valkey read failure falls back to S3
             logger.warning(
                 "Valkey index cache read failed (workspace_id=%s); falling back to S3: %s",
                 workspace_id,
@@ -129,7 +129,7 @@ class DocumentIndexCache:
 
         try:
             parsed = DirectoryIndex.model_validate_json(_decode_str(raw))
-        except Exception as exc:  # noqa: BLE001 - corrupt Valkey payload falls back to S3
+        except Exception as exc:  # corrupt Valkey payload falls back to S3
             logger.warning(
                 "Valkey index cache payload invalid (workspace_id=%s); evicting key and falling back to S3: %s",
                 workspace_id,
@@ -164,7 +164,7 @@ class DocumentIndexCache:
         try:
             payload = copied.model_dump_json()
             self._client.setex(key, ttl_int, payload)
-        except Exception as exc:  # noqa: BLE001 - Valkey write failure never fails caller
+        except Exception as exc:  # Valkey write failure never fails caller
             logger.warning(
                 "Valkey index cache write failed (workspace_id=%s); continuing with L1/S3: %s",
                 workspace_id,
@@ -194,7 +194,7 @@ class DocumentIndexCache:
             return
         try:
             self._client.delete(index_cache_key(workspace_id))
-        except Exception as exc:  # noqa: BLE001 - Valkey delete failure never fails mutation
+        except Exception as exc:  # Valkey delete failure never fails mutation
             logger.warning(
                 "Valkey index cache invalidation failed (workspace_id=%s): %s",
                 workspace_id,
@@ -221,7 +221,7 @@ def get_shared_index_cache() -> DocumentIndexCache:
         settings = get_settings()
         valkey_url = settings.valkey_url
         socket_timeout = settings.valkey_socket_timeout_seconds
-    except Exception as exc:  # noqa: BLE001 - settings may be incomplete in isolated unit tests
+    except Exception as exc:  # settings may be incomplete in isolated unit tests
         logger.warning(
             "Unable to load settings for Valkey index cache; using in-process cache only: %s",
             exc,
@@ -268,7 +268,7 @@ def notify_index_invalidated(workspace_id: str, store: Any | None = None) -> Non
     for hook in hooks:
         try:
             hook(workspace_id, store)
-        except Exception as exc:  # noqa: BLE001 - cache invalidation hook must never break writes
+        except Exception as exc:  # cache invalidation hook must never break writes
             logger.warning(
                 "Index invalidation hook failed (workspace_id=%s): %s",
                 workspace_id,

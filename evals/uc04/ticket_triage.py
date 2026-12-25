@@ -36,14 +36,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 
-from fastapi.testclient import TestClient  # noqa: E402
-from langchain_core.messages import ToolMessage  # noqa: E402
-from langchain_core.tools import BaseTool  # noqa: E402
-from langchain_openai import ChatOpenAI  # noqa: E402
-from openai import APIError  # noqa: E402
-from pydantic import ValidationError  # noqa: E402
+from fastapi.testclient import TestClient
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import BaseTool
+from langchain_openai import ChatOpenAI
+from openai import APIError
+from pydantic import ValidationError
 
-from evals.uc03.tool_selection import (  # noqa: E402
+from evals.uc03.tool_selection import (
     RESULTS_DIR,
     ROOT,
     WORKSPACES,
@@ -51,10 +51,10 @@ from evals.uc03.tool_selection import (  # noqa: E402
     make_model,
     to_messages,
 )
-from mock_apis.app import create_app  # noqa: E402
-from mock_apis.store import Store  # noqa: E402
-from schemas.ticket import Category, Priority  # noqa: E402
-from tools import (  # noqa: E402
+from mock_apis.app import create_app
+from mock_apis.store import Store
+from schemas.ticket import Category, Priority
+from tools import (
     ConfirmationGate,
     IdentityGuard,
     PendingActionStore,
@@ -66,9 +66,9 @@ from tools import (  # noqa: E402
     build_ticket_tools,
     build_tools,
 )
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.ticket_rules import check_ticket  # noqa: E402
-from utils.text import mask_phones  # noqa: E402
+from tools.api_client import BusinessApiClient
+from tools.ticket_rules import check_ticket
+from utils.text import mask_phones
 
 CASES = Path(__file__).with_name("cases.jsonl")
 TARGETS = {"tool": 0.90, "category": 0.85, "priority": 0.80, "valid": 1.0}

@@ -104,7 +104,7 @@ def _build_bench_embedder(capacity: int) -> tuple[KnowledgeEmbedder, EmbeddingSl
         max_retries=0,
     )
 
-    def _fake_dense_create(*, model: str, input: list[str]) -> SimpleNamespace:  # noqa: A002
+    def _fake_dense_create(*, model: str, input: list[str]) -> SimpleNamespace:
         nonlocal peak_slots
         with slot_lock:
             peak_slots = max(peak_slots, gate.active)

@@ -104,7 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     auth_verified = False
     try:
         auth_verified = bool(await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0))
-    except Exception as exc:  # noqa: BLE001 - telemetry startup check must never block app boot
+    except Exception as exc:  # telemetry startup check must never block app boot
         record_langfuse_error(
             "startup_auth_check",
             exc,
@@ -118,23 +118,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Shutting down %s gracefully", settings.app_name)
         try:
             await stop_messenger_queue()
-        except Exception as exc:  # noqa: BLE001 - continue shutdown even if queue drain fails
+        except Exception as exc:  # continue shutdown even if queue drain fails
             logger.warning("Error stopping Messenger job queue: %s", exc, exc_info=True)
         try:
             await knowledge_service.close()
-        except Exception as exc:  # noqa: BLE001 - continue flushing telemetry even if knowledge service close fails
+        except Exception as exc:  # continue flushing telemetry even if knowledge service close fails
             logger.warning("Error closing knowledge service: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(shutdown_trace_writer)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error shutting down trace writer: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(flush_and_shutdown_langfuse)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error shutting down Langfuse client: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(sse_delivery_worker.stop)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error draining SSE delivery worker: %s", exc, exc_info=True)
         try:
             from api.v1.endpoints.chat import close_all_orchestrators
@@ -147,7 +147,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(close_auth_service)
             await asyncio.to_thread(fanpage.close_graph_client)
             await asyncio.to_thread(fanpage.close_all_stores)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Error closing SQLite profile/orchestrator/auth stores: %s", exc, exc_info=True)
 
 

@@ -417,7 +417,7 @@ def run(ctx: Ctx) -> SuiteResult:
                     setup_world.close()
                 if isolated_ns is not None:
                     kb.teardown(isolated_ns)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         crashed_exc = exc
         logger.error("UC-02 crashed at case_id=%s: %s", active_case_id, exc, exc_info=True)
         res.notes.append(f"Crashed at case_id={active_case_id}: {traceback.format_exc()[-1000:]}")

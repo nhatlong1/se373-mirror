@@ -143,7 +143,7 @@ def _emit_retrieval_trace(
             if error is not None:
                 payload["error"] = mask_sensitive_data(str(error))
             trace_callback(payload)
-    except Exception:  # noqa: BLE001 - trace hooks must never break retrieval calls
+    except Exception:  # trace hooks must never break retrieval calls
         logger.debug("Retrieval trace callback failed", exc_info=True)
 
 

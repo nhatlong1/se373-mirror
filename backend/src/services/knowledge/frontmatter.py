@@ -33,7 +33,7 @@ def extract_and_strip_frontmatter(text: str) -> tuple[str, dict[str, str]]:
         parsed = yaml.load(yaml_block, Loader=yaml.BaseLoader)
         if not isinstance(parsed, dict):
             return text, {}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("Failed to parse YAML frontmatter; returning raw markdown", exc_info=True)
         return text, {}
 

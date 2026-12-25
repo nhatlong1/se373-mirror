@@ -1049,7 +1049,7 @@ def _predict_spans_cached(text: str) -> tuple[Any, ...]:
     t0 = time.monotonic()
     try:
         spans, _ = _get_client().predict(text)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _record_failure(exc)
         raise
     if (time.monotonic() - t0) >= _SLOW_CALL_THRESHOLD_SECONDS:
@@ -1067,7 +1067,7 @@ def detect_pii(text: str, *, workspace_id: str | None = None) -> list[dict]:
         return []
     try:
         spans = _predict_spans_cached(text)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning(
             "PII detection failed (workspace_id=%s); returning empty spans",
             workspace_id,

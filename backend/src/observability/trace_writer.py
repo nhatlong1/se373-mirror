@@ -78,7 +78,7 @@ class ManagedTraceWriter:
         def _run_safely() -> None:
             try:
                 fn(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - trace persistence must never crash workers
+            except Exception as exc:  # trace persistence must never crash workers
                 logger.warning("Background trace write failed: %s", exc, exc_info=True)
 
         wrapped_task = with_current_context(_run_safely)

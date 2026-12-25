@@ -323,7 +323,7 @@ class SseDeliveryWorker:
             try:
                 self._flush_notifications_fn(workspace_id, deduped)
                 flushed_items += len(notif_items)
-            except Exception:  # noqa: BLE001 - worker must never crash on transient SQLite error
+            except Exception:  # worker must never crash on transient SQLite error
                 errors += 1
                 logger.warning(
                     "Failed to flush %d notification delivery update(s) (workspace_id=%s)",
@@ -337,7 +337,7 @@ class SseDeliveryWorker:
             try:
                 self._flush_reviews_fn(workspace_id, deduped_reviews)
                 flushed_items += len(rev_ids)
-            except Exception:  # noqa: BLE001 - worker must never crash on transient SQLite error
+            except Exception:  # worker must never crash on transient SQLite error
                 errors += 1
                 logger.warning(
                     "Failed to flush %d review delivery update(s) (workspace_id=%s)",

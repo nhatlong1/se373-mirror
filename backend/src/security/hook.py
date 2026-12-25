@@ -87,7 +87,7 @@ def mask_profile_value(value: Any) -> Any:
             digits = "".join(ch for ch in stripped if ch.isdigit())
             if len(digits) in range(13, 20) and not stripped.startswith("0"):
                 return REDACTED_CARD
-        except Exception:  # noqa: BLE001
+        except Exception:
             _logger.warning("Fallback CCCD/card check failed in mask_profile_value", exc_info=True)
 
     # Developer tokens / secret keys / passwords / OTPs that supplement the NLP entity model
