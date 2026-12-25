@@ -1227,6 +1227,7 @@ def test_read_chunks_orders_paginates_and_bypasses_dense_threshold():
         _rec(0, "chunk 0"),
         _rec(2, "chunk 2"),
     ]
+    mock_vs.count_points.return_value = 4
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
     page = retriever.read_chunks(
@@ -1241,8 +1242,16 @@ def test_read_chunks_orders_paginates_and_bypasses_dense_threshold():
     assert first_call.kwargs == {
         "workspace_id": "ws-1",
         "doc_id": "catalog.csv",
+        "start_chunk": 0,
+        "end_chunk": 1,
         "with_payload": retriever_module.READ_PIN_PAYLOAD_FIELDS,
     }
+    mock_vs.count_points.assert_called_once_with(
+        "ws-1",
+        doc_id="catalog.csv",
+        content_sha256="sha-v1",
+        index_generation="gen-1",
+    )
     assert second_call.kwargs == {
         "workspace_id": "ws-1",
         "doc_id": "catalog.csv",
@@ -1544,3 +1553,181 @@ def test_read_chunks_bounds_full_payload_fetch_and_preserves_cutover_pinning():
         "rb-v1-2",
         "rb-v1-3",
     ]
+
+
+def test_read_chunks_never_issues_unbounded_scroll_and_combines_start_zero():
+    """read_chunks bounds every scroll on standard docs, combines start_chunk=0, and handles legacy None gen."""
+    from qdrant_client import QdrantClient
+
+    from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
+    from services.knowledge.schemas import ProcessedChunk
+    from services.knowledge.vector_store import VectorStore
+
+    qdrant = QdrantClient(":memory:")
+    store = VectorStore(client=qdrant)
+    retriever = KnowledgeRetriever(vector_store=store, embedder=MagicMock())
+    ws = "ws-bounded-regression"
+
+    def _chunk(doc_id: str, sha: str, gen: str | None, ver: int, idx: int, count: int, indexed_at: str, text: str):
+        return ProcessedChunk(
+            chunk_id=f"{doc_id}_{sha}_{gen}_{idx}",
+            text=text,
+            metadata=ChunkMetadata(
+                doc_id=doc_id,
+                content_sha256=sha,
+                index_generation=gen,
+                version=ver,
+                title="Doc",
+                doc_type=DocType.MARKDOWN,
+                location=f"Sec {idx}",
+                heading_path=[f"Sec {idx}"],
+                chunk_index=idx,
+                chunk_count=count,
+                embedding_model="emb",
+                indexed_at=indexed_at,
+                page_content=text,
+            ),
+            embedding=[0.05] * TARGET_VECTOR_DIMENSION,
+            sparse_embedding=SparseVector(indices=[1], values=[1.0]),
+        )
+
+    store.upsert_chunks(
+        ws,
+        [_chunk("long.md", "sha-1", "gen-1", 1, i, 20, "2026-11-20T00:00:00+00:00", f"body {i}") for i in range(20)],
+    )
+    store.upsert_chunks(
+        ws,
+        [_chunk("legacy.md", "sha-leg", None, 1, i, 5, "2026-11-20T00:00:00+00:00", f"leg {i}") for i in range(5)],
+    )
+
+    scroll_kwargs_log: list[dict[str, object]] = []
+    real_scroll_doc = store.scroll_document_chunks
+
+    def _spy_scroll_doc(*args, **kwargs):
+        scroll_kwargs_log.append(dict(kwargs))
+        return real_scroll_doc(*args, **kwargs)
+
+    store.scroll_document_chunks = _spy_scroll_doc  # type: ignore[method-assign]
+    try:
+        # start_chunk == 0: single bounded scroll [0, 3) + count_points
+        first_page = retriever.read_chunks(ws, "long.md", start_chunk=0, limit=3)
+        assert first_page.total_chunks == 20
+        assert [c.chunk_metadata.chunk_index for c in first_page.chunks] == [0, 1, 2]
+        assert len(scroll_kwargs_log) == 1
+        assert scroll_kwargs_log[0]["start_chunk"] == 0
+        assert scroll_kwargs_log[0]["end_chunk"] == 3
+        assert scroll_kwargs_log[0]["with_payload"] is True
+
+        # start_chunk > 0: bounded pin probe [0, 1) + count_points + bounded slice [10, 12)
+        scroll_kwargs_log.clear()
+        mid_page = retriever.read_chunks(ws, "long.md", start_chunk=10, limit=2)
+        assert mid_page.total_chunks == 20
+        assert [c.chunk_metadata.chunk_index for c in mid_page.chunks] == [10, 11]
+        assert len(scroll_kwargs_log) == 2
+        assert all(
+            call.get("start_chunk") is not None and call.get("end_chunk") is not None for call in scroll_kwargs_log
+        )
+        assert scroll_kwargs_log[0]["start_chunk"] == 0
+        assert scroll_kwargs_log[0]["end_chunk"] == 1
+        assert scroll_kwargs_log[1]["start_chunk"] == 10
+        assert scroll_kwargs_log[1]["end_chunk"] == 12
+
+        # Legacy document with index_generation=None works with bounded reads
+        scroll_kwargs_log.clear()
+        legacy_page = retriever.read_chunks(ws, "legacy.md", start_chunk=2, limit=2)
+        assert legacy_page.total_chunks == 5
+        assert [c.chunk_metadata.chunk_index for c in legacy_page.chunks] == [2, 3]
+        assert all(
+            call.get("start_chunk") is not None and call.get("end_chunk") is not None for call in scroll_kwargs_log
+        )
+    finally:
+        store.scroll_document_chunks = real_scroll_doc  # type: ignore[method-assign]
+
+
+def test_read_chunks_sparse_legacy_document_without_chunk_zero_falls_back():
+    """Sparse legacy documents lacking chunk_index == 0 fall back to legacy scroll and return exact results."""
+    from qdrant_client import QdrantClient
+
+    from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
+    from services.knowledge.schemas import ProcessedChunk
+    from services.knowledge.vector_store import VectorStore
+
+    qdrant = QdrantClient(":memory:")
+    store = VectorStore(client=qdrant)
+    retriever = KnowledgeRetriever(vector_store=store, embedder=MagicMock())
+    ws = "ws-sparse-legacy"
+
+    sparse_chunks = [
+        ProcessedChunk(
+            chunk_id=f"sparse_{idx}",
+            text=f"sparse body {idx}",
+            metadata=ChunkMetadata(
+                doc_id="sparse.md",
+                content_sha256="sha-sparse",
+                index_generation=None,
+                version=1,
+                title="Sparse Doc",
+                doc_type=DocType.MARKDOWN,
+                location=f"Sec {idx}",
+                heading_path=[f"Sec {idx}"],
+                chunk_index=idx,
+                chunk_count=2,
+                embedding_model="emb",
+                indexed_at="2026-11-20T00:00:00+00:00",
+                page_content=f"sparse body {idx}",
+            ),
+            embedding=[0.05] * TARGET_VECTOR_DIMENSION,
+            sparse_embedding=SparseVector(indices=[1], values=[1.0]),
+        )
+        for idx in (2, 3)
+    ]
+    store.upsert_chunks(ws, sparse_chunks)
+
+    # Reading at start_chunk=2 hits empty chunk_index==0 probe, detects count_points > 0, and falls back
+    res = retriever.read_chunks(ws, "sparse.md", start_chunk=2, limit=2)
+    assert res.total_chunks == 2
+    assert [c.chunk_metadata.chunk_index for c in res.chunks] == [2, 3]
+    assert [c.chunk_metadata.page_content for c in res.chunks] == ["sparse body 2", "sparse body 3"]
+
+    # Reading at start_chunk=0, limit=2 misses [0, 2), detects count_points > 0, and preserves total_chunks
+    res_zero = retriever.read_chunks(ws, "sparse.md", start_chunk=0, limit=2)
+    assert res_zero.total_chunks == 2
+    assert res_zero.chunks == []
+
+
+def test_read_chunks_count_points_failure_emits_error_trace_and_reraises():
+    """Errors raised by count_points propagate through read_chunks telemetry and re-raise."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_vs.scroll_document_chunks.return_value = [
+        qdrant_models.Record(
+            id="r0",
+            payload={
+                "doc_id": "doc.md",
+                "content_sha256": "sha-1",
+                "index_generation": "gen-1",
+                "version": 1,
+                "title": "Doc",
+                "doc_type": "markdown",
+                "location": "Sec 0",
+                "heading_path": ["Sec 0"],
+                "chunk_index": 0,
+                "chunk_count": 5,
+                "embedding_model": "emb",
+                "indexed_at": "2026-11-20T00:00:00Z",
+                "page_content": "body 0",
+            },
+        )
+    ]
+    mock_vs.count_points.side_effect = RuntimeError("qdrant count failed")
+
+    trace_events: list[dict[str, object]] = []
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=MagicMock())
+
+    with pytest.raises(RuntimeError, match="qdrant count failed"):
+        retriever.read_chunks("ws-1", "doc.md", start_chunk=1, limit=2, trace_callback=trace_events.append)
+
+    assert len(trace_events) == 1
+    assert trace_events[0]["status"] == "error"
+    assert "qdrant count failed" in str(trace_events[0]["error"])
