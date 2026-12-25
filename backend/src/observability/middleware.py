@@ -124,8 +124,7 @@ def create_traced_config(
             "traced_config_handler",
             exc,
             message=(
-                "Langfuse callback handler creation failed in create_traced_config; "
-                "continuing with local tracing only"
+                "Langfuse callback handler creation failed in create_traced_config; continuing with local tracing only"
             ),
         )
         langfuse_handler = None

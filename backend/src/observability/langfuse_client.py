@@ -101,7 +101,7 @@ def record_langfuse_error(
             error_type,
             total_errors,
         )
-    logger.debug("%s (category=%s)", message, category, exc_info=True)
+    logger.debug("%s (category=%s)", message, category, exc_info=exc)
 
 
 def reset_langfuse_status() -> None:
