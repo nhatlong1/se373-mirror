@@ -167,7 +167,7 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
                     path=shown,
                     line=node.lineno,
                     message=(
-                        "Silent broad exception handler (pass/...) is forbidden; " "log with exc_info=True or re-raise"
+                        "Silent broad exception handler (pass/...) is forbidden; log with exc_info=True or re-raise"
                     ),
                 )
             )
