@@ -32,6 +32,8 @@ from observability.langfuse_client import (
     flush_and_shutdown as flush_and_shutdown_langfuse,
 )
 from observability.langfuse_client import (
+    record_langfuse_error,
+    set_langfuse_auth_verified,
     verify_langfuse_auth,
 )
 from observability.trace_writer import (
@@ -69,14 +71,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.knowledge_service = knowledge_service
 
     await knowledge_service.startup()
+    auth_verified = False
     try:
-        await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0)
+        auth_verified = bool(await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0))
     except Exception as exc:  # noqa: BLE001 - telemetry startup check must never block app boot
+        record_langfuse_error(
+            "startup_auth_check",
+            exc,
+            message="Langfuse startup verification skipped",
+        )
         logger.warning("Langfuse startup verification skipped: %s", type(exc).__name__, exc_info=True)
+    set_langfuse_auth_verified(auth_verified)
     try:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
+        try:
+            await knowledge_service.close()
+        except Exception as exc:  # noqa: BLE001 - continue flushing telemetry even if knowledge service close fails
+            logger.warning("Error closing knowledge service: %s", exc, exc_info=True)
         try:
             await asyncio.to_thread(shutdown_trace_writer)
         except Exception as exc:  # noqa: BLE001
@@ -89,7 +102,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(flush_external_trace_clients)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Error flushing external trace clients: %s", exc, exc_info=True)
-        await knowledge_service.close()
 
 
 def create_app() -> FastAPI:

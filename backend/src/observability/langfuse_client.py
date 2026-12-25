@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from typing import Any, Literal
@@ -34,9 +35,98 @@ ObservationType = Literal[
     "guardrail",
 ]
 
+DEFAULT_WARNING_COOLDOWN_SECONDS: float = 60.0
+
 _lock = threading.Lock()
 _client: Any | None = None
 _client_public_key: str | None = None
+_shutting_down: bool = False
+
+_status_lock = threading.Lock()
+_auth_verified: bool | None = None
+_error_count: int = 0
+_last_error: str | None = None
+_last_warn_monotonic: dict[str, float] = {}
+_warning_cooldown_seconds: float = DEFAULT_WARNING_COOLDOWN_SECONDS
+
+
+def set_langfuse_warning_cooldown(seconds: float) -> None:
+    """Configure the minimum cooldown window (in seconds) between WARNING logs per error category."""
+    global _warning_cooldown_seconds
+    with _status_lock:
+        _warning_cooldown_seconds = max(0.0, float(seconds))
+
+
+def set_langfuse_auth_verified(verified: bool | None) -> None:
+    """Store the startup ``verify_langfuse_auth()`` result in the in-memory telemetry status tracker."""
+    global _auth_verified
+    with _status_lock:
+        _auth_verified = verified
+
+
+def record_langfuse_error(
+    category: str,
+    exc: BaseException,
+    *,
+    message: str,
+    cooldown_seconds: float | None = None,
+) -> bool:
+    """Record a runtime Langfuse error and emit a rate-limited WARNING plus DEBUG stack trace.
+
+    Only records ``category`` and ``type(exc).__name__`` in the status tracker and WARNING log so
+    secret keys, raw PII, and internal stack traces never leak into readiness responses or INFO logs.
+    Returns ``True`` when the rate-limited WARNING window fired for ``category``.
+    """
+    global _error_count, _last_error
+
+    error_type = type(exc).__name__
+    summary = f"{category}: {error_type}"
+    now = time.monotonic()
+
+    should_warn = False
+    with _status_lock:
+        _error_count += 1
+        _last_error = summary
+        total_errors = _error_count
+        cooldown = _warning_cooldown_seconds if cooldown_seconds is None else max(0.0, float(cooldown_seconds))
+        last_warned = _last_warn_monotonic.get(category)
+        if last_warned is None or (now - last_warned) >= cooldown:
+            _last_warn_monotonic[category] = now
+            should_warn = True
+
+    if should_warn:
+        logger.warning(
+            "%s (category=%s, error=%s, total_errors=%d)",
+            message,
+            category,
+            error_type,
+            total_errors,
+        )
+    logger.debug("%s (category=%s)", message, category, exc_info=exc)
+    return should_warn
+
+
+def reset_langfuse_status() -> None:
+    """Reset in-memory telemetry status counters and warning cooldown state (intended for unit tests)."""
+    global _auth_verified, _error_count, _last_error, _warning_cooldown_seconds
+    with _status_lock:
+        _auth_verified = None
+        _error_count = 0
+        _last_error = None
+        _last_warn_monotonic.clear()
+        _warning_cooldown_seconds = DEFAULT_WARNING_COOLDOWN_SECONDS
+
+
+def get_langfuse_status(config: AgentConfig | None = None) -> dict[str, Any]:
+    """Return a sanitized snapshot of Langfuse configuration, startup auth, and runtime error state."""
+    enabled = is_langfuse_configured(config)
+    with _status_lock:
+        return {
+            "enabled": enabled,
+            "auth_verified": _auth_verified,
+            "error_count": _error_count,
+            "last_error": _last_error,
+        }
 
 
 def _resolve_config(config: AgentConfig | None = None) -> AgentConfig | None:
@@ -45,7 +135,11 @@ def _resolve_config(config: AgentConfig | None = None) -> AgentConfig | None:
     try:
         return load_agent_config()
     except Exception as exc:  # noqa: BLE001 - telemetry config errors must never break requests
-        logger.warning("Failed to load agent config for Langfuse: %s", type(exc).__name__, exc_info=True)
+        record_langfuse_error(
+            "config_load",
+            exc,
+            message="Failed to load agent config for Langfuse",
+        )
         return None
 
 
@@ -67,11 +161,17 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
     """Return the process-wide singleton ``Langfuse`` client, or ``None`` if disabled/unavailable."""
     global _client, _client_public_key
 
+    with _lock:
+        if _shutting_down:
+            return None
+
     cfg = _resolve_config(config)
     if cfg is None or not is_langfuse_configured(cfg):
         return None
 
     with _lock:
+        if _shutting_down:
+            return None
         if _client is not None:
             return _client
 
@@ -92,10 +192,10 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             _client_public_key = public_key
             return _client
         except Exception as exc:  # noqa: BLE001 - fail open on telemetry initialization errors
-            logger.warning(
-                "Langfuse client initialization failed; falling back to local tracing only: %s",
-                type(exc).__name__,
-                exc_info=True,
+            record_langfuse_error(
+                "client_init",
+                exc,
+                message="Langfuse client initialization failed; falling back to local tracing only",
             )
             return None
 
@@ -126,10 +226,10 @@ def create_langfuse_handler(
             )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
-        logger.warning(
-            "Langfuse CallbackHandler creation failed; continuing without Langfuse callback: %s",
-            type(exc).__name__,
-            exc_info=True,
+        record_langfuse_error(
+            "callback_handler_init",
+            exc,
+            message="Langfuse CallbackHandler creation failed; continuing without Langfuse callback",
         )
         return None
 
@@ -141,32 +241,37 @@ def verify_langfuse_auth(config: AgentConfig | None = None) -> bool:
     """
     client = get_langfuse_client(config=config)
     if client is None:
+        set_langfuse_auth_verified(False)
         return False
 
     try:
         auth_check = getattr(client, "auth_check", None)
         if not callable(auth_check):
+            set_langfuse_auth_verified(False)
             return False
         ok = bool(auth_check())
+        set_langfuse_auth_verified(ok)
         if ok:
             logger.info("Langfuse authentication verified successfully")
         else:
             logger.warning("Langfuse auth_check returned False; traces may not be exported")
         return ok
     except Exception as exc:  # noqa: BLE001 - startup must never fail on telemetry check
-        logger.warning(
-            "Langfuse startup auth_check failed (continuing fail-open): %s",
-            type(exc).__name__,
-            exc_info=True,
+        set_langfuse_auth_verified(False)
+        record_langfuse_error(
+            "auth_check",
+            exc,
+            message="Langfuse startup auth_check failed (continuing fail-open)",
         )
         return False
 
 
 def flush_and_shutdown() -> None:
-    """Flush pending Langfuse batches and shut down background workers cleanly."""
-    global _client, _client_public_key
+    """Flush pending Langfuse batches, shut down background workers cleanly, and prevent re-init."""
+    global _client, _client_public_key, _shutting_down
 
     with _lock:
+        _shutting_down = True
         client = _client
         _client = None
         _client_public_key = None
@@ -179,19 +284,32 @@ def flush_and_shutdown() -> None:
         if callable(flush_fn):
             flush_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry flush errors
-        logger.warning("Langfuse flush failed during shutdown: %s", type(exc).__name__, exc_info=True)
+        record_langfuse_error(
+            "shutdown_flush",
+            exc,
+            message="Langfuse flush failed during shutdown",
+        )
 
     try:
         shutdown_fn = getattr(client, "shutdown", None)
         if callable(shutdown_fn):
             shutdown_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry shutdown errors
-        logger.warning("Langfuse shutdown failed during shutdown: %s", type(exc).__name__, exc_info=True)
+        record_langfuse_error(
+            "shutdown_close",
+            exc,
+            message="Langfuse shutdown failed during shutdown",
+        )
 
 
 def reset_langfuse_client() -> None:
-    """Reset the cached Langfuse singleton (intended for unit tests)."""
+    """Reset the cached Langfuse singleton, shutdown guard, and telemetry status (intended for unit tests)."""
+    global _shutting_down
+
     flush_and_shutdown()
+    with _lock:
+        _shutting_down = False
+    reset_langfuse_status()
 
 
 def has_active_langfuse_trace(client: Any | None = None) -> bool:
@@ -205,8 +323,12 @@ def has_active_langfuse_trace(client: Any | None = None) -> bool:
             return False
         trace_id = getter()
         return isinstance(trace_id, str) and bool(trace_id.strip())
-    except Exception:  # noqa: BLE001 - fail open on telemetry inspection errors
-        logger.debug("Failed to inspect active Langfuse trace", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry inspection errors
+        record_langfuse_error(
+            "active_trace_check",
+            exc,
+            message="Failed to inspect active Langfuse trace",
+        )
         return False
 
 
@@ -272,8 +394,12 @@ def update_langfuse_observation(
         return
     try:
         update_fn(**kwargs)
-    except Exception:  # noqa: BLE001 - fail open on telemetry update errors
-        logger.debug("Langfuse observation update failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry update errors
+        record_langfuse_error(
+            "observation_update",
+            exc,
+            message="Langfuse observation update failed",
+        )
 
 
 def update_langfuse_trace(
@@ -312,8 +438,12 @@ def update_langfuse_trace(
         return
     try:
         update_trace_fn(**kwargs)
-    except Exception:  # noqa: BLE001 - fail open on telemetry trace update errors
-        logger.debug("Langfuse trace update failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
+        record_langfuse_error(
+            "trace_update",
+            exc,
+            message="Langfuse trace update failed",
+        )
 
 
 @contextmanager
@@ -373,8 +503,12 @@ def langfuse_observation(
     try:
         cm = start_fn(**start_kwargs)
         observation = cm.__enter__()
-    except Exception:  # noqa: BLE001 - fail open on telemetry start errors
-        logger.debug("Failed to start Langfuse observation '%s'", name, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry start errors
+        record_langfuse_error(
+            "observation_start",
+            exc,
+            message=f"Failed to start Langfuse observation '{name}'",
+        )
         cm = None
         observation = None
 
@@ -401,8 +535,12 @@ def langfuse_observation(
         if cm is not None:
             try:
                 cm.__exit__(*exc_info)
-            except Exception:  # noqa: BLE001 - fail open on telemetry exit errors
-                logger.debug("Failed to close Langfuse observation '%s'", name, exc_info=True)
+            except Exception as exc:  # noqa: BLE001 - fail open on telemetry exit errors
+                record_langfuse_error(
+                    "observation_exit",
+                    exc,
+                    message=f"Failed to close Langfuse observation '{name}'",
+                )
 
 
 def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:
@@ -411,7 +549,12 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
         from opentelemetry import context as otel_context
 
         captured = otel_context.get_current()
-    except Exception:  # noqa: BLE001 - fail open when OpenTelemetry context is unavailable
+    except Exception as exc:  # noqa: BLE001 - fail open when OpenTelemetry context is unavailable
+        record_langfuse_error(
+            "otel_context_capture",
+            exc,
+            message="Failed to capture OpenTelemetry context",
+        )
         captured = None
 
     def _wrapped() -> R:
@@ -422,7 +565,12 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
             from opentelemetry import context as otel_context
 
             token = otel_context.attach(captured)
-        except Exception:  # noqa: BLE001 - fail open on context attach errors
+        except Exception as exc:  # noqa: BLE001 - fail open on context attach errors
+            record_langfuse_error(
+                "otel_context_attach",
+                exc,
+                message="Failed to attach OpenTelemetry context in worker thread",
+            )
             token = None
         try:
             return fn(*args, **kwargs)
@@ -432,7 +580,11 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
                     from opentelemetry import context as otel_context
 
                     otel_context.detach(token)
-                except Exception:  # noqa: BLE001 - fail open on context detach errors
-                    logger.debug("Failed to detach OpenTelemetry context in worker thread", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - fail open on context detach errors
+                    record_langfuse_error(
+                        "otel_context_detach",
+                        exc,
+                        message="Failed to detach OpenTelemetry context in worker thread",
+                    )
 
     return _wrapped
