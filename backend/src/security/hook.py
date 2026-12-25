@@ -88,7 +88,7 @@ def mask_profile_value(value: Any) -> Any:
             if len(digits) in range(13, 20) and not stripped.startswith("0"):
                 return REDACTED_CARD
         except Exception:  # noqa: BLE001
-            pass
+            _logger.warning("Fallback CCCD/card check failed in mask_profile_value", exc_info=True)
 
     # Developer tokens / secret keys / passwords / OTPs that supplement the NLP entity model
     masked = _apply_special_patterns(masked)
@@ -127,6 +127,13 @@ class PiiSecurityHook:
             if isinstance(payload, str):
                 return mask_text_local(payload, workspace_id=workspace_id)
             return mask_payload_local(payload, workspace_id=workspace_id)
+
+        _logger.debug(
+            "PII security hook sanitizing payload (target=%s, workspace_id=%s, total_intercepts=%d)",
+            target,
+            workspace_id,
+            self._intercept_count,
+        )
 
         if target == "profile":
             if isinstance(payload, str):

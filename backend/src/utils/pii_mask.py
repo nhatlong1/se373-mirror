@@ -1053,6 +1053,11 @@ def detect_pii(text: str, *, workspace_id: str | None = None) -> list[dict]:
     try:
         spans = _predict_spans_cached(text)
     except Exception:  # noqa: BLE001
+        logger.warning(
+            "PII detection failed (workspace_id=%s); returning empty spans",
+            workspace_id,
+            exc_info=True,
+        )
         return []
     spans = _filter_workspace_public_spans(text, spans, workspace_id)
     return [

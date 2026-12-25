@@ -66,9 +66,11 @@ def restore_logging():
     root = logging.getLogger()
     orig_level = root.level
     orig_handlers = list(root.handlers)
-    tracked_names = ("uvicorn.access", "httpx", "httpcore", "urllib3", "qdrant_client")
+    tracked_names = ("uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpcore", "urllib3", "qdrant_client")
     orig_levels = {name: logging.getLogger(name).level for name in tracked_names}
-    orig_uvicorn_propagate = logging.getLogger("uvicorn.access").propagate
+    uvicorn_names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    orig_uvicorn_propagate = {name: logging.getLogger(name).propagate for name in uvicorn_names}
+    orig_uvicorn_handlers = {name: list(logging.getLogger(name).handlers) for name in uvicorn_names}
     try:
         yield
     finally:
@@ -78,7 +80,12 @@ def restore_logging():
             root.addHandler(h)
         for name, lvl in orig_levels.items():
             logging.getLogger(name).setLevel(lvl)
-        logging.getLogger("uvicorn.access").propagate = orig_uvicorn_propagate
+        for name in uvicorn_names:
+            uv_logger = logging.getLogger(name)
+            uv_logger.propagate = orig_uvicorn_propagate[name]
+            uv_logger.handlers.clear()
+            for h in orig_uvicorn_handlers[name]:
+                uv_logger.addHandler(h)
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +130,13 @@ def test_settings_log_defaults_by_environment_and_debug():
         s = load_settings()
         assert s.log_format == LogFormat.TEXT
         assert s.log_level == "DEBUG"
+
+    # Blank LOG_FORMAT and LOG_LEVEL (e.g. from Compose ${LOG_FORMAT:-}) fall back to defaults
+    env_prod_blank = {**BASE_VALID_OPENAI_ENV, "APP_ENV": "production", "LOG_FORMAT": "", "LOG_LEVEL": "   "}
+    with patch.dict(os.environ, env_prod_blank, clear=True):
+        s = load_settings()
+        assert s.log_format == LogFormat.JSON
+        assert s.log_level == "INFO"
 
 
 @pytest.mark.parametrize(
@@ -275,12 +289,110 @@ def test_request_id_and_workspace_contextvars_propagate_and_reset(restore_loggin
     assert service_records[1]["request_id"] == "req-err-888"
     assert service_records[1]["workspace_id"] == "ws-shop-2"
 
-    # Exactly one access log from core.middleware for /work and zero uvicorn.access entries
+    # Both /work (200) and /boom (500) emit structured access logs from core.middleware; zero uvicorn.access entries
     access_records = [r for r in records if r["logger"] == "core.middleware"]
     uvicorn_records = [r for r in records if r["logger"] == "uvicorn.access"]
-    assert len(access_records) == 1
+    assert len(access_records) == 2
     assert access_records[0]["request_id"] == "req-corr-777"
+    assert "GET /work -> 200" in access_records[0]["message"]
+    assert access_records[1]["request_id"] == "req-err-888"
+    assert "GET /boom -> 500" in access_records[1]["message"]
     assert uvicorn_records == []
+
+
+def test_setup_logging_routes_uvicorn_and_uvicorn_error_to_json_stdout_with_pii_redaction(restore_logging):
+    """setup_logging clears uvicorn and uvicorn.error handlers, enables propagation, and redacts PII on stdout."""
+    stderr_buf = io.StringIO()
+    uvicorn_logger = logging.getLogger("uvicorn")
+    uvicorn_error_logger = logging.getLogger("uvicorn.error")
+    uvicorn_access_logger = logging.getLogger("uvicorn.access")
+
+    # Simulate Uvicorn's default log_config before lifespan calls setup_logging()
+    uvicorn_logger.handlers = [logging.StreamHandler(stderr_buf)]
+    uvicorn_logger.setLevel(logging.INFO)
+    uvicorn_logger.propagate = False
+    uvicorn_error_logger.handlers = [logging.StreamHandler(stderr_buf)]
+    uvicorn_error_logger.setLevel(logging.INFO)
+    uvicorn_error_logger.propagate = False
+    uvicorn_access_logger.handlers = [logging.StreamHandler(stderr_buf)]
+    uvicorn_access_logger.propagate = True
+
+    stdout_buf = io.StringIO()
+    with patch("sys.stdout", stdout_buf):
+        setup_logging(level="INFO", log_format="json")
+
+        assert uvicorn_logger.handlers == []
+        assert uvicorn_logger.level == logging.NOTSET
+        assert uvicorn_logger.propagate is True
+
+        assert uvicorn_error_logger.handlers == []
+        assert uvicorn_error_logger.level == logging.NOTSET
+        assert uvicorn_error_logger.propagate is True
+
+        assert uvicorn_access_logger.handlers == []
+        assert uvicorn_access_logger.propagate is False
+
+        req_tok = request_id_var.set("req-uv-42")
+        try:
+            uvicorn_logger.info("Uvicorn startup for alice@example.com")
+            uvicorn_error_logger.error("ASGI error for phone 0912345678")
+            uvicorn_access_logger.info("should be suppressed")
+        finally:
+            request_id_var.reset(req_tok)
+
+    # Nothing leaked to Uvicorn's old stderr handler
+    assert stderr_buf.getvalue() == ""
+
+    raw_stdout = stdout_buf.getvalue()
+    assert "alice@example.com" not in raw_stdout
+    assert "0912345678" not in raw_stdout
+    assert "should be suppressed" not in raw_stdout
+
+    records = [json.loads(line) for line in raw_stdout.splitlines() if line.strip()]
+    assert len(records) == 2
+
+    assert records[0]["logger"] == "uvicorn"
+    assert records[0]["level"] == "INFO"
+    assert records[0]["request_id"] == "req-uv-42"
+    assert REDACTED_EMAIL in records[0]["message"]
+
+    assert records[1]["logger"] == "uvicorn.error"
+    assert records[1]["level"] == "ERROR"
+    assert records[1]["request_id"] == "req-uv-42"
+    assert REDACTED_PHONE in records[1]["message"]
+
+
+def test_access_log_middleware_logs_500_on_unhandled_exception_and_reraises(restore_logging):
+    """AccessLogMiddleware logs status 500, elapsed ms, and request_id when a route raises an unhandled exception."""
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+
+    @app.get("/explode/{email}")
+    def explode(email: str):
+        raise RuntimeError(f"unexpected crash for {email}")
+
+    buf = io.StringIO()
+    with patch("sys.stdout", buf):
+        setup_logging(level="INFO", log_format="json")
+        client = TestClient(app, raise_server_exceptions=False)
+        res = client.get(
+            "/explode/alice@example.com",
+            headers={HEADER_REQUEST_ID: "req-crash-500"},
+        )
+
+    assert res.status_code == 500
+    assert request_id_var.get() is None
+
+    records = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+    access_records = [r for r in records if r["logger"] == "core.middleware"]
+    assert len(access_records) == 1
+    entry = access_records[0]
+    assert entry["level"] == "INFO"
+    assert entry["request_id"] == "req-crash-500"
+    assert f"GET /explode/{REDACTED_EMAIL} -> 500 (" in entry["message"]
+    assert "ms) [request_id=req-crash-500]" in entry["message"]
+    assert "alice@example.com" not in entry["message"]
 
 
 # ---------------------------------------------------------------------------
