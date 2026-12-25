@@ -1591,3 +1591,124 @@ def test_index_cache_valkey_errors_fail_open(
     idx2 = doc_store.get_index(ws)
     assert [d.doc_id for d in idx2.documents] == ["guide.md"]
     assert corrupt_valkey.delete_calls == 1
+
+
+def test_index_entry_from_manifest_maps_all_fields(doc_store: DocumentStore):
+    """_index_entry_from_manifest projects all nine manifest fields accurately."""
+    from services.knowledge.schemas import DocumentError, DocumentManifest
+
+    doc_key = doc_store.get_doc_key("policies/refund.md")
+    manifest = DocumentManifest(
+        schema_version=1,
+        workspace_id="ws-proj",
+        doc_id="policies/refund.md",
+        doc_key=doc_key,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.STORED,
+        latest_version=3,
+        latest_sha256="latest-hash",
+        active_version=2,
+        active_sha256="active-hash",
+        created_at="2026-12-01T00:00:00+00:00",
+        updated_at="2026-12-02T00:00:00+00:00",
+        source_url="https://example.com/refund",
+        show_quote=False,
+        last_error=DocumentError(stage="index", message="timeout", at="2026-12-02T00:00:00+00:00"),
+    )
+
+    entry = DocumentStore._index_entry_from_manifest(manifest)
+    assert entry == IndexDocumentEntry(
+        doc_id="policies/refund.md",
+        doc_key=doc_key,
+        state=DocumentState.STORED,
+        active_version=2,
+        latest_version=3,
+        updated_at="2026-12-02T00:00:00+00:00",
+        source_url="https://example.com/refund",
+        show_quote=False,
+        has_error=True,
+    )
+
+    manifest.last_error = None
+    assert DocumentStore._index_entry_from_manifest(manifest).has_error is False
+
+
+def test_commit_manifest_change_preserves_write_order_and_modes(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """_commit_manifest_change writes manifest, updates/removes index, then writes audit event."""
+    from services.knowledge.schemas import AuditEventType, DocumentManifest
+
+    ws = "ws-commit-helper"
+    bucket = doc_store.ensure_bucket_exists(ws)
+    doc_key = doc_store.get_doc_key("guide.md")
+    manifest = DocumentManifest(
+        schema_version=1,
+        workspace_id=ws,
+        doc_id="guide.md",
+        doc_key=doc_key,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.ACTIVE,
+        latest_version=2,
+        latest_sha256="sha-v2",
+        active_version=2,
+        active_sha256="sha-v2",
+        created_at="2026-12-01T00:00:00+00:00",
+        updated_at="2026-12-02T00:00:00+00:00",
+        source_url="https://example.com/guide",
+        show_quote=True,
+    )
+
+    put_keys: list[str] = []
+    orig_put = fake_s3.put_object
+
+    def _recording_put(*args, **kwargs):
+        put_keys.append(kwargs["Key"])
+        return orig_put(*args, **kwargs)
+
+    fake_s3.put_object = _recording_put  # type: ignore[method-assign]
+
+    audit_key = doc_store._commit_manifest_change(
+        bucket,
+        ws,
+        manifest,
+        "tester",
+        AuditEventType.INDEX,
+        DocumentState.STORED,
+        sha256="override-sha",
+        detail={"chunk_count": 5},
+    )
+
+    assert put_keys == [
+        doc_store.get_manifest_key(doc_key),
+        doc_store.get_index_key(),
+        audit_key,
+    ]
+    assert [d.doc_id for d in doc_store.get_index(ws).documents] == ["guide.md"]
+    events = doc_store.list_audit_events(ws, "guide.md")
+    assert len(events) == 1
+    assert events[0].sha256 == "override-sha"
+    assert events[0].detail == {"chunk_count": 5}
+
+    # Verify remove_from_index=True preserves write order and removes index entry
+    put_keys.clear()
+    manifest.state = DocumentState.DELETED
+    manifest.updated_at = "2026-12-03T00:00:00+00:00"
+    delete_audit_key = doc_store._commit_manifest_change(
+        bucket,
+        ws,
+        manifest,
+        "tester",
+        AuditEventType.DELETE,
+        DocumentState.RETRACTED,
+        detail={"reason": "cleanup"},
+        remove_from_index=True,
+    )
+
+    assert put_keys == [
+        doc_store.get_manifest_key(doc_key),
+        doc_store.get_index_key(),
+        delete_audit_key,
+    ]
+    assert doc_store.get_index(ws).documents == []

@@ -855,6 +855,97 @@ class DocumentStore:
         )
         return audit_key
 
+    @staticmethod
+    def _index_entry_from_manifest(manifest: DocumentManifest) -> IndexDocumentEntry:
+        """Project a DocumentManifest into its compact DirectoryIndex entry.
+
+        Args:
+            manifest: Source document manifest.
+
+        Returns:
+            IndexDocumentEntry populated with the nine manifest summary fields.
+        """
+        return IndexDocumentEntry(
+            doc_id=manifest.doc_id,
+            doc_key=manifest.doc_key,
+            state=manifest.state,
+            active_version=manifest.active_version,
+            latest_version=manifest.latest_version,
+            updated_at=manifest.updated_at,
+            source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
+        )
+
+    def _commit_manifest_change(
+        self,
+        bucket: str,
+        workspace_id: str,
+        manifest: DocumentManifest,
+        actor: str,
+        event_type: AuditEventType,
+        from_state: DocumentState,
+        *,
+        version: int | None = None,
+        sha256: str | None = None,
+        detail: dict[str, Any] | None = None,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
+        remove_from_index: bool = False,
+    ) -> str:
+        """Persist manifest.json, synchronize index.json, and write an AuditEvent in order.
+
+        Args:
+            bucket: Workspace S3 bucket name.
+            workspace_id: Tenant workspace identifier.
+            manifest: Updated document manifest to persist.
+            actor: Identity of the actor performing the transition.
+            event_type: Lifecycle audit event type to record.
+            from_state: Pre-transition document lifecycle state.
+            version: Optional audit event version override; defaults to ``manifest.active_version``.
+            sha256: Optional audit event content digest override; defaults to ``manifest.active_sha256``.
+            detail: Optional audit event detail payload.
+            update_index: Whether to immediately upsert into S3 index.json when not removing.
+            index_entry_collector: Optional callback receiving the projected index entry for batching.
+            remove_from_index: When True, remove the document entry from index.json instead of upserting.
+
+        Returns:
+            S3 object key of the written audit event.
+        """
+        self._s3.put_object(
+            Bucket=bucket,
+            Key=self.get_manifest_key(manifest.doc_key),
+            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+            ContentType="application/json",
+        )
+
+        if remove_from_index:
+            self._remove_index_entry(bucket, workspace_id, manifest.doc_key, manifest.updated_at)
+        else:
+            entry = self._index_entry_from_manifest(manifest)
+            self._record_index_entry(
+                bucket,
+                workspace_id,
+                entry,
+                manifest.updated_at,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
+            )
+
+        audit_event = AuditEvent(
+            event_id=str(uuid4()),
+            at=manifest.updated_at,
+            actor=actor,
+            doc_id=manifest.doc_id,
+            event=event_type,
+            from_state=from_state,
+            to_state=manifest.state,
+            version=manifest.active_version if version is None else version,
+            sha256=manifest.active_sha256 if sha256 is None else sha256,
+            detail=detail or {},
+        )
+        return self._write_audit_event(bucket, manifest.doc_key, audit_event)
+
     def check_ingest_candidate(
         self,
         workspace_id: str,
@@ -892,34 +983,13 @@ class DocumentStore:
                 manifest_has_error = manifest.last_error is not None
                 if not update_index:
                     if index_entry_collector is not None:
-                        entry = IndexDocumentEntry(
-                            doc_id=manifest.doc_id,
-                            doc_key=manifest.doc_key,
-                            state=manifest.state,
-                            active_version=manifest.active_version,
-                            latest_version=manifest.latest_version,
-                            updated_at=manifest.updated_at,
-                            source_url=manifest.source_url,
-                            show_quote=manifest.show_quote,
-                            has_error=manifest_has_error,
-                        )
-                        index_entry_collector(entry)
+                        index_entry_collector(self._index_entry_from_manifest(manifest))
                 else:
                     index = self.get_index(workspace_id)
                     existing = next((e for e in index.documents if e.doc_key == doc_key), None)
                     if existing is None or existing.state != manifest.state or existing.has_error != manifest_has_error:
                         bucket = self.ensure_bucket_exists(workspace_id)
-                        entry = IndexDocumentEntry(
-                            doc_id=manifest.doc_id,
-                            doc_key=manifest.doc_key,
-                            state=manifest.state,
-                            active_version=manifest.active_version,
-                            latest_version=manifest.latest_version,
-                            updated_at=manifest.updated_at,
-                            source_url=manifest.source_url,
-                            show_quote=manifest.show_quote,
-                            has_error=manifest_has_error,
-                        )
+                        entry = self._index_entry_from_manifest(manifest)
                         self._record_index_entry(
                             bucket,
                             workspace_id,
@@ -992,17 +1062,7 @@ class DocumentStore:
             and version == existing_manifest.latest_version
             and existing_manifest.latest_sha256 == file_sha256
         ):
-            entry = IndexDocumentEntry(
-                doc_id=norm_doc_id,
-                doc_key=doc_key,
-                state=existing_manifest.state,
-                active_version=existing_manifest.active_version,
-                latest_version=existing_manifest.latest_version,
-                updated_at=existing_manifest.updated_at,
-                source_url=existing_manifest.source_url,
-                show_quote=existing_manifest.show_quote,
-                has_error=existing_manifest.last_error is not None,
-            )
+            entry = self._index_entry_from_manifest(existing_manifest)
             self._record_index_entry(
                 bucket,
                 workspace_id,
@@ -1107,48 +1167,20 @@ class DocumentStore:
             source_url=resolved_source_url,
             show_quote=resolved_show_quote,
         )
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=manifest_key,
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        # 4. Write index.json
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=to_state,
-            active_version=version,
-            latest_version=version,
-            updated_at=now_iso,
-            source_url=resolved_source_url,
-            show_quote=resolved_show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._record_index_entry(
+        # 3-5. Write mutable manifest.json, update index.json, and write append-only audit event
+        audit_key = self._commit_manifest_change(
             bucket,
             workspace_id,
-            entry,
-            now_iso,
-            update_index=update_index,
-            index_entry_collector=index_entry_collector,
-        )
-
-        # 5. Write append-only audit event
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.INGEST,
-            from_state=from_state,
-            to_state=to_state,
+            manifest,
+            actor,
+            AuditEventType.INGEST,
+            from_state,
             version=version,
             sha256=file_sha256,
             detail=extra_metadata or {},
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
         )
-        audit_key = self._write_audit_event(bucket, doc_key, audit_event)
 
         logger.info(
             "Stored document version %d at %s/%s (manifest: %s, audit: %s)",
@@ -1224,53 +1256,24 @@ class DocumentStore:
             ContentType="application/json",
         )
 
-        # Update manifest.json
+        # Update manifest.json, index.json, and emit audit event
         manifest.state = DocumentState.ACTIVE
         manifest.indexed_version = version
         manifest.last_error = None
         manifest.updated_at = now_iso
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        # Update index.json
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=DocumentState.ACTIVE,
-            active_version=manifest.active_version,
-            latest_version=manifest.latest_version,
-            updated_at=now_iso,
-            source_url=manifest.source_url,
-            show_quote=manifest.show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._record_index_entry(
+        self._commit_manifest_change(
             bucket,
             workspace_id,
-            entry,
-            now_iso,
-            update_index=update_index,
-            index_entry_collector=index_entry_collector,
-        )
-
-        # Emit audit event
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.INDEX,
-            from_state=from_state,
-            to_state=DocumentState.ACTIVE,
+            manifest,
+            actor,
+            AuditEventType.INDEX,
+            from_state,
             version=version,
             sha256=meta.sha256,
             detail={"chunk_count": chunk_count},
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
         )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
             "Document '%s' transitioned to ACTIVE (version=%d, chunks=%d, ws=%s)",
             norm_doc_id,
@@ -1326,46 +1329,18 @@ class DocumentStore:
             at=now_iso,
         )
         manifest.updated_at = now_iso
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=DocumentState.STORED,
-            active_version=manifest.active_version,
-            latest_version=manifest.latest_version,
-            updated_at=now_iso,
-            source_url=manifest.source_url,
-            show_quote=manifest.show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._record_index_entry(
+        self._commit_manifest_change(
             bucket,
             workspace_id,
-            entry,
-            now_iso,
+            manifest,
+            actor,
+            AuditEventType.INDEX_FAILED,
+            from_state,
+            version=version,
+            detail={"error": error_message},
             update_index=update_index,
             index_entry_collector=index_entry_collector,
         )
-
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.INDEX_FAILED,
-            from_state=from_state,
-            to_state=DocumentState.STORED,
-            version=version,
-            sha256=manifest.active_sha256,
-            detail={"error": error_message},
-        )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.warning(
             "Document '%s' recorded INDEX_FAILED (version=%d, ws=%s): %s",
             norm_doc_id,
@@ -1435,34 +1410,13 @@ class DocumentStore:
         manifest.last_error = None
         manifest.updated_at = now_iso
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=DocumentState.STORED,
-            active_version=target_version,
-            latest_version=manifest.latest_version,
-            updated_at=now_iso,
-            source_url=manifest.source_url,
-            show_quote=manifest.show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
-
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.ROLLBACK,
-            from_state=from_state,
-            to_state=DocumentState.STORED,
+        self._commit_manifest_change(
+            bucket,
+            workspace_id,
+            manifest,
+            actor,
+            AuditEventType.ROLLBACK,
+            from_state,
             version=target_version,
             sha256=meta.sha256,
             detail={
@@ -1470,7 +1424,6 @@ class DocumentStore:
                 "previous_active_version": prev_active,
             },
         )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
             "Document '%s' rollback to version %d (ws=%s, actor=%s)",
             norm_doc_id,
@@ -1523,39 +1476,15 @@ class DocumentStore:
         manifest.last_error = None
         manifest.updated_at = now_iso
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=DocumentState.RETRACTED,
-            active_version=manifest.active_version,
-            latest_version=manifest.latest_version,
-            updated_at=now_iso,
-            source_url=manifest.source_url,
-            show_quote=manifest.show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
-
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.RETRACT,
-            from_state=from_state,
-            to_state=DocumentState.RETRACTED,
-            version=manifest.active_version,
-            sha256=manifest.active_sha256,
+        self._commit_manifest_change(
+            bucket,
+            workspace_id,
+            manifest,
+            actor,
+            AuditEventType.RETRACT,
+            from_state,
             detail={"reason": reason},
         )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
             "Document '%s' transitioned to RETRACTED (ws=%s, actor=%s)",
             norm_doc_id,
@@ -1624,28 +1553,16 @@ class DocumentStore:
         manifest.deleted_by = actor
         manifest.updated_at = now_iso
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        self._remove_index_entry(bucket, workspace_id, doc_key, now_iso)
-
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.DELETE,
-            from_state=from_state,
-            to_state=DocumentState.DELETED,
-            version=manifest.active_version,
-            sha256=manifest.active_sha256,
+        self._commit_manifest_change(
+            bucket,
+            workspace_id,
+            manifest,
+            actor,
+            AuditEventType.DELETE,
+            from_state,
             detail={"reason": reason},
+            remove_from_index=True,
         )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
             "Document '%s' transitioned to DELETED (ws=%s, actor=%s)",
             norm_doc_id,
@@ -1881,19 +1798,7 @@ class DocumentStore:
             if manifest is not None and manifest.state != DocumentState.DELETED:
                 if manifests_out is not None:
                     manifests_out[manifest.doc_key] = manifest
-                entries.append(
-                    IndexDocumentEntry(
-                        doc_id=manifest.doc_id,
-                        doc_key=manifest.doc_key,
-                        state=manifest.state,
-                        active_version=manifest.active_version,
-                        latest_version=manifest.latest_version,
-                        updated_at=manifest.updated_at,
-                        source_url=manifest.source_url,
-                        show_quote=manifest.show_quote,
-                        has_error=manifest.last_error is not None,
-                    )
-                )
+                entries.append(self._index_entry_from_manifest(manifest))
 
         entries.sort(key=lambda e: e.doc_id)
         now_iso = datetime.now(UTC).isoformat()
@@ -1954,51 +1859,23 @@ class DocumentStore:
         manifest.show_quote = next_show_quote
         manifest.updated_at = now_iso
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_manifest_key(doc_key),
-            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-
-        entry = IndexDocumentEntry(
-            doc_id=norm_doc_id,
-            doc_key=doc_key,
-            state=manifest.state,
-            active_version=manifest.active_version,
-            latest_version=manifest.latest_version,
-            updated_at=now_iso,
-            source_url=next_url,
-            show_quote=next_show_quote,
-            has_error=manifest.last_error is not None,
-        )
-        self._record_index_entry(
+        self._commit_manifest_change(
             bucket,
             workspace_id,
-            entry,
-            now_iso,
-            update_index=update_index,
-            index_entry_collector=index_entry_collector,
-        )
-
-        audit_event = AuditEvent(
-            event_id=str(uuid4()),
-            at=now_iso,
-            actor=actor,
-            doc_id=norm_doc_id,
-            event=AuditEventType.UPDATE_METADATA,
-            from_state=manifest.state,
-            to_state=manifest.state,
+            manifest,
+            actor,
+            AuditEventType.UPDATE_METADATA,
+            manifest.state,
             version=max(manifest.active_version, 1),
-            sha256=manifest.active_sha256,
             detail={
                 "source_url": next_url,
                 "previous_source_url": prev_url,
                 "show_quote": next_show_quote,
                 "previous_show_quote": prev_show_quote,
             },
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
         )
-        self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
             "Updated metadata for document '%s' (ws=%s, actor=%s, source_url=%s, show_quote=%s)",
             norm_doc_id,
