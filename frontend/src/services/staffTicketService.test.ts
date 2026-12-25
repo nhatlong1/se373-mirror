@@ -123,4 +123,33 @@ describe("StaffTicketService", () => {
     expect(secondParams.get("limit")).toBe("50");
     expect(secondParams.get("offset")).toBe("50");
   });
+
+  it("forwards AbortSignal to fetch in listTickets", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tickets: [],
+        total: 0,
+        counts: {},
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const controller = new AbortController();
+    const service = new StaffTicketService(false);
+    await service.listTickets("moc-mien-florist", { search: "hoa" }, { signal: controller.signal });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.signal).toBe(controller.signal);
+  });
+
+  it("rejects with AbortError in mock mode when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const service = new StaffTicketService(true);
+    await expect(
+      service.listTickets("moc-mien-florist", {}, { signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
 });

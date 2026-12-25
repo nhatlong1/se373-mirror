@@ -36,7 +36,15 @@ import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 type InboxTab = "tickets" | "reviews";
 const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
 const TICKET_PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 300;
 const emptySubscribe = () => () => {};
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
 
 function isInboxTab(value: string | null): value is InboxTab {
   return value === "tickets" || value === "reviews";
@@ -145,6 +153,8 @@ function StaffInboxContent({
   const [statusFilter, setStatusFilter] = useState<TicketStatus | null>(null);
   const [priorityFilter, setPriorityFilter] = useState<TicketPriority | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState("");
+  const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const reviewSearchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -154,6 +164,7 @@ function StaffInboxContent({
   const [totalTickets, setTotalTickets] = useState(0);
   const [counts, setCounts] = useState<Partial<Record<TicketStatus, number>>>({});
   const listReqSeqRef = useRef(0);
+  const listAbortControllerRef = useRef<AbortController | null>(null);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const selectedTicketIdRef = useRef<string | null>(null);
   const [detailResponse, setDetailResponse] = useState<StaffTicketDetailResponse | null>(null);
@@ -218,9 +229,28 @@ function StaffInboxContent({
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [activeTab]);
 
+  const clearPendingSearchDebounce = () => {
+    if (searchDebounceTimerRef.current !== null) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceTimerRef.current !== null) {
+        clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleWorkspaceChange = (ws: string) => {
+    clearPendingSearchDebounce();
     setCurrentWorkspace(ws);
     authService.setActiveWorkspaceId(ws);
+    setSearchTerm("");
+    setDebouncedSearchTerm("");
     setOffset(0);
     setTotalTickets(0);
     setSelectedTicketId(null);
@@ -241,7 +271,17 @@ function StaffInboxContent({
 
   const handleSearchChange = (search: string) => {
     setSearchTerm(search);
-    setOffset(0);
+    clearPendingSearchDebounce();
+    if (search === "") {
+      setDebouncedSearchTerm("");
+      setOffset(0);
+      return;
+    }
+    searchDebounceTimerRef.current = setTimeout(() => {
+      searchDebounceTimerRef.current = null;
+      setDebouncedSearchTerm(search);
+      setOffset(0);
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const handlePageChange = (nextOffset: number) => {
@@ -382,17 +422,27 @@ function StaffInboxContent({
     (options?: { silent?: boolean }) => {
       if (!currentWorkspace) return Promise.resolve<StaffTicketSummary[] | undefined>(undefined);
       const silent = options?.silent ?? false;
+      if (silent && listAbortControllerRef.current !== null) {
+        return Promise.resolve<StaffTicketSummary[] | undefined>(undefined);
+      }
+      listAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      listAbortControllerRef.current = controller;
       const seq = ++listReqSeqRef.current;
       return staffTicketService
-        .listTickets(currentWorkspace, {
-          status: statusFilter,
-          priority: priorityFilter,
-          search: searchTerm,
-          limit: TICKET_PAGE_SIZE,
-          offset,
-        })
+        .listTickets(
+          currentWorkspace,
+          {
+            status: statusFilter,
+            priority: priorityFilter,
+            search: debouncedSearchTerm,
+            limit: TICKET_PAGE_SIZE,
+            offset,
+          },
+          { signal: controller.signal }
+        )
         .then((res) => {
-          if (seq !== listReqSeqRef.current) return undefined;
+          if (controller.signal.aborted || seq !== listReqSeqRef.current) return undefined;
           const resolvedTotal = typeof res.total === "number" ? res.total : res.tickets.length;
           const lastValidOffset =
             resolvedTotal > 0
@@ -435,7 +485,9 @@ function StaffInboxContent({
           return res.tickets;
         })
         .catch((err: unknown) => {
-          if (seq !== listReqSeqRef.current) return undefined;
+          if (controller.signal.aborted || isAbortError(err) || seq !== listReqSeqRef.current) {
+            return undefined;
+          }
           if (!silent) {
             const message = err instanceof Error ? err.message : "Không thể tải danh sách ticket";
             setListError(message);
@@ -444,13 +496,21 @@ function StaffInboxContent({
           return [] as StaffTicketSummary[];
         })
         .finally(() => {
+          if (listAbortControllerRef.current === controller) {
+            listAbortControllerRef.current = null;
+          }
           if (seq === listReqSeqRef.current && !silent) {
             setIsLoadingList(false);
           }
         });
     },
-    [currentWorkspace, statusFilter, priorityFilter, searchTerm, offset]
+    [currentWorkspace, statusFilter, priorityFilter, debouncedSearchTerm, offset]
   );
+
+  const fetchTicketsRef = useRef(fetchTicketsAsync);
+  useEffect(() => {
+    fetchTicketsRef.current = fetchTicketsAsync;
+  }, [fetchTicketsAsync]);
 
   const loadTickets = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -465,7 +525,7 @@ function StaffInboxContent({
   );
 
   const ticketListKey = currentWorkspace
-    ? `${currentWorkspace}\0${statusFilter ?? ""}\0${priorityFilter ?? ""}\0${searchTerm}\0${offset}`
+    ? `${currentWorkspace}\0${statusFilter ?? ""}\0${priorityFilter ?? ""}\0${debouncedSearchTerm}\0${offset}`
     : "";
   const [prevTicketListKey, setPrevTicketListKey] = useState("");
   if (ticketListKey && prevTicketListKey !== ticketListKey) {
@@ -517,18 +577,24 @@ function StaffInboxContent({
   // Initial load and filter change
   useEffect(() => {
     void fetchTicketsAsync();
+    return () => {
+      if (listAbortControllerRef.current) {
+        listAbortControllerRef.current.abort();
+        listAbortControllerRef.current = null;
+      }
+    };
   }, [fetchTicketsAsync]);
 
-  // Silent background polling every 15s for the ticket list, paused while tab is hidden or submitting.
+  // Silent background polling every 15s for the ticket list, guarded against hidden tab, submissions, and overlapping fetches.
   useEffect(() => {
     if (!currentWorkspace || activeTab !== "tickets") return;
-    const timer = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      if (isSubmittingRef.current) return;
-      void fetchTicketsAsync({ silent: true });
+    return startVisibilityGuardedPoll(() => {
+      if (isSubmittingRef.current || listAbortControllerRef.current !== null) {
+        return;
+      }
+      return fetchTicketsRef.current({ silent: true });
     }, 15000);
-    return () => clearInterval(timer);
-  }, [currentWorkspace, activeTab, fetchTicketsAsync]);
+  }, [currentWorkspace, activeTab]);
 
   // When selected ticket changes
   useEffect(() => {
