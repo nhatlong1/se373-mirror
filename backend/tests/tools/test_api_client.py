@@ -263,3 +263,79 @@ def test_client_allows_loopback_when_opt_in_enabled(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_request_records_latency_ms_and_logs_2xx_and_4xx(caplog):
+    import logging
+
+    api_ok, _ = client_with(lambda req, n: httpx.Response(200, json={"status": "ok"}))
+    with caplog.at_level(logging.INFO, logger="tools.api_client"):
+        caplog.clear()
+        resp_ok = api_ok.get("/meta")
+    assert resp_ok.ok is True
+    assert resp_ok.latency_ms is not None and resp_ok.latency_ms >= 0.0
+    info_recs = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert any("HTTP 200" in r.getMessage() and "latency_ms=" in r.getMessage() for r in info_recs)
+    assert any(getattr(r, "latency_ms", None) == resp_ok.latency_ms for r in info_recs)
+
+    api_4xx, _ = client_with(
+        lambda req, n: httpx.Response(401, json={"error": {"code": "UNAUTHORIZED", "message": "Invalid key"}})
+    )
+    with caplog.at_level(logging.INFO, logger="tools.api_client"):
+        caplog.clear()
+        resp_4xx = api_4xx.post("/get_order", {"order_code": "MM1"}, idempotent=True)
+    assert resp_4xx.ok is False and resp_4xx.status_code == 401
+    assert resp_4xx.latency_ms is not None and resp_4xx.latency_ms >= 0.0
+    warn_recs = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "HTTP 401" in r.getMessage() and "UNAUTHORIZED" in r.getMessage() and "latency_ms=" in r.getMessage()
+        for r in warn_recs
+    )
+
+
+def test_request_creates_fail_open_langfuse_observation(monkeypatch):
+    from contextlib import contextmanager
+
+    started_spans: list[dict] = []
+    updated_spans: list[dict] = []
+
+    class FakeObservation:
+        def update(self, **kwargs):
+            updated_spans.append(kwargs)
+
+    class FakeLangfuseClient:
+        def get_current_trace_id(self):
+            return "trace-123"
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            started_spans.append(kwargs)
+            yield FakeObservation()
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: FakeLangfuseClient())
+
+    api, _ = client_with(lambda req, n: httpx.Response(200, json={"ok": True}))
+    resp = api.get("/meta")
+    assert resp.ok is True
+    assert len(started_spans) == 1
+    assert started_spans[0]["name"] == "business_api.GET"
+    assert started_spans[0]["as_type"] == "span"
+    assert started_spans[0]["input"] == {"method": "GET", "path": "/meta"}
+    assert len(updated_spans) == 1
+    assert updated_spans[0]["output"]["ok"] is True
+    assert updated_spans[0]["output"]["status_code"] == 200
+    assert updated_spans[0]["output"]["attempts"] == 1
+    assert updated_spans[0]["output"]["latency_ms"] == resp.latency_ms
+
+    # Fail-open: Langfuse raising must not break BusinessApiClient.request
+    class BrokenLangfuseClient:
+        def get_current_trace_id(self):
+            return "trace-123"
+
+        def start_as_current_observation(self, **kwargs):
+            raise RuntimeError("langfuse telemetry outage")
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: BrokenLangfuseClient())
+    resp2 = api.get("/meta")
+    assert resp2.ok is True
+    assert resp2.latency_ms is not None and resp2.latency_ms >= 0.0

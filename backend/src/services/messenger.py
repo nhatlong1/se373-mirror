@@ -349,11 +349,27 @@ def _post(
     while True:
         try:
             return http.post(path, json=body, headers=_auth(token))
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             if attempt >= retries:
                 raise
             attempt += 1
-            time.sleep(backoff_seconds * attempt)
+            delay = backoff_seconds * attempt
+            logger.warning(
+                "Messenger Send API %s on %s (retry %d/%d in %.2fs)",
+                type(exc).__name__,
+                path,
+                attempt,
+                retries,
+                delay,
+                extra={
+                    "path": path,
+                    "attempt": attempt,
+                    "max_retries": retries,
+                    "error_type": type(exc).__name__,
+                    "backoff_seconds": delay,
+                },
+            )
+            time.sleep(delay)
 
 
 def _deliver(workspace_id: str, psid: str, text: str, client: httpx.Client | None) -> SendOutcome:
@@ -504,14 +520,20 @@ def _record(
         logger.warning("Cannot log the Messenger send: %s", exc)
     logger.log(
         logging.INFO if outcome.sent else logging.WARNING,
-        "Messenger %s to …%s in %s (run=%s ref=%s): %s%s",
+        "Messenger %s to …%s in %s (run=%s ref=%s latency_ms=%.1f): %s%s",
         kind,
         psid[-4:],
         workspace_id,
         run_id,
         ref,
+        outcome.latency_ms,
         outcome.status,
         f" {outcome.reason}: {outcome.detail}" if outcome.reason else "",
+        extra={
+            "latency_ms": outcome.latency_ms,
+            "delivery_status": str(outcome.status),
+            "delivery_kind": str(kind),
+        },
     )
     if run_id:
         _trace(workspace_id, psid, kind, outcome, run_id, chars, at)

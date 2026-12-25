@@ -103,9 +103,8 @@ def test_tool_result_shows_attempts_only_when_retried():
     args = GetOrderIn(order_code="MM10131", phone="0393826437")
     for attempts, expected in ((3, 3), (1, None)):
         svc.workspace = type("W", (), {"api": _Api(ApiResponse(ok=True, data={}, attempts=attempts))})()
-        svc._api_attempts = 0
-        svc._call(Endpoint.GET_ORDER, args)
-        assert svc._with_attempts(ToolResult(status="ok", message="m")).attempts == expected
+        resp = svc._call(Endpoint.GET_ORDER, args)
+        assert svc._with_attempts(ToolResult(status="ok", message="m"), resp.attempts).attempts == expected
     assert "attempts" not in ToolResult(status="ok", message="m").dump()  # the LLM sees no new field normally
 
 

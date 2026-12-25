@@ -80,3 +80,69 @@ def test_uc03_agent_tool_execution_loop():
     assert "350.000đ" in result["reply"]
     assert result["tool_calls_count"] == 1
     assert len(result["messages"]) >= 3  # System + Human + AI + Tool + AI
+
+
+def test_uc03_agent_finalizes_partial_trace_on_bound_llm_exception():
+    import pytest
+
+    from observability.storage import get_workspace_traces
+    from observability.trace_writer import flush_trace_writer
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+
+    # Step 1: tool call succeeds; Step 2: bound_llm.invoke crashes mid-loop
+    mock_bound.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "check_stock",
+                    "args": {"query": "hoa hồng"},
+                    "id": "call_partial_1",
+                }
+            ],
+        ),
+        RuntimeError("mid-loop LLM crash"),
+    ]
+
+    agent = UC03Agent(workspace_id="moc-mien-florist", llm=mock_llm)
+    with pytest.raises(RuntimeError, match="mid-loop LLM crash"):
+        agent.run("Tiệm còn hoa hồng không?", session_id="sess-bound-err")
+
+    flush_trace_writer()
+    traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist")
+    err_traces = [t for t in traces if t.get("conversation_id") == "sess-bound-err"]
+    assert len(err_traces) == 1
+    saved = err_traces[0]
+    assert saved["status"] == "error"
+    assert "mid-loop LLM crash" in (saved.get("error") or "")
+    assert any(tc.get("tool_name") == "check_stock" for tc in saved.get("tool_calls") or [])
+
+
+def test_uc03_agent_finalizes_trace_on_final_llm_invoke_exception():
+    import pytest
+
+    from observability.storage import get_workspace_traces
+    from observability.trace_writer import flush_trace_writer
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+
+    # bound_llm returns empty content with no tool_calls -> triggers self.llm.invoke fallback
+    mock_bound.invoke.return_value = AIMessage(content="", tool_calls=[])
+    mock_llm.invoke.side_effect = RuntimeError("final reply LLM crash")
+
+    agent = UC03Agent(workspace_id="moc-mien-florist", llm=mock_llm)
+    with pytest.raises(RuntimeError, match="final reply LLM crash"):
+        agent.run("Xin chào", session_id="sess-final-err")
+
+    flush_trace_writer()
+    traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist")
+    err_traces = [t for t in traces if t.get("conversation_id") == "sess-final-err"]
+    assert len(err_traces) == 1
+    saved = err_traces[0]
+    assert saved["status"] == "error"
+    assert "final reply LLM crash" in (saved.get("error") or "")
