@@ -103,7 +103,12 @@ class KnowledgeService:
             ValueError: If the supplied pipeline is in dry-run mode.
         """
         self._gate = gate or AdmissionGate()
-        self._pipeline = pipeline or IngestionPipeline(embedding_limit=self._gate.embed_limit)
+        pool_workers = max_workers or max(self._gate.global_limit, 10)
+        query_pool_workers = query_max_workers or max(self._gate.global_limit, 10)
+        self._pipeline = pipeline or IngestionPipeline(
+            document_store=DocumentStore(max_pool_connections=pool_workers + query_pool_workers),
+            embedding_limit=self._gate.embed_limit,
+        )
         if self._pipeline.dry_run:
             raise ValueError("KnowledgeService requires an active IngestionPipeline (dry_run mode is not supported).")
         # Document store, vector store, and embedder cannot be None if the pipeline is active
@@ -122,13 +127,11 @@ class KnowledgeService:
 
         self._operations = operations or OperationsRegistry()
 
-        pool_workers = max_workers or max(self._gate.global_limit, 10)
         self._max_workers = pool_workers
         self._executor = ThreadPoolExecutor(
             max_workers=pool_workers,
             thread_name_prefix=thread_name_prefix,
         )
-        query_pool_workers = query_max_workers or max(self._gate.global_limit, 10)
         self._query_executor = ThreadPoolExecutor(
             max_workers=query_pool_workers,
             thread_name_prefix=f"{thread_name_prefix}-query",
@@ -725,7 +728,7 @@ class KnowledgeService:
             DirectoryIndex describing the workspace documents.
         """
         return await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             self.document_store.get_index,
             workspace_id,
         )
@@ -742,7 +745,7 @@ class KnowledgeService:
         """
         doc_key = self.document_store.get_doc_key(doc_id)
         return await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             self.document_store.get_manifest,
             workspace_id,
             doc_key,
@@ -782,7 +785,7 @@ class KnowledgeService:
             return {}
 
         bucket_exists = await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             self.document_store.is_bucket_exists,
             workspace_id,
         )
@@ -795,7 +798,7 @@ class KnowledgeService:
             doc_key = self.document_store.get_doc_key(norm_doc_id)
             async with semaphore:
                 err = await self._run_in_executor(
-                    self._executor,
+                    self._query_executor,
                     partial(
                         self.document_store.get_document_error,
                         workspace_id,
@@ -868,7 +871,7 @@ class KnowledgeService:
 
         doc_key = self.document_store.get_doc_key(doc_id)
         return await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             partial(
                 self.document_store.list_version_metadata,
                 workspace_id,
@@ -895,7 +898,7 @@ class KnowledgeService:
             Raw content bytes of the requested version.
         """
         return await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             self.document_store.read_version_content,
             workspace_id,
             doc_id,
@@ -920,7 +923,7 @@ class KnowledgeService:
             Chronologically ordered list of up to ``limit`` recent AuditEvent records.
         """
         return await self._run_in_executor(
-            self._executor,
+            self._query_executor,
             partial(
                 self.document_store.list_audit_events,
                 workspace_id,

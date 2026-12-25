@@ -1038,3 +1038,127 @@ async def test_ingest_directory_flushes_partial_batch_on_failure_and_cancellatio
     # Even though cancelled mid-batch, 01_first.md was flushed to index.json in finally
     flushed_ids = {d.doc_id: d.state for d in store_cancel.get_index(ws_cancel).documents}
     assert flushed_ids.get("01_first.md") == DocumentState.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_saturated_ingestion_executor_does_not_block_reads(
+    mock_pipeline: MagicMock,
+):
+    """Saturating self._executor must not block any of the six KnowledgeService read methods."""
+    import threading
+
+    from services.knowledge.schemas import AuditEvent, DocumentError
+
+    store = mock_pipeline.document_store
+    index_obj = store.get_index.return_value
+    manifest_obj = store.get_manifest.return_value
+    versions_obj = store.list_version_metadata.return_value
+    content_bytes = store.read_version_content.return_value
+    err_obj = DocumentError(stage="index", message="Embed failed", at="2026-11-07T00:00:00Z")
+    audit_events = [
+        AuditEvent(
+            event_id="evt-1",
+            at="2026-11-07T00:00:00Z",
+            event="ingest",
+            actor="tester",
+            doc_id="doc1.md",
+            from_state=DocumentState.NONE,
+            to_state=DocumentState.ACTIVE,
+            version=1,
+            sha256="abc123hash",
+        )
+    ]
+
+    recorded_threads: dict[str, list[str]] = {
+        "get_index": [],
+        "get_manifest": [],
+        "is_bucket_exists": [],
+        "get_document_error": [],
+        "list_version_metadata": [],
+        "read_version_content": [],
+        "list_audit_events": [],
+    }
+    lock = threading.Lock()
+
+    def _track(name: str, return_value):
+        def _fn(*args, **kwargs):
+            with lock:
+                recorded_threads[name].append(threading.current_thread().name)
+            return return_value
+
+        return _fn
+
+    store.get_index.side_effect = _track("get_index", index_obj)
+    store.get_manifest.side_effect = _track("get_manifest", manifest_obj)
+    store.is_bucket_exists.side_effect = _track("is_bucket_exists", True)
+    store.get_document_error.side_effect = _track("get_document_error", err_obj)
+    store.list_version_metadata.side_effect = _track("list_version_metadata", versions_obj)
+    store.read_version_content.side_effect = _track("read_version_content", content_bytes)
+    store.list_audit_events.side_effect = _track("list_audit_events", audit_events)
+
+    pool_size = 2
+    workers_entered = threading.Barrier(pool_size + 1)
+    release_ingestion = threading.Event()
+
+    def _blocking_worker() -> None:
+        workers_entered.wait(timeout=2.0)
+        release_ingestion.wait(timeout=5.0)
+
+    service = KnowledgeService(pipeline=mock_pipeline, max_workers=pool_size, query_max_workers=2)
+    blocking_futures: list[asyncio.Future[None]] = []
+    try:
+        blocking_futures = [service._run_in_executor(service._executor, _blocking_worker) for _ in range(pool_size)]
+        # Wait until every ingestion worker thread is occupied
+        await asyncio.to_thread(workers_entered.wait, 2.0)
+
+        # All six read methods must complete promptly on kb-worker-query threads
+        assert await asyncio.wait_for(service.list_documents("ws-test"), timeout=1.0) == index_obj
+        assert await asyncio.wait_for(service.get_document("ws-test", "doc1.md"), timeout=1.0) == manifest_obj
+        assert await asyncio.wait_for(service.get_document_errors("ws-test", ["doc1.md"]), timeout=1.0) == {
+            "doc1.md": err_obj
+        }
+        assert await asyncio.wait_for(service.list_versions("ws-test", "doc1.md"), timeout=1.0) == versions_obj
+        assert await asyncio.wait_for(service.read_version("ws-test", "doc1.md", 1), timeout=1.0) == content_bytes
+        assert await asyncio.wait_for(service.list_audit_events("ws-test", "doc1.md"), timeout=1.0) == audit_events
+
+        for op_name, thread_names in recorded_threads.items():
+            assert thread_names, f"Expected {op_name} to be invoked"
+            assert all(t.startswith("kb-worker-query") for t in thread_names), (
+                f"Expected {op_name} to run on kb-worker-query threads, got {thread_names}"
+            )
+    finally:
+        release_ingestion.set()
+        if blocking_futures:
+            await asyncio.gather(*blocking_futures, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_default_document_store_s3_pool_sized_for_both_executors():
+    """KnowledgeService sizes the default DocumentStore S3 pool to pool_workers + query_pool_workers."""
+    from services.knowledge.document_store import DocumentStore
+
+    async with KnowledgeService() as default_service:
+        assert default_service.document_store.max_pool_connections == 20
+        assert default_service.document_store._s3.meta.config.max_pool_connections == 20
+
+    async with KnowledgeService(max_workers=12, query_max_workers=14) as custom_service:
+        assert custom_service.document_store.max_pool_connections == 26
+        assert custom_service.document_store._s3.meta.config.max_pool_connections == 26
+
+    # Custom injected pipeline preserves its DocumentStore pool configuration unchanged
+    custom_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+        max_pool_connections=12,
+    )
+    injected_pipeline = IngestionPipeline(
+        document_store=custom_store,
+        vector_store=MagicMock(),
+        embedder=MagicMock(),
+    )
+    async with KnowledgeService(pipeline=injected_pipeline, max_workers=15, query_max_workers=15) as injected_service:
+        assert injected_service.document_store is custom_store
+        assert injected_service.document_store.max_pool_connections == 12
