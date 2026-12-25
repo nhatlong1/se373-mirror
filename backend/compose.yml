@@ -117,7 +117,7 @@ services:
   #     condition: service_healthy
 
   fs-master:
-    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     container_name: bizcare-fs-master
     restart: unless-stopped
     stop_grace_period: 30s
@@ -164,7 +164,7 @@ services:
         max-file: 3
 
   fs-admin:
-    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     container_name: bizcare-fs-admin
     restart: unless-stopped
     stop_grace_period: 30s
@@ -217,7 +217,7 @@ services:
         max-file: 3
 
   fs-volume:
-    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     container_name: bizcare-fs-volume
     restart: unless-stopped
     stop_grace_period: 60s
@@ -263,7 +263,7 @@ services:
         max-file: 3
 
   fs-filer:
-    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     container_name: bizcare-fs-filer
     restart: unless-stopped
     stop_grace_period: 60s
@@ -311,7 +311,7 @@ services:
         max-file: 3
 
   fs-s3:
-    image: chrislusf/seaweedfs:4.35@sha256:6f10079ef97a3fc24574725911e138b9f02eb397aeb69e6b0b9dd09b09d0e0bd
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     container_name: bizcare-fs-s3
     restart: unless-stopped
     stop_grace_period: 30s
