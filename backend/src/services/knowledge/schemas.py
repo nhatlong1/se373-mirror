@@ -146,6 +146,29 @@ class IndexDocumentEntry(BaseSchema):
         description="Whether the document manifest currently records a processing error.",
     )
 
+    @classmethod
+    def from_manifest(cls, manifest: DocumentManifest) -> "IndexDocumentEntry":
+        """Build an IndexDocumentEntry snapshot from a DocumentManifest.
+
+        Args:
+            manifest: Source document manifest containing lifecycle metadata.
+
+        Returns:
+            IndexDocumentEntry containing only index metadata (no body text or PII).
+        """
+        active_version = 0 if manifest.state == DocumentState.DELETED else manifest.active_version
+        return cls(
+            doc_id=manifest.doc_id,
+            doc_key=manifest.doc_key,
+            state=manifest.state,
+            active_version=active_version,
+            latest_version=manifest.latest_version,
+            updated_at=manifest.updated_at,
+            source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
+        )
+
 
 class DirectoryIndex(BaseSchema):
     """Directory cache stored as index.json in the workspace bucket."""
@@ -486,6 +509,10 @@ class OperationEvent(BaseSchema):
         default=None,
         ge=1,
         description="Document version associated with this event.",
+    )
+    document_entry: IndexDocumentEntry | None = Field(
+        default=None,
+        description="Optional IndexDocumentEntry snapshot for incremental client updates.",
     )
 
 

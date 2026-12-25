@@ -15,8 +15,13 @@ from services.knowledge.operations import (
 )
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,
+    DocType,
+    DocumentError,
+    DocumentManifest,
     DocumentState,
     ErrorInfo,
+    IndexDocumentEntry,
+    OperationErrorCode,
     OperationEvent,
     OperationKind,
     OperationStage,
@@ -492,3 +497,266 @@ async def test_stream_client_disconnect_deregisters_subscriber():
     await gen.aclose()
 
     assert len(registry._subscribers) == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_operation_events_serializes_optional_document_entry():
+    """Verify OperationEvent serializes optional document_entry on enqueue and terminal transitions."""
+    registry = OperationsRegistry()
+    now_iso = datetime.now(UTC).isoformat()
+
+    queued_entry = IndexDocumentEntry(
+        doc_id="docs/guide.md",
+        doc_key="a" * 64,
+        state=DocumentState.STORED,
+        active_version=0,
+        latest_version=1,
+        updated_at=now_iso,
+        source_url="https://example.com/guide",
+        show_quote=False,
+        has_error=False,
+    )
+    handle = registry.register(
+        kind=OperationKind.INGEST,
+        workspace_id="ws-entry",
+        doc_id="docs/guide.md",
+        document_entry=queued_entry,
+    )
+
+    received: list[dict] = []
+
+    async def consume():
+        async for chunk in stream_operation_events(registry, handle.op_id):
+            if chunk.startswith("data: "):
+                received.append(json.loads(chunk[len("data: ") : -2]))
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.01)
+
+    active_entry = queued_entry.model_copy(
+        update={
+            "state": DocumentState.ACTIVE,
+            "active_version": 1,
+            "latest_version": 1,
+            "has_error": False,
+        }
+    )
+    registry.record(
+        OperationEvent(
+            op_id=handle.op_id,
+            kind=OperationKind.INGEST,
+            workspace_id="ws-entry",
+            doc_id="docs/guide.md",
+            seq=1,
+            at=datetime.now(UTC),
+            status=OperationStatus.SUCCEEDED,
+            stage=OperationStage.ACTIVE,
+            stage_index=4,
+            stage_count=5,
+            doc_state=DocumentState.ACTIVE,
+            version=1,
+            document_entry=active_entry,
+        )
+    )
+
+    await asyncio.wait_for(task, timeout=1.0)
+    assert len(received) == 2
+
+    expected_keys = {
+        "doc_id",
+        "doc_key",
+        "state",
+        "active_version",
+        "latest_version",
+        "updated_at",
+        "source_url",
+        "show_quote",
+        "has_error",
+    }
+    assert received[0]["status"] == "QUEUED"
+    assert set(received[0]["document_entry"].keys()) == expected_keys
+    assert received[0]["document_entry"]["state"] == "STORED"
+    assert received[0]["document_entry"]["source_url"] == "https://example.com/guide"
+    assert received[0]["document_entry"]["show_quote"] is False
+
+    assert received[1]["status"] == "SUCCEEDED"
+    assert set(received[1]["document_entry"].keys()) == expected_keys
+    assert received[1]["document_entry"]["state"] == "ACTIVE"
+    assert received[1]["document_entry"]["active_version"] == 1
+    assert received[1]["document_entry"]["latest_version"] == 1
+    assert received[1]["document_entry"]["has_error"] is False
+
+
+def test_index_document_entry_from_manifest_lifecycle_transitions():
+    """Verify IndexDocumentEntry.from_manifest maps ACTIVE, RETRACTED, DELETED, and FAILED manifests."""
+    now_iso = datetime.now(UTC).isoformat()
+    base_manifest = DocumentManifest(
+        workspace_id="ws-1",
+        doc_id="faq.md",
+        doc_key="b" * 64,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.STORED,
+        latest_version=2,
+        latest_sha256="c" * 64,
+        active_version=1,
+        active_sha256="d" * 64,
+        created_at=now_iso,
+        updated_at=now_iso,
+        source_url="https://example.com/faq",
+        show_quote=True,
+        last_error=DocumentError(stage="index", message="Qdrant timeout", at=now_iso),
+    )
+
+    failed_entry = IndexDocumentEntry.from_manifest(base_manifest)
+    assert failed_entry.state == DocumentState.STORED
+    assert failed_entry.has_error is True
+    assert failed_entry.active_version == 1
+    assert failed_entry.latest_version == 2
+
+    retracted_manifest = base_manifest.model_copy(update={"state": DocumentState.RETRACTED, "last_error": None})
+    retracted_entry = IndexDocumentEntry.from_manifest(retracted_manifest)
+    assert retracted_entry.state == DocumentState.RETRACTED
+    assert retracted_entry.has_error is False
+
+    deleted_manifest = base_manifest.model_copy(update={"state": DocumentState.DELETED, "last_error": None})
+    deleted_entry = IndexDocumentEntry.from_manifest(deleted_manifest)
+    assert deleted_entry.state == DocumentState.DELETED
+    assert deleted_entry.active_version == 0
+    assert deleted_entry.latest_version == 2
+
+    # Ensure OperationEvent remains backward-compatible when document_entry is omitted
+    legacy_event = OperationEvent(
+        op_id="op_legacy",
+        kind=OperationKind.INGEST,
+        workspace_id="ws-1",
+        doc_id="faq.md",
+        seq=1,
+        at=datetime.now(UTC),
+        status=OperationStatus.FAILED,
+        stage=OperationStage.ACTIVE,
+        stage_index=4,
+        stage_count=5,
+        failed_stage=OperationStage.ACTIVE,
+        error=ErrorInfo(code=OperationErrorCode.INDEX_FAILED, message="boom"),
+    )
+    assert legacy_event.document_entry is None
+
+
+def test_pipeline_emits_document_entry_on_lifecycle_transitions(tmp_path):
+    """Verify KnowledgePipeline populates document_entry on STORED, ACTIVE, RETRACTED, DELETED, and FAILED."""
+    from unittest.mock import MagicMock
+
+    from services.knowledge.pipeline import IngestionPipeline
+
+    recorded: list[tuple[str, dict]] = []
+
+    class _RecordingReporter:
+        def report(self, stage, **kwargs):
+            recorded.append(("report", {"stage": stage, **kwargs}))
+
+        def report_terminal(self, status, **kwargs):
+            recorded.append(("terminal", {"status": status, **kwargs}))
+
+    now_iso = datetime.now(UTC).isoformat()
+    doc_id = "guide.md"
+    doc_key = "e" * 64
+
+    stored_entry = IndexDocumentEntry(
+        doc_id=doc_id,
+        doc_key=doc_key,
+        state=DocumentState.STORED,
+        active_version=1,
+        latest_version=1,
+        updated_at=now_iso,
+        source_url="https://example.com/guide",
+        show_quote=True,
+        has_error=False,
+    )
+    active_entry = stored_entry.model_copy(update={"state": DocumentState.ACTIVE})
+    failed_entry = stored_entry.model_copy(update={"has_error": True})
+
+    doc_store = MagicMock()
+    doc_store.check_ingest_candidate.return_value = (1, False, DocumentState.NONE)
+    doc_store.store_document.side_effect = lambda **kw: (
+        kw["index_entry_collector"](stored_entry) if kw.get("index_entry_collector") else "k"
+    )
+    doc_store.record_indexed.side_effect = lambda **kw: (
+        kw["index_entry_collector"](active_entry) if kw.get("index_entry_collector") else None
+    )
+    doc_store.record_index_failed.side_effect = lambda **kw: (
+        kw["index_entry_collector"](failed_entry) if kw.get("index_entry_collector") else None
+    )
+
+    retracted_manifest = DocumentManifest(
+        workspace_id="ws-1",
+        doc_id=doc_id,
+        doc_key=doc_key,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.RETRACTED,
+        latest_version=1,
+        latest_sha256="f" * 64,
+        active_version=1,
+        active_sha256="f" * 64,
+        created_at=now_iso,
+        updated_at=now_iso,
+        source_url="https://example.com/guide",
+        show_quote=True,
+    )
+    deleted_manifest = retracted_manifest.model_copy(update={"state": DocumentState.DELETED})
+    doc_store.get_manifest.return_value = retracted_manifest
+    doc_store.retract.return_value = retracted_manifest
+    doc_store.delete_document.return_value = deleted_manifest
+
+    from services.knowledge.schemas import SparseVector
+
+    vector_store = MagicMock()
+    embedder = MagicMock()
+    embedder.model_name = "mock-embed"
+    embedder.embed_texts.side_effect = lambda texts, **_: [[0.1] * 768 for _ in texts]
+    embedder.embed_sparse_texts.side_effect = lambda texts: [SparseVector(indices=[0], values=[1.0]) for _ in texts]
+
+    pipeline = IngestionPipeline(
+        document_store=doc_store,
+        vector_store=vector_store,
+        embedder=embedder,
+    )
+
+    md_file = tmp_path / doc_id
+    md_file.write_text("# Guide\n\nSome content for chunking.", encoding="utf-8")
+
+    reporter = _RecordingReporter()
+    res = pipeline.ingest(md_file, "ws-1", "owner", tmp_path, reporter=reporter)
+    assert res.status.value == "ACTIVE"
+
+    stored_events = [kw for kind, kw in recorded if kind == "report" and kw["stage"] == OperationStage.STORED]
+    active_terminal = [kw for kind, kw in recorded if kind == "terminal" and kw["status"] == OperationStatus.SUCCEEDED]
+    assert stored_events and stored_events[-1]["document_entry"] == stored_entry
+    assert active_terminal and active_terminal[-1]["document_entry"] == active_entry
+
+    # Test FAILED transition during vector upsert
+    recorded.clear()
+    vector_store.upsert_chunks.side_effect = RuntimeError("Qdrant down")
+    res_fail = pipeline.ingest(md_file, "ws-1", "owner", tmp_path, reporter=reporter)
+    assert res_fail.status.value == "FAILED"
+    failed_terminal = [kw for kind, kw in recorded if kind == "terminal" and kw["status"] == OperationStatus.FAILED]
+    assert failed_terminal and failed_terminal[-1]["document_entry"] == failed_entry
+
+    # Test RETRACTED transition
+    recorded.clear()
+    vector_store.upsert_chunks.side_effect = None
+    res_retract = pipeline.retract("ws-1", doc_id, "owner", reporter=reporter)
+    assert res_retract.status.value == "RETRACTED"
+    retract_terminal = [kw for kind, kw in recorded if kind == "terminal" and kw["status"] == OperationStatus.SUCCEEDED]
+    assert retract_terminal and retract_terminal[-1]["document_entry"] == IndexDocumentEntry.from_manifest(
+        retracted_manifest
+    )
+
+    # Test DELETED transition
+    recorded.clear()
+    res_delete = pipeline.delete("ws-1", doc_id, "owner", reporter=reporter)
+    assert res_delete.status.value == "DELETED"
+    delete_terminal = [kw for kind, kw in recorded if kind == "terminal" and kw["status"] == OperationStatus.SUCCEEDED]
+    assert delete_terminal and delete_terminal[-1]["document_entry"] == IndexDocumentEntry.from_manifest(
+        deleted_manifest
+    )
+    assert delete_terminal[-1]["document_entry"].active_version == 0

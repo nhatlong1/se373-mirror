@@ -489,13 +489,65 @@ export function formatTerminalOperationBanner(
 
 export function applyOperationEventToDocuments(
   documents: IndexDocumentEntry[],
-  ev: OperationEvent
+  ev: OperationEvent,
+  existingOp?: OperationEvent | null
 ): IndexDocumentEntry[] {
-  if (!ev.doc_id || (!ev.doc_state && ev.version == null)) {
+  if (existingOp && !isNewerOperationEvent(ev, existingOp)) {
     return documents;
   }
 
-  const idx = documents.findIndex((doc) => doc.doc_id === ev.doc_id);
+  const entry = ev.document_entry ?? null;
+  const targetDocId = entry?.doc_id || ev.doc_id;
+  if (!targetDocId) {
+    return documents;
+  }
+
+  if (entry) {
+    const normalizedEntry: IndexDocumentEntry = {
+      doc_id: targetDocId,
+      doc_key: entry.doc_key,
+      state: entry.state,
+      active_version:
+        (entry.state || "").toUpperCase() === "DELETED" ? 0 : entry.active_version,
+      latest_version: entry.latest_version,
+      updated_at: entry.updated_at,
+      source_url: entry.source_url ?? null,
+      show_quote: entry.show_quote ?? true,
+      has_error: entry.has_error ?? false,
+    };
+
+    const idx = documents.findIndex((doc) => doc.doc_id === targetDocId);
+    if (idx < 0) {
+      return [...documents, normalizedEntry];
+    }
+
+    const existing = documents[idx];
+    if (
+      existing.doc_key === normalizedEntry.doc_key &&
+      existing.state === normalizedEntry.state &&
+      existing.active_version === normalizedEntry.active_version &&
+      existing.latest_version === normalizedEntry.latest_version &&
+      existing.updated_at === normalizedEntry.updated_at &&
+      (existing.source_url ?? null) === normalizedEntry.source_url &&
+      (existing.show_quote ?? true) === normalizedEntry.show_quote &&
+      (existing.has_error ?? false) === normalizedEntry.has_error
+    ) {
+      return documents;
+    }
+
+    const updated = [...documents];
+    updated[idx] = {
+      ...existing,
+      ...normalizedEntry,
+    };
+    return updated;
+  }
+
+  if (!ev.doc_state && ev.version == null) {
+    return documents;
+  }
+
+  const idx = documents.findIndex((doc) => doc.doc_id === targetDocId);
   if (idx < 0) {
     return documents;
   }

@@ -276,4 +276,97 @@ describe("portalStatus SSE helpers", () => {
     );
     expect(afterSuccess[0].has_error).toBe(false);
   });
+
+  it("upserts new document rows and patches existing rows in place from ev.document_entry while rejecting stale seq", () => {
+    const initialDocs: IndexDocumentEntry[] = [
+      {
+        doc_id: "existing.md",
+        doc_key: "key-existing",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-01T00:00:00Z",
+        source_url: null,
+        show_quote: true,
+        has_error: false,
+      },
+    ];
+
+    const storedEvent = makeEvent({
+      op_id: "op_new_1",
+      doc_id: "folder/new.md",
+      seq: 3,
+      at: "2026-01-01T00:01:00Z",
+      status: "RUNNING",
+      stage: "STORED",
+      stage_index: 3,
+      stage_count: 5,
+      doc_state: "STORED",
+      version: 1,
+      document_entry: {
+        doc_id: "folder/new.md",
+        doc_key: "key-new",
+        state: "STORED",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-01T00:01:00Z",
+        source_url: "https://example.com/new",
+        show_quote: false,
+        has_error: false,
+      },
+    });
+
+    // Insert brand-new document row
+    const afterInsert = applyOperationEventToDocuments(initialDocs, storedEvent);
+    expect(afterInsert).toHaveLength(2);
+    expect(afterInsert[1]).toEqual({
+      doc_id: "folder/new.md",
+      doc_key: "key-new",
+      state: "STORED",
+      active_version: 1,
+      latest_version: 1,
+      updated_at: "2026-01-01T00:01:00Z",
+      source_url: "https://example.com/new",
+      show_quote: false,
+      has_error: false,
+    });
+
+    // Patch existing row in place on terminal ACTIVE event
+    const activeEvent = makeEvent({
+      op_id: "op_new_1",
+      doc_id: "folder/new.md",
+      seq: 5,
+      at: "2026-01-01T00:01:05Z",
+      status: "SUCCEEDED",
+      stage: "ACTIVE",
+      stage_index: 4,
+      stage_count: 5,
+      doc_state: "ACTIVE",
+      version: 1,
+      document_entry: {
+        doc_id: "folder/new.md",
+        doc_key: "key-new",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-01T00:01:05Z",
+        source_url: "https://example.com/new",
+        show_quote: false,
+        has_error: false,
+      },
+    });
+    const afterActive = applyOperationEventToDocuments(afterInsert, activeEvent, storedEvent);
+    expect(afterActive).toHaveLength(2);
+    expect(afterActive[1].state).toBe("ACTIVE");
+    expect(afterActive[1].updated_at).toBe("2026-01-01T00:01:05Z");
+
+    // Identical event returns the same array reference (no unnecessary re-render)
+    const afterDuplicate = applyOperationEventToDocuments(afterActive, activeEvent, activeEvent);
+    expect(afterDuplicate).toBe(afterActive);
+
+    // Out-of-order stale seq (seq 3 < seq 5) must be rejected and must NOT regress ACTIVE -> STORED
+    const afterStale = applyOperationEventToDocuments(afterActive, storedEvent, activeEvent);
+    expect(afterStale).toBe(afterActive);
+    expect(afterStale[1].state).toBe("ACTIVE");
+  });
 });

@@ -27,6 +27,8 @@ interface PickedFile {
 
 type WebkitFile = File & { webkitRelativePath?: string };
 
+export const DIRECTORY_UPLOAD_CONCURRENCY = 4;
+
 function isSupported(file: File): boolean {
   return isSupportedUploadFile(file.name) && file.size > 0 && file.size <= MAX_UPLOAD_SIZE_BYTES;
 }
@@ -177,25 +179,37 @@ function DirectoryIngestModalContent({
     setErrors([]);
     setInfoMsg(null);
     setCompleted(0);
-    const failed: string[] = [];
+    const failedSlots: Array<string | null> = new Array(files.length).fill(null);
+    let nextIndex = 0;
 
-    for (const picked of files) {
-      try {
-        const handle = await portalKbService.uploadDocument(
-          workspaceId,
-          picked.file,
-          picked.path,
-          trimmedSourceUrl || undefined,
-          showQuote
-        );
-        onFileUploaded(handle, picked.path);
-        setCompleted((n) => n + 1);
-      } catch (err: unknown) {
-        failed.push(
-          `${picked.path}: ${err instanceof Error ? err.message : "tải lên thất bại"}`
-        );
+    const runWorker = async () => {
+      while (true) {
+        const currentIndex = nextIndex;
+        if (currentIndex >= files.length) {
+          return;
+        }
+        nextIndex += 1;
+        const picked = files[currentIndex];
+        try {
+          const handle = await portalKbService.uploadDocument(
+            workspaceId,
+            picked.file,
+            picked.path,
+            trimmedSourceUrl || undefined,
+            showQuote
+          );
+          onFileUploaded(handle, picked.path);
+          setCompleted((n) => n + 1);
+        } catch (err: unknown) {
+          failedSlots[currentIndex] =
+            `${picked.path}: ${err instanceof Error ? err.message : "tải lên thất bại"}`;
+        }
       }
-    }
+    };
+
+    const workerCount = Math.min(DIRECTORY_UPLOAD_CONCURRENCY, files.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    const failed = failedSlots.filter((msg): msg is string => msg !== null);
 
     setLoading(false);
     if (failed.length > 0) {

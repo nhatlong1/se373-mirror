@@ -170,10 +170,14 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export const portalKbService = {
-  async listDocuments(workspaceId: string): Promise<DirectoryIndex> {
+  async listDocuments(
+    workspaceId: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<DirectoryIndex> {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents`;
     const response = await fetch(url, {
       headers: buildAuthHeaders(workspaceId),
+      signal: options?.signal,
     });
 
     if (!response.ok) {
@@ -199,7 +203,8 @@ export const portalKbService = {
 
   async getDocumentErrors(
     workspaceId: string,
-    docIds: string[]
+    docIds: string[],
+    options?: { signal?: AbortSignal }
   ): Promise<Record<string, DocumentError>> {
     const uniqueDocIds = Array.from(new Set(docIds.filter((id) => id.trim().length > 0))).slice(
       0,
@@ -214,6 +219,7 @@ export const portalKbService = {
       method: "POST",
       headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify({ doc_ids: uniqueDocIds }),
+      signal: options?.signal,
     });
 
     if (!response.ok) {
