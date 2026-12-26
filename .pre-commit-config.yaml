@@ -33,6 +33,12 @@ repos:
         language: python
         files: ^(backend/src/.*\.py|backend/scripts/check_logger_names\.py)$
         pass_filenames: false
+      - id: check-logging-guardrails
+        name: Check logging coverage and exception guardrails
+        entry: python backend/scripts/check_logging_guardrails.py
+        language: python
+        files: ^(backend/src/.*\.py|backend/scripts/check_logging_guardrails\.py)$
+        pass_filenames: false
       - id: check-workflow-action-pins
         name: Check GitHub Actions SHA pinning
         entry: python tools/check_workflow_action_pins.py
