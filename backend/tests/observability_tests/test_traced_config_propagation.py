@@ -799,3 +799,369 @@ def test_orchestrator_handle_and_decide_propagate_traced_config_and_write_single
     assert len(saved.get("embedding_calls", [])) == 1
     assert saved["embedding_calls"][0]["operation"] == "embed_query"
     assert "0901234567" not in json.dumps(all_run_traces, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 6. Ambient Langfuse trace context, ConfirmationGate config, & root turn spans
+# ---------------------------------------------------------------------------
+
+
+def test_extract_trace_context_from_callback_checks_last_trace_id_trace_context_and_metadata():
+    from observability.langfuse_client import _extract_trace_context_from_callback
+
+    cb_last = SimpleNamespace(last_trace_id="11111111111111111111111111111111")
+    assert _extract_trace_context_from_callback(cb_last) == {"trace_id": "11111111111111111111111111111111"}
+
+    cb_ctx = SimpleNamespace(last_trace_id=None, trace_context={"trace_id": "22222222222222222222222222222222"})
+    assert _extract_trace_context_from_callback([cb_ctx]) == {"trace_id": "22222222222222222222222222222222"}
+
+    cfg_meta = {
+        "callbacks": [SimpleNamespace()],
+        "metadata": {"langfuse_trace_id": "33333333333333333333333333333333"},
+    }
+    assert _extract_trace_context_from_callback(cfg_meta) == {"trace_id": "33333333333333333333333333333333"}
+
+    assert _extract_trace_context_from_callback({"callbacks": [], "metadata": {}}) is None
+
+
+def test_langfuse_observation_falls_back_to_ambient_langfuse_trace_id_var(monkeypatch):
+    from contextlib import contextmanager
+
+    from core.logging import langfuse_trace_id_var
+    from observability.langfuse_client import langfuse_observation
+
+    started: list[dict[str, Any]] = []
+
+    class _FakeClient:
+        def get_current_trace_id(self):
+            return None
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            started.append(kwargs)
+            yield SimpleNamespace(update=lambda **kw: None)
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: _FakeClient())
+
+    tok = langfuse_trace_id_var.set("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    try:
+        with langfuse_observation("test.ambient", as_type="span"):
+            pass
+    finally:
+        langfuse_trace_id_var.reset(tok)
+
+    assert len(started) == 1
+    assert started[0]["trace_context"] == {"trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+
+
+def test_confirmation_gate_config_preserves_metadata_tags_and_callbacks_while_overriding_thread_id(tmp_path: Path):
+    from memory.thread import build_write_gate_thread_id
+
+    store = PendingActionStore(tmp_path / "gate_cfg.db")
+    gate = ConfirmationGate(store)
+    ext = _RecordingCallbackHandler("ext-gate-cfg")
+    parent_cfg = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-gate-42",
+        run_id="run-gate-42",
+        extra_callbacks=[ext],
+    )
+    ctx = TurnContext(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-gate-42",
+        turn_id=1,
+        run_id="run-gate-42",
+        customer_message="Đặt 1 bó hoa",
+    )
+
+    gate_cfg = gate._config(ctx, config=parent_cfg)
+    expected_thread_id = build_write_gate_thread_id("moc-mien-florist", "conv-gate-42")
+    assert gate_cfg["configurable"] == {"thread_id": expected_thread_id}
+    assert gate_cfg["tags"] == ["ws:moc-mien-florist", "conv:conv-gate-42"]
+    assert gate_cfg["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert gate_cfg["metadata"]["conversation_id"] == "conv-gate-42"
+    assert gate_cfg["metadata"]["run_id"] == "run-gate-42"
+    assert gate_cfg["metadata"]["langfuse_session_id"] == "conv-gate-42"
+    assert gate_cfg["metadata"]["langfuse_tags"] == ["ws:moc-mien-florist", "conv:conv-gate-42"]
+    assert ext in extract_callbacks(gate_cfg)
+    assert "run_id" not in gate_cfg
+
+    # Backward-compatible callbacks-only call still works
+    legacy_cfg = gate._config(ctx, callbacks=[ext])
+    assert legacy_cfg == {"configurable": {"thread_id": expected_thread_id}, "callbacks": [ext]}
+
+    # End-to-end propose + answer preserve metadata on the LangGraph subgraph invoke
+    observed_metadata: list[dict[str, Any]] = []
+
+    class _MetadataCaptureCallback(BaseCallbackHandler):
+        def on_chain_start(
+            self,
+            serialized: dict[str, Any] | None,
+            inputs: dict[str, Any],
+            *,
+            run_id: Any = None,
+            parent_run_id: Any = None,
+            tags: list[str] | None = None,
+            metadata: dict[str, Any] | None = None,
+            **kwargs: Any,
+        ) -> Any:
+            if metadata:
+                observed_metadata.append(dict(metadata))
+
+    cap_cb = _MetadataCaptureCallback()
+    cfg_with_cap = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-gate-42",
+        run_id="run-gate-42",
+        extra_callbacks=[cap_cb],
+    )
+    gate.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK", data={"ok": True}))
+    gate.propose(ctx, "create_order", {"sku": "BH01", "qty": 1}, "Đặt 1 bó", {}, config=cfg_with_cap)
+    assert any(
+        m.get("workspace_id") == "moc-mien-florist"
+        and m.get("langfuse_session_id") == "conv-gate-42"
+        and m.get("langfuse_tags") == ["ws:moc-mien-florist", "conv:conv-gate-42"]
+        for m in observed_metadata
+    )
+
+    observed_metadata.clear()
+    ctx2 = TurnContext(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-gate-42",
+        turn_id=2,
+        run_id="run-gate-43",
+        customer_message="Đồng ý",
+    )
+    outcome = gate.answer(ctx2, config=cfg_with_cap)
+    assert outcome is not None and outcome.verdict == "confirm"
+    assert any(
+        m.get("workspace_id") == "moc-mien-florist" and m.get("langfuse_session_id") == "conv-gate-42"
+        for m in observed_metadata
+    )
+
+
+def test_orchestrator_handle_and_decide_open_root_span_attach_business_api_and_reset_context(monkeypatch):
+    from contextlib import contextmanager
+
+    import httpx
+
+    from core.logging import langfuse_trace_id_var, trace_id_var, workspace_id_var
+    from observability.middleware import run_id_to_langfuse_trace_id
+    from tools.api_client import BusinessApiClient
+
+    active_trace_stack: list[str] = []
+    started_spans: list[dict[str, Any]] = []
+
+    class _FakeObs:
+        def __init__(self) -> None:
+            self.updates: list[dict[str, Any]] = []
+            self.trace_updates: list[dict[str, Any]] = []
+
+        def update(self, **kwargs: Any) -> None:
+            self.updates.append(kwargs)
+
+        def update_trace(self, **kwargs: Any) -> None:
+            self.trace_updates.append(kwargs)
+
+    class _FakeLangfuseClient:
+        def get_current_trace_id(self) -> str | None:
+            return active_trace_stack[-1] if active_trace_stack else None
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs: Any):
+            trace_ctx = kwargs.get("trace_context") or {}
+            trace_id = trace_ctx.get("trace_id") or (active_trace_stack[-1] if active_trace_stack else "orphan-trace")
+            started_spans.append({**kwargs, "_resolved_trace_id": trace_id})
+            active_trace_stack.append(trace_id)
+            try:
+                yield _FakeObs()
+            finally:
+                active_trace_stack.pop()
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda config=None: _FakeLangfuseClient())
+
+    intent_result = _make_sample_intent(Intent.FAQ)
+    uc01_llm = _SpyLLM(structured_result=intent_result)
+    clf = IntentClassifier(client=uc01_llm)
+    profile = _make_sample_profile()
+    wf = UC01Workflow(classifier=clf, profile_loader=lambda _ws: profile)
+
+    observed_context_during_turn: dict[str, Any] = {}
+
+    class _FaqCallingBusinessApi:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, question: str, history: Any = None, *, config: Any = None) -> dict[str, Any]:
+            observed_context_during_turn["langfuse_trace_id"] = langfuse_trace_id_var.get()
+            observed_context_during_turn["trace_id"] = trace_id_var.get()
+            observed_context_during_turn["workspace_id"] = workspace_id_var.get()
+            http = httpx.Client(
+                base_url="https://shop.example.com",
+                transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+            )
+            client = BusinessApiClient("https://shop.example.com", http_client=http, sleep=lambda _: None)
+            try:
+                assert client.get("/hours").ok is True
+            finally:
+                client.close()
+            return {
+                "reply": "Dạ, shop mở cửa từ 08:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [{"doc_id": "faq.md", "section": "Giờ mở cửa", "quote": "08:00 đến 21:00"}],
+                "retrieved": [{"doc_id": "faq.md", "section": "Giờ mở cửa", "score": 0.95}],
+                "evidence": ["Shop mở cửa từ 08:00 đến 21:00 mỗi ngày."],
+                "no_info": False,
+            }
+
+    orch = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf,
+        faq=FaqAnswerer(factory=_FaqCallingBusinessApi),
+        enable_reviewer=False,
+    )
+
+    assert langfuse_trace_id_var.get() is None
+    turn = orch.handle("Shop mở cửa mấy giờ?", "sess-root-span", run_id="run-root-span-1")
+    expected_lf_trace_id = run_id_to_langfuse_trace_id("run-root-span-1")
+
+    # ContextVars were bound during turn and reset cleanly afterwards
+    assert observed_context_during_turn == {
+        "langfuse_trace_id": expected_lf_trace_id,
+        "trace_id": "run-root-span-1",
+        "workspace_id": "moc-mien-florist",
+    }
+    assert langfuse_trace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert workspace_id_var.get() is None
+
+    # Root turn span and child BusinessApiClient span share the exact same trace_id
+    assert turn.run_id == "run-root-span-1"
+    turn_spans = [s for s in started_spans if s["name"] == "bizcare.turn"]
+    api_spans = [s for s in started_spans if s["name"] == "business_api.GET"]
+    assert len(turn_spans) == 1
+    assert len(api_spans) == 1
+    assert turn_spans[0]["trace_context"] == {"trace_id": expected_lf_trace_id}
+    assert api_spans[0]["_resolved_trace_id"] == expected_lf_trace_id
+    assert api_spans[0]["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert api_spans[0]["metadata"]["host"] == "shop.example.com"
+
+    # Fail-open when Langfuse raises on start_as_current_observation
+    class _BrokenLangfuseClient:
+        def get_current_trace_id(self) -> None:
+            return None
+
+        def start_as_current_observation(self, **kwargs: Any):
+            raise RuntimeError("langfuse down")
+
+    monkeypatch.setattr(
+        "observability.langfuse_client.get_langfuse_client", lambda config=None: _BrokenLangfuseClient()
+    )
+    turn2 = orch.handle("Shop mở cửa mấy giờ?", "sess-root-span-2", run_id="run-root-span-2")
+    assert "08:00" in turn2.reply
+    assert langfuse_trace_id_var.get() is None
+
+    # Fail-open when Langfuse is disabled
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda config=None: None)
+    turn3 = orch.handle("Shop mở cửa mấy giờ?", "sess-root-span-3", run_id="run-root-span-3")
+    assert "08:00" in turn3.reply
+    assert langfuse_trace_id_var.get() is None
+
+
+def test_orchestrator_decide_opens_root_span_and_resets_langfuse_trace_id_var(monkeypatch):
+    from contextlib import contextmanager
+
+    from core.logging import langfuse_trace_id_var
+    from observability.middleware import run_id_to_langfuse_trace_id
+
+    started_spans: list[dict[str, Any]] = []
+
+    class _FakeLangfuseClient:
+        def get_current_trace_id(self) -> None:
+            return None
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs: Any):
+            started_spans.append(kwargs)
+            yield SimpleNamespace(update=lambda **kw: None, update_trace=lambda **kw: None)
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda config=None: _FakeLangfuseClient())
+
+    # Trigger human review via a negative-sentiment complaint turn (stub UC-03, no network LLM call)
+    from agents.uc01_intent_extraction.schemas import Sentiment
+
+    intent_result = _make_sample_intent(Intent.COMPLAINT).model_copy(update={"sentiment": Sentiment.NEGATIVE})
+    uc01_llm = _SpyLLM(structured_result=intent_result)
+    clf = IntentClassifier(client=uc01_llm)
+    profile = _make_sample_profile()
+    wf = UC01Workflow(classifier=clf, profile_loader=lambda _ws: profile)
+
+    class _StubUC03:
+        def run(self, message: str, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "reply": "Dạ shop sẽ hoàn 500.000đ cho đơn MM99999 ngay ạ.",
+                "tool_calls_count": 1,
+                "tool_outputs": [],
+                "ungrounded_facts": ["500.000đ"],
+            }
+
+    orch = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf,
+        uc03_factory=lambda _ws: cast(Any, _StubUC03()),
+        enable_reviewer=False,
+    )
+    turn = orch.handle("Dịch vụ quá tệ, tôi rất bức xúc!", "sess-decide-span", run_id="run-decide-span-1")
+    assert turn.review_status == "pending"
+    assert turn.review_id is not None
+    assert langfuse_trace_id_var.get() is None
+
+    started_spans.clear()
+    settled = orch.decide(turn.review_id, "approve")
+    assert settled.status == "approved"
+    assert langfuse_trace_id_var.get() is None
+
+    expected_lf_trace_id = run_id_to_langfuse_trace_id("run-decide-span-1")
+    resume_spans = [s for s in started_spans if s["name"] == "bizcare.review_resume"]
+    assert len(resume_spans) == 1
+    assert resume_spans[0]["trace_context"] == {"trace_id": expected_lf_trace_id}
+    assert resume_spans[0]["metadata"]["review_id"] == turn.review_id
+    assert resume_spans[0]["metadata"]["decision"] == "approve"
+
+
+def test_standalone_uc03_agent_binds_and_resets_langfuse_trace_id_var(tmp_path: Path):
+    from core.logging import langfuse_trace_id_var, trace_id_var, workspace_id_var
+    from observability.middleware import run_id_to_langfuse_trace_id
+    from tools.workspace import load_workspace
+
+    observed_vars: dict[str, Any] = {}
+    final_msg = AIMessage(content="Dạ, em hỗ trợ anh/chị ngay ạ.")
+    spy_llm = _SpyLLM(bound_responses=[final_msg], invoke_responses=[final_msg])
+    store = PendingActionStore(tmp_path / "uc03_standalone_pending.db")
+    gate = ConfirmationGate(store)
+
+    class _SpyService:
+        def __init__(self) -> None:
+            self.workspace = load_workspace("moc-mien-florist")
+            self.gate = gate
+
+        def answer_pending(self, ctx: Any, *, callbacks: Any = None, config: Any = None):
+            observed_vars["langfuse_trace_id"] = langfuse_trace_id_var.get()
+            observed_vars["trace_id"] = trace_id_var.get()
+            observed_vars["workspace_id"] = workspace_id_var.get()
+            observed_vars["config"] = config
+            return None
+
+    svc = _SpyService()
+    with patch("agents.uc03_agent.agent.build_tools", return_value=[]):
+        agent = UC03Agent("moc-mien-florist", llm=cast(Any, spy_llm), service=cast(Any, svc))
+        assert langfuse_trace_id_var.get() is None
+        res = agent.run("Xin chào shop", session_id="sess-standalone-ctx", run_id="run-standalone-ctx")
+
+    assert res["run_id"] == "run-standalone-ctx"
+    assert observed_vars["langfuse_trace_id"] == run_id_to_langfuse_trace_id("run-standalone-ctx")
+    assert observed_vars["trace_id"] == "run-standalone-ctx"
+    assert observed_vars["workspace_id"] == "moc-mien-florist"
+    assert isinstance(observed_vars["config"], dict)
+    assert langfuse_trace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert workspace_id_var.get() is None

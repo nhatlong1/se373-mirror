@@ -339,3 +339,128 @@ def test_request_creates_fail_open_langfuse_observation(monkeypatch):
     resp2 = api.get("/meta")
     assert resp2.ok is True
     assert resp2.latency_ms is not None and resp2.latency_ms >= 0.0
+
+
+def test_request_attaches_ambient_langfuse_trace_id_and_workspace_host_metadata(monkeypatch):
+    from contextlib import contextmanager
+
+    from core.logging import langfuse_trace_id_var, workspace_id_var
+
+    started_spans: list[dict] = []
+    updated_spans: list[dict] = []
+
+    class FakeObservation:
+        def update(self, **kwargs):
+            updated_spans.append(kwargs)
+
+    class FakeLangfuseClient:
+        def get_current_trace_id(self):
+            return None
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            started_spans.append(kwargs)
+            yield FakeObservation()
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: FakeLangfuseClient())
+
+    # 1. Explicit workspace_id + ambient langfuse_trace_id_var + token/query string must not leak
+    http = httpx.Client(
+        base_url="https://api.mocmien.example.com/v1?secret_q=1",
+        headers={"X-Api-Key": "super-secret-api-key"},  # pragma: allowlist secret
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+    )
+    api = BusinessApiClient(
+        "https://api.mocmien.example.com/v1",
+        workspace_id="moc-mien-florist",
+        token="super-secret-api-key",  # pragma: allowlist secret
+        http_client=http,
+        sleep=lambda _: None,
+    )
+    trace_tok = langfuse_trace_id_var.set("0123456789abcdef0123456789abcdef")
+    try:
+        resp = api.get("/orders?phone=0901234567&token=abc", params={"phone": "0901234567"})
+    finally:
+        langfuse_trace_id_var.reset(trace_tok)
+        api.close()
+
+    assert resp.ok is True
+    assert len(started_spans) == 1
+    span = started_spans[0]
+    assert span["trace_context"] == {"trace_id": "0123456789abcdef0123456789abcdef"}
+    assert span["input"] == {"method": "GET", "path": "/orders"}
+    assert span["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert span["metadata"]["host"] == "api.mocmien.example.com"
+    serialized = str(span) + str(updated_spans)
+    assert "super-secret-api-key" not in serialized
+    assert "0901234567" not in serialized
+    assert "secret_q" not in serialized
+    assert "token=abc" not in serialized
+
+    # 2. Fallback to workspace_id_var when client workspace_id is not set
+    started_spans.clear()
+    updated_spans.clear()
+    api_no_ws, _ = client_with(lambda req, n: httpx.Response(200, json={"ok": True}))
+    ws_tok = workspace_id_var.set("iron-viet-fitness")
+    try:
+        resp2 = api_no_ws.get("/meta")
+    finally:
+        workspace_id_var.reset(ws_tok)
+        api_no_ws.close()
+
+    assert resp2.ok is True
+    assert started_spans[0]["metadata"]["workspace_id"] == "iron-viet-fitness"
+    assert started_spans[0]["metadata"]["host"] == "mock"
+
+
+def test_request_finalizes_observation_on_unexpected_exception(monkeypatch):
+    from contextlib import contextmanager
+
+    updated_spans: list[dict] = []
+
+    class FakeObservation:
+        def update(self, **kwargs):
+            updated_spans.append(kwargs)
+
+    class FakeLangfuseClient:
+        def get_current_trace_id(self):
+            return "abcdef0123456789abcdef0123456789"  # pragma: allowlist secret
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            yield FakeObservation()
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: FakeLangfuseClient())
+
+    def exploding_handler(req, n):
+        raise RuntimeError("unexpected boom for 0901234567")
+
+    api, _ = client_with(exploding_handler)
+    api.workspace_id = "moc-mien-florist"
+    with pytest.raises(RuntimeError, match="unexpected boom"):
+        api.get("/orders")
+
+    assert len(updated_spans) == 1
+    upd = updated_spans[0]
+    assert upd["level"] == "ERROR"
+    assert "RuntimeError" in upd["status_message"]
+    assert "0901234567" not in upd["status_message"]
+    assert upd["output"]["ok"] is False
+    assert upd["output"]["attempts"] == 1
+    assert isinstance(upd["output"]["latency_ms"], float)
+    assert upd["metadata"]["attempts"] == 1
+    assert isinstance(upd["metadata"]["latency_ms"], float)
+    assert upd["metadata"]["workspace_id"] == "moc-mien-florist"
+    assert upd["metadata"]["host"] == "mock"
+
+
+def test_api_client_for_sets_workspace_id(monkeypatch):
+    from tools.workspace import api_client_for
+
+    monkeypatch.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+    monkeypatch.setenv("APP_ENV", "development")
+    client = api_client_for("moc-mien-florist", "http://127.0.0.1:9999")
+    try:
+        assert client.workspace_id == "moc-mien-florist"
+    finally:
+        client.close()
