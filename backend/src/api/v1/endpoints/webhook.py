@@ -118,7 +118,13 @@ async def receive_messenger_webhook(
         else:
             for workspace_id, event in batch.accepted:
                 # Fallback when lifespan has not started the async queue (e.g. TestClient without context manager).
-                background_tasks.add_task(messenger.handle_event, workspace_id, event, get_orchestrator)
+                background_tasks.add_task(
+                    messenger.handle_event,
+                    workspace_id,
+                    event,
+                    get_orchestrator,
+                    suppress_errors=True,
+                )
 
     logger.info(
         "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d",

@@ -31,6 +31,31 @@ class LangfuseTelemetryStatus(BaseSchema):
     )
 
 
+class SseDeliveryWorkerStatus(BaseSchema):
+    """Sanitized runtime counter snapshot for the SSE delivery bookkeeping worker."""
+
+    enqueued: int = Field(default=0, ge=0, description="Total SSE delivery items enqueued.")
+    flushed: int = Field(default=0, ge=0, description="Total SSE delivery items committed.")
+    dropped: int = Field(default=0, ge=0, description="Total SSE delivery items dropped due to full queue.")
+    batches_flushed: int = Field(default=0, ge=0, description="Total batches committed.")
+    errors: int = Field(default=0, ge=0, description="Total batch commit errors.")
+    pending: int = Field(default=0, ge=0, description="Current queued items awaiting commit.")
+    running: bool = Field(default=False, description="Whether the worker thread is currently running.")
+
+
+class MessengerQueueStatus(BaseSchema):
+    """Sanitized runtime counter snapshot for the Messenger async job queue."""
+
+    mode: str = Field(default="in_process", description="Active queue backend mode ('valkey' or 'in_process').")
+    running: bool = Field(default=False, description="Whether the queue worker pool is currently running.")
+    enqueued: int = Field(default=0, ge=0, description="Total jobs enqueued.")
+    succeeded: int = Field(default=0, ge=0, description="Total jobs completed without unhandled error.")
+    retried: int = Field(default=0, ge=0, description="Total jobs re-enqueued for retry.")
+    dead_lettered: int = Field(default=0, ge=0, description="Total jobs routed to the dead-letter stream.")
+    dropped: int = Field(default=0, ge=0, description="Total jobs dropped due to bounded in-process capacity.")
+    pending: int = Field(default=0, ge=0, description="Current queued and in-flight local jobs.")
+
+
 class ReadinessResponse(BaseSchema):
     """Payload schema for the /health/ready readiness probe."""
 
@@ -43,6 +68,14 @@ class ReadinessResponse(BaseSchema):
     telemetry: LangfuseTelemetryStatus = Field(
         ...,
         description="Structured Langfuse telemetry health snapshot.",
+    )
+    sse_delivery_worker: SseDeliveryWorkerStatus | None = Field(
+        default=None,
+        description="Sanitized runtime counter snapshot for the SSE delivery worker.",
+    )
+    messenger_queue: MessengerQueueStatus | None = Field(
+        default=None,
+        description="Sanitized runtime counter snapshot for the Messenger job queue.",
     )
 
 

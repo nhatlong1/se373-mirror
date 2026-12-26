@@ -755,3 +755,40 @@ async def test_slow_sqlite_lock_does_not_delay_sse_emission_or_event_loop(
     # Event loop must never stall for anywhere near the 150ms lock holds
     assert lags_ms
     assert max(lags_ms) < 50.0
+
+
+def test_sse_delivery_worker_lifecycle_logs_and_stop_timeout_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    started_flush = threading.Event()
+    release_flush = threading.Event()
+
+    def _blocking_flush(_ws: str, _items: list[tuple[str, str]]) -> None:
+        started_flush.set()
+        release_flush.wait(timeout=2.0)
+
+    worker = SseDeliveryWorker(
+        batch_size=1,
+        flush_interval=0.005,
+        auto_start=False,
+        flush_notifications_fn=_blocking_flush,
+    )
+    try:
+        with caplog.at_level(logging.INFO, logger="services.sse_delivery_worker"):
+            worker.start()
+            worker.enqueue_notification(WS_A, "s1", "n1")
+            assert started_flush.wait(timeout=1.0)
+            # Queue another item while the worker thread is blocked committing n1.
+            worker.enqueue_notification(WS_A, "s2", "n2")
+            stopped = worker.stop(timeout=0.05)
+
+        assert stopped is False
+        assert any("SSE delivery worker started" in rec.getMessage() for rec in caplog.records)
+        timeout_warnings = [
+            rec for rec in caplog.records if rec.levelno == logging.WARNING and "stop timed out" in rec.getMessage()
+        ]
+        assert len(timeout_warnings) == 1
+        assert "1 pending item(s)" in timeout_warnings[0].getMessage()
+    finally:
+        release_flush.set()
+        worker.stop(timeout=2.0)

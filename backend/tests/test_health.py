@@ -92,6 +92,59 @@ def test_readiness_endpoint_reports_telemetry_status_and_never_leaks_secrets(mon
         reset_langfuse_client()
 
 
+def test_readiness_endpoint_exposes_sanitized_worker_stats_snapshots():
+    """Verify /health/ready returns live sse_delivery_worker and messenger_queue counters."""
+    from services.messenger_queue import MessengerJobQueue, set_messenger_queue
+    from services.sse_delivery_worker import get_sse_delivery_worker
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    sse_worker = get_sse_delivery_worker()
+    sse_worker.reset(drain=False)
+    sse_worker.reset(drain=True)
+
+    queue = MessengerJobQueue(valkey_url=None, worker_concurrency=1)
+    set_messenger_queue(queue)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    try:
+        resp = client.get("/health/ready")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "ok"
+        assert "version" in data
+        assert "timestamp" in data
+        assert "telemetry" in data
+        assert data["sse_delivery_worker"] == {
+            "enqueued": 0,
+            "flushed": 0,
+            "dropped": 0,
+            "batches_flushed": 0,
+            "errors": 0,
+            "pending": 0,
+            "running": False,
+        }
+        assert data["messenger_queue"] == {
+            "mode": "in_process",
+            "running": False,
+            "enqueued": 0,
+            "succeeded": 0,
+            "retried": 0,
+            "dead_lettered": 0,
+            "dropped": 0,
+            "pending": 0,
+        }
+    finally:
+        set_messenger_queue(None)
+        sse_worker.reset(drain=False)
+        reset_langfuse_client()
+
+
 def test_readiness_recovers_after_sliding_window_expiry_and_preserves_error_count(monkeypatch):
     """Verify /health/ready returns to ok when transient errors age out while keeping lifetime error_count."""
     import observability.langfuse_client as lf_mod
