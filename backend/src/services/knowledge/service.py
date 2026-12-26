@@ -262,7 +262,10 @@ class KnowledgeService:
             if not task.done():
                 task.cancel()
         if self._background_tasks:
-            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+            await asyncio.gather(
+                *self._background_tasks,
+                return_exceptions=True,
+            )  # logging-guardrail: ignore[discarded-gather]: shutting down cancelled background tasks
             self._background_tasks.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
         self._query_executor.shutdown(wait=False, cancel_futures=True)
@@ -530,7 +533,8 @@ class KnowledgeService:
                         except (asyncio.CancelledError, RuntimeError):
                             self._document_store.batch_upsert_index_entries(workspace_id, pending)
 
-                    child_tasks = []
+                    child_tasks: list[tuple[str, asyncio.Task[None]]] = []
+                    child_failures: list[tuple[str, BaseException]] = []
                     try:
                         for file in all_files:
                             if session.is_cancelled:
@@ -575,17 +579,43 @@ class KnowledgeService:
                                         ),
                                     )
 
-                            child_tasks.append(asyncio.create_task(_process_child()))
+                            child_tasks.append((child_doc_id, asyncio.create_task(_process_child())))
 
                         if child_tasks:
-                            await asyncio.gather(*child_tasks, return_exceptions=True)
+                            results = await asyncio.gather(
+                                *(task for _, task in child_tasks),
+                                return_exceptions=True,
+                            )
+                            for (failed_doc_id, _), result in zip(child_tasks, results, strict=True):
+                                if isinstance(result, BaseException):
+                                    child_failures.append((failed_doc_id, result))
+                                    logger.error(
+                                        "Directory ingest %s child task failed for doc_id=%s",
+                                        parent_handle.op_id,
+                                        failed_doc_id,
+                                        exc_info=result,
+                                    )
                     finally:
                         await _flush_collected_entries()
 
-                    reporter.report_terminal(
-                        OperationStatus.SUCCEEDED,
-                        stage=OperationStage.ACTIVE,
-                    )
+                    if child_failures:
+                        reporter.report_terminal(
+                            OperationStatus.FAILED,
+                            stage=OperationStage.ACTIVE,
+                            failed_stage=OperationStage.ACTIVE,
+                            error=ErrorInfo(
+                                code=OperationErrorCode.INTERNAL,
+                                message=(
+                                    f"Directory ingest failed for {len(child_failures)} "
+                                    f"of {len(child_tasks)} document(s)."
+                                ),
+                            ),
+                        )
+                    else:
+                        reporter.report_terminal(
+                            OperationStatus.SUCCEEDED,
+                            stage=OperationStage.ACTIVE,
+                        )
             except asyncio.CancelledError:
                 logger.info("Directory ingest %s cancelled", parent_handle.op_id)
             except Exception:
