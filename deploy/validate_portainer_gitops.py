@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,20 @@ EXPECTED_REGISTRY_DEFAULT = "ghcr.io/nhatlong1/se373-mirror"
 EXPECTED_GITOPS_REF = "refs/heads/main"
 DISALLOWED_GITOPS_REF = "refs/heads/staging"
 EXPECTED_SERVICES = ("api", "mock-moc", "mock-gym", "web", "demo")
+REQUIRED_STACK_VARS = (
+    "QDRANT_URL",
+    "QDRANT_API_KEY",
+    "FS_S3_ENDPOINT",
+    "SEAWEEDFS_ACCESS_KEY",
+    "SEAWEEDFS_SECRET_KEY",
+    "EMBEDDING_ENDPOINT",
+    "EMBEDDING_MODEL",
+    "MODEL_ID",
+)
+ALL_REQUIRED_VARS = ("BIZCARE_IMAGE_TAG", *REQUIRED_STACK_VARS)
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+COMMENTED_ENV_RE = re.compile(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)=")
+COMPOSE_VAR_RE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?([?\-+]))?[^}]*\}")
 DOCKERIGNORE_ENV_NEGATION_RE = re.compile(r"(^|[/*])\.env")
 REQUIRED_DOCKERIGNORE_DB_PATTERNS = (
     "**/*.db",
@@ -57,6 +71,28 @@ def load_yaml(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{path} did not parse to a YAML mapping")
     return data
+
+
+def _validate_logging(svc_name: str, logging_cfg: Any, errors: list[str]) -> None:
+    if not isinstance(logging_cfg, dict):
+        errors.append(f"service `{svc_name}` must define a `logging:` block with rotation")
+        return
+
+    driver = logging_cfg.get("driver")
+    if driver != "json-file":
+        errors.append(f"service `{svc_name}` logging driver must be `json-file` (got {driver!r})")
+
+    options = logging_cfg.get("options")
+    if not isinstance(options, dict):
+        errors.append(f"service `{svc_name}` logging must define `options` with `max-size` and `max-file`")
+        return
+
+    max_size = options.get("max-size")
+    if not max_size or (isinstance(max_size, str) and not max_size.strip()):
+        errors.append(f"service `{svc_name}` logging.options must define `max-size`")
+    max_file = options.get("max-file")
+    if max_file in (None, "", False) or (isinstance(max_file, str) and not max_file.strip()):
+        errors.append(f"service `{svc_name}` logging.options must define `max-file`")
 
 
 def validate_raw_compose(compose_data: dict[str, Any], errors: list[str]) -> None:
@@ -102,8 +138,20 @@ def validate_raw_compose(compose_data: dict[str, Any], errors: list[str]) -> Non
         if not svc.get("restart"):
             errors.append(f"service `{svc_name}` must define a `restart:` policy")
 
-        if not isinstance(svc.get("healthcheck"), dict):
-            errors.append(f"service `{svc_name}` must define a `healthcheck:` block")
+        stop_grace_period = svc.get("stop_grace_period")
+        if not stop_grace_period or (isinstance(stop_grace_period, str) and not stop_grace_period.strip()):
+            errors.append(f"service `{svc_name}` must define a `stop_grace_period:`")
+
+        healthcheck = svc.get("healthcheck")
+        healthcheck_test = healthcheck.get("test") if isinstance(healthcheck, dict) else None
+        if (
+            not isinstance(healthcheck, dict)
+            or not healthcheck_test
+            or (isinstance(healthcheck_test, str) and not healthcheck_test.strip())
+        ):
+            errors.append(f"service `{svc_name}` must define a `healthcheck:` block with a `test`")
+
+        _validate_logging(svc_name, svc.get("logging"), errors)
 
         cap_drop = svc.get("cap_drop")
         if not isinstance(cap_drop, list) or not any(
@@ -136,14 +184,38 @@ def validate_raw_compose(compose_data: dict[str, Any], errors: list[str]) -> Non
                 )
 
 
-def validate_env_example(path: Path, errors: list[str]) -> None:
-    """Validate deploy/.env.example for Portainer's 'Load variables from .env file' importer."""
+def extract_compose_env_vars(compose_text: str) -> tuple[set[str], set[str]]:
+    """Return (all_vars, required_vars) interpolated in non-comment lines of deploy/compose.yml."""
+    all_vars: set[str] = set()
+    required_vars: set[str] = set()
+
+    for raw_line in compose_text.splitlines():
+        if raw_line.lstrip().startswith("#"):
+            continue
+        for match in COMPOSE_VAR_RE.finditer(raw_line):
+            var_name = match.group(1)
+            operator = match.group(2)
+            all_vars.add(var_name)
+            if operator == "?":
+                required_vars.add(var_name)
+
+    return all_vars, required_vars
+
+
+def validate_env_example(path: Path, compose_text: str, errors: list[str]) -> None:
+    """Validate deploy/.env.example syntax and parity with deploy/compose.yml interpolations."""
     lines = path.read_text(encoding="utf-8").splitlines()
-    seen_keys: dict[str, int] = {}
+    active_keys: dict[str, int] = {}
+    documented_keys: set[str] = set()
 
     for lineno, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
-        if not line or line.startswith("#"):
+        if not line:
+            continue
+        if line.startswith("#"):
+            comment_match = COMMENTED_ENV_RE.match(line)
+            if comment_match:
+                documented_keys.add(comment_match.group(1))
             continue
         if "=" not in raw_line:
             errors.append(f"{path.name}:{lineno}: expected KEY=VALUE format, got {raw_line!r}")
@@ -153,19 +225,28 @@ def validate_env_example(path: Path, errors: list[str]) -> None:
         if not ENV_KEY_RE.match(key):
             errors.append(f"{path.name}:{lineno}: invalid environment variable name {key!r}")
             continue
-        if key in seen_keys:
-            errors.append(f"{path.name}:{lineno}: duplicate key `{key}` (first seen on line {seen_keys[key]})")
-        seen_keys[key] = lineno
+        if key in active_keys:
+            errors.append(f"{path.name}:{lineno}: duplicate key `{key}` (first seen on line {active_keys[key]})")
+        active_keys[key] = lineno
+        documented_keys.add(key)
 
         if " #" in value:
             errors.append(
                 f"{path.name}:{lineno}: inline `#` comment on active line `{key}` breaks Portainer .env loading"
             )
 
-    if seen_keys.get("BIZCARE_IMAGE_REGISTRY") is None:
+    if active_keys.get("BIZCARE_IMAGE_REGISTRY") is None:
         errors.append(f"{path.name}: missing `BIZCARE_IMAGE_REGISTRY`")
-    if seen_keys.get("BIZCARE_IMAGE_TAG") is None:
-        errors.append(f"{path.name}: missing `BIZCARE_IMAGE_TAG`")
+
+    all_compose_vars, required_compose_vars = extract_compose_env_vars(compose_text)
+
+    for var in sorted(required_compose_vars):
+        if var not in active_keys:
+            errors.append(f"{path.name}: missing active entry for required variable `{var}`")
+
+    for var in sorted(all_compose_vars):
+        if var not in documented_keys:
+            errors.append(f"{path.name}: missing documented entry for interpolated variable `{var}`")
 
 
 def _iter_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
@@ -367,7 +448,22 @@ def validate_gitops_branch_refs(errors: list[str]) -> None:
             errors.append(f"{rel}: missing expected GitOps branch reference `{EXPECTED_GITOPS_REF}`")
 
 
-def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
+def _write_env_without_var(env_path: Path, omit_var: str, target_path: Path) -> None:
+    filtered_lines: list[str] = []
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        if raw_line.startswith(f"{omit_var}="):
+            continue
+        filtered_lines.append(raw_line)
+    target_path.write_text("\n".join(filtered_lines) + "\n", encoding="utf-8")
+
+
+def validate_docker_compose(
+    require_docker: bool,
+    errors: list[str],
+    compose_file: Path = COMPOSE_FILE,
+    host_proxy_file: Path = HOST_PROXY_FILE,
+    env_file: Path = ENV_EXAMPLE_FILE,
+) -> None:
     """Run `docker compose config` checks if Docker Compose is available."""
     docker_bin = shutil.which("docker")
     if not docker_bin:
@@ -377,16 +473,16 @@ def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
             print("[skip] docker not installed; skipping `docker compose config` checks")
         return
 
-    base_env = {k: v for k, v in os.environ.items() if k != "BIZCARE_IMAGE_TAG"}
+    base_env = {k: v for k, v in os.environ.items() if k not in ALL_REQUIRED_VARS}
 
     # 1. Confirm fail-fast when BIZCARE_IMAGE_TAG is empty/unset.
     fail_fast_cmd = [
         docker_bin,
         "compose",
         "--env-file",
-        str(ENV_EXAMPLE_FILE),
+        str(env_file),
         "-f",
-        str(COMPOSE_FILE),
+        str(compose_file),
         "config",
         "-q",
     ]
@@ -396,16 +492,41 @@ def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
     elif "BIZCARE_IMAGE_TAG" not in (proc_unset.stderr + proc_unset.stdout):
         errors.append(f"unexpected error when BIZCARE_IMAGE_TAG is empty: {proc_unset.stderr.strip()}")
 
-    # 2. Confirm clean config rendering with an explicit immutable tag.
+    # 2. Confirm fail-fast when each of the remaining required stack variables is unset.
     test_tag = "sha-0000000"
     env_with_tag = {**base_env, "BIZCARE_IMAGE_TAG": test_tag}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        for req_var in REQUIRED_STACK_VARS:
+            partial_env = tmp_path / f"missing_{req_var}.env"
+            _write_env_without_var(env_file, req_var, partial_env)
+            missing_var_cmd = [
+                docker_bin,
+                "compose",
+                "--env-file",
+                str(partial_env),
+                "-f",
+                str(compose_file),
+                "config",
+                "-q",
+            ]
+            proc_missing = subprocess.run(
+                missing_var_cmd, capture_output=True, text=True, env=env_with_tag, check=False
+            )
+            combined_output = proc_missing.stderr + proc_missing.stdout
+            if proc_missing.returncode == 0:
+                errors.append(f"`docker compose config` unexpectedly succeeded when `{req_var}` was unset")
+            elif req_var not in combined_output:
+                errors.append(f"unexpected error when `{req_var}` is unset: {proc_missing.stderr.strip()}")
+
+    # 3. Confirm clean config rendering with an explicit immutable tag.
     render_cmd = [
         docker_bin,
         "compose",
         "--env-file",
-        str(ENV_EXAMPLE_FILE),
+        str(env_file),
         "-f",
-        str(COMPOSE_FILE),
+        str(compose_file),
         "config",
         "--format",
         "json",
@@ -428,16 +549,16 @@ def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
             if actual_img != expected_img:
                 errors.append(f"service `{svc_name}` resolved to `{actual_img}`, expected `{expected_img}`")
 
-    # 3. Confirm optional local debug override still merges cleanly.
+    # 4. Confirm optional local debug override still merges cleanly.
     override_cmd = [
         docker_bin,
         "compose",
         "--env-file",
-        str(ENV_EXAMPLE_FILE),
+        str(env_file),
         "-f",
-        str(COMPOSE_FILE),
+        str(compose_file),
         "-f",
-        str(HOST_PROXY_FILE),
+        str(host_proxy_file),
         "config",
         "-q",
     ]
@@ -456,11 +577,12 @@ def main() -> int:
     args = parser.parse_args()
 
     errors: list[str] = []
+    compose_text = COMPOSE_FILE.read_text(encoding="utf-8")
     compose_data = load_yaml(COMPOSE_FILE)
     validate_raw_compose(compose_data, errors)
     validate_dockerfiles(errors)
     validate_dockerignore(errors)
-    validate_env_example(ENV_EXAMPLE_FILE, errors)
+    validate_env_example(ENV_EXAMPLE_FILE, compose_text, errors)
     validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)
 
