@@ -9,6 +9,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -33,6 +34,7 @@ from core.config import (
     load_brand_voice,
 )
 from core.llm import build_chat_model
+from core.logging import langfuse_trace_id_var, trace_id_var, workspace_id_var
 from memory.compaction import compact_conversation, should_compact
 from memory.config import get_checkpoint_dir
 from memory.customer_profile import (
@@ -42,7 +44,13 @@ from memory.customer_profile import (
 )
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
-from observability.middleware import extract_callbacks, get_trace_handler, propagate_config
+from observability.middleware import (
+    extract_callbacks,
+    get_trace_handler,
+    propagate_config,
+    run_id_to_langfuse_trace_id,
+    supports_kwarg,
+)
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
     SENSITIVE_REPLY_GUARD_LABELS,
@@ -427,6 +435,50 @@ class UC03Agent:
         """
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         session_id = session_id or "default_session"
+        config_meta = config.get("metadata") if isinstance(config, Mapping) else None
+        raw_lf_trace_id = config_meta.get("langfuse_trace_id") if isinstance(config_meta, Mapping) else None
+        if isinstance(raw_lf_trace_id, str) and raw_lf_trace_id.strip():
+            lf_trace_id = raw_lf_trace_id.strip()
+        else:
+            existing_lf_trace_id = langfuse_trace_id_var.get()
+            lf_trace_id = (
+                existing_lf_trace_id.strip()
+                if isinstance(existing_lf_trace_id, str) and existing_lf_trace_id.strip()
+                else run_id_to_langfuse_trace_id(run_id)
+            )
+        trace_token = trace_id_var.set(run_id)
+        ws_token = workspace_id_var.set(self.workspace_id)
+        lf_trace_token = langfuse_trace_id_var.set(lf_trace_id)
+        try:
+            return self._run_turn(
+                message=message,
+                session_id=session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                today=today,
+                intent_hint=intent_hint,
+                intent_result=intent_result,
+                defer_confirmation_reminder=defer_confirmation_reminder,
+                config=config,
+            )
+        finally:
+            langfuse_trace_id_var.reset(lf_trace_token)
+            workspace_id_var.reset(ws_token)
+            trace_id_var.reset(trace_token)
+
+    def _run_turn(
+        self,
+        *,
+        message: str,
+        session_id: str,
+        turn_id: int,
+        run_id: str,
+        today: str | None,
+        intent_hint: str | None,
+        intent_result: dict[str, Any] | None,
+        defer_confirmation_reminder: bool,
+        config: RunnableConfig | None,
+    ) -> dict[str, Any]:
 
         # A portal change (new URL/key, synced /meta) applies to this turn, no restart needed.
         self._refresh_workspace()
@@ -572,7 +624,10 @@ class UC03Agent:
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
         write_started = time.perf_counter()
-        write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks)
+        if supports_kwarg(self.service.answer_pending, "config"):
+            write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks, config=invoke_config)
+        else:
+            write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks)
         write_latency_ms = (time.perf_counter() - write_started) * 1000
         write_messages: list[BaseMessage] = []
         tool_calls_count = 0
@@ -606,7 +661,11 @@ class UC03Agent:
                     tracer.record_tool_call(action.tool_name, action.args, output, write_latency_ms)
                     self._remember_verified(state, write_reply.args, output)
 
-        tools = build_tools(ctx, self.service, callbacks=gate_callbacks) + build_ticket_tools(ctx, self.tickets)
+        if supports_kwarg(build_tools, "config"):
+            uc03_tools = build_tools(ctx, self.service, callbacks=gate_callbacks, config=invoke_config)
+        else:
+            uc03_tools = build_tools(ctx, self.service, callbacks=gate_callbacks)
+        tools = uc03_tools + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
         base_system_prompt = build_uc03_system_prompt(
@@ -678,7 +737,15 @@ class UC03Agent:
         # Deterministic read fast path: save one LLM tool-selection call when UC-01 already
         # extracted a lookup code + phone. Read-only tools only; everything else falls back.
         prefetched_ai_msg: AIMessage | None = None
-        if intent_result and write_reply is None and self.service.gate.pending(ctx, callbacks=gate_callbacks) is None:
+        if intent_result and write_reply is None:
+            pending_check = (
+                self.service.gate.pending(ctx, callbacks=gate_callbacks, config=invoke_config)
+                if supports_kwarg(self.service.gate.pending, "config")
+                else self.service.gate.pending(ctx, callbacks=gate_callbacks)
+            )
+        else:
+            pending_check = None
+        if intent_result and write_reply is None and pending_check is None:
             fast_call = self._deterministic_read_call(intent_result, tool_map)
             if fast_call is not None:
                 tool_name, tool_args = fast_call
@@ -848,7 +915,11 @@ class UC03Agent:
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
         # answering this question and not whatever the LLM just said.
         pending_confirmation_reminder = False
-        still_paused = self.service.gate.pending(ctx, callbacks=gate_callbacks)
+        still_paused = (
+            self.service.gate.pending(ctx, callbacks=gate_callbacks, config=invoke_config)
+            if supports_kwarg(self.service.gate.pending, "config")
+            else self.service.gate.pending(ctx, callbacks=gate_callbacks)
+        )
         if (
             write_reply is not None
             and write_reply.verdict == "unclear"

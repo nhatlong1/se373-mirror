@@ -14,6 +14,7 @@ from memory.customer_profile import (
     CustomerProfileStore,
     get_workspace_profile_retention_days,
 )
+from security.hook import pseudonymize_audit_customer_id
 
 
 def test_customer_profile_allowlist_filtering():
@@ -207,10 +208,15 @@ def test_customer_profile_delete_request_and_audit_log(tmp_path, monkeypatch):
     # Audit log check: data/audit/{workspace}_profile_audit.jsonl
     audit_file = audit_dir / f"{ws}_profile_audit.jsonl"
     assert audit_file.exists()
-    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
+    raw_audit_text = audit_file.read_text(encoding="utf-8")
+    assert cid not in raw_audit_text
+    lines = [json.loads(line) for line in raw_audit_text.strip().split("\n")]
+    save_records = [r for r in lines if r["event_type"] == "PROFILE_SAVED"]
     del_records = [r for r in lines if r["event_type"] == "PROFILE_DELETED_BY_REQUEST"]
     assert len(del_records) >= 1
-    assert del_records[-1]["customer_id"] == cid
+    expected_pseudo = pseudonymize_audit_customer_id(cid, workspace_id=ws)
+    assert del_records[-1]["customer_id"] == expected_pseudo
+    assert save_records[-1]["customer_id"] == expected_pseudo
     assert del_records[-1]["reason"] == "customer_request"
 
     store.close()

@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 from core.config import AgentConfig, load_agent_config
+from core.logging import langfuse_trace_id_var
 from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,7 @@ def _resolve_config(config: AgentConfig | None = None) -> AgentConfig | None:
     try:
         return load_agent_config()
     except Exception as exc:  # noqa: BLE001 - telemetry config errors must never break requests
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "config_load",
             exc,
@@ -192,6 +194,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
             _client_public_key = public_key
             return _client
         except Exception as exc:  # noqa: BLE001 - fail open on telemetry initialization errors
+            # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
             record_langfuse_error(
                 "client_init",
                 exc,
@@ -226,6 +229,7 @@ def create_langfuse_handler(
             )
         return CallbackHandler(public_key=public_key, update_trace=True)
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "callback_handler_init",
             exc,
@@ -257,6 +261,7 @@ def verify_langfuse_auth(config: AgentConfig | None = None) -> bool:
             logger.warning("Langfuse auth_check returned False; traces may not be exported")
         return ok
     except Exception as exc:  # noqa: BLE001 - startup must never fail on telemetry check
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         set_langfuse_auth_verified(False)
         record_langfuse_error(
             "auth_check",
@@ -284,6 +289,7 @@ def flush_and_shutdown() -> None:
         if callable(flush_fn):
             flush_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry flush errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "shutdown_flush",
             exc,
@@ -295,6 +301,7 @@ def flush_and_shutdown() -> None:
         if callable(shutdown_fn):
             shutdown_fn()
     except Exception as exc:  # noqa: BLE001 - shutdown must not raise on telemetry shutdown errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "shutdown_close",
             exc,
@@ -324,6 +331,7 @@ def has_active_langfuse_trace(client: Any | None = None) -> bool:
         trace_id = getter()
         return isinstance(trace_id, str) and bool(trace_id.strip())
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry inspection errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "active_trace_check",
             exc,
@@ -348,11 +356,22 @@ def _iter_callback_objects(trace_callback: Any) -> list[Any]:
 
 
 def _extract_trace_context_from_callback(trace_callback: Any) -> dict[str, Any] | None:
-    """Extract a fallback Langfuse TraceContext from a Langfuse CallbackHandler if available."""
+    """Extract a fallback Langfuse TraceContext from a Langfuse CallbackHandler or RunnableConfig if available."""
     for cb in _iter_callback_objects(trace_callback):
         last_trace_id = getattr(cb, "last_trace_id", None)
         if isinstance(last_trace_id, str) and last_trace_id.strip():
             return {"trace_id": last_trace_id.strip()}
+        trace_context = getattr(cb, "trace_context", None)
+        if isinstance(trace_context, Mapping):
+            ctx_trace_id = trace_context.get("trace_id")
+            if isinstance(ctx_trace_id, str) and ctx_trace_id.strip():
+                return {"trace_id": ctx_trace_id.strip()}
+    if isinstance(trace_callback, Mapping):
+        metadata = trace_callback.get("metadata")
+        if isinstance(metadata, Mapping):
+            meta_trace_id = metadata.get("langfuse_trace_id")
+            if isinstance(meta_trace_id, str) and meta_trace_id.strip():
+                return {"trace_id": meta_trace_id.strip()}
     return None
 
 
@@ -412,6 +431,7 @@ def update_langfuse_observation(
     try:
         update_fn(**kwargs)
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry update errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "observation_update",
             exc,
@@ -460,6 +480,7 @@ def update_langfuse_trace(
     try:
         update_trace_fn(**kwargs)
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "trace_update",
             exc,
@@ -522,6 +543,10 @@ def langfuse_observation(
 
     if not has_active_langfuse_trace(client):
         fallback_ctx = _extract_trace_context_from_callback(trace_callback)
+        if fallback_ctx is None:
+            ambient_trace_id = langfuse_trace_id_var.get()
+            if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+                fallback_ctx = {"trace_id": ambient_trace_id.strip()}
         if fallback_ctx is not None:
             start_kwargs["trace_context"] = fallback_ctx
 
@@ -531,6 +556,7 @@ def langfuse_observation(
         cm = start_fn(**start_kwargs)
         observation = cm.__enter__()
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry start errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "observation_start",
             exc,
@@ -566,6 +592,7 @@ def langfuse_observation(
             try:
                 cm.__exit__(*exc_info)
             except Exception as exc:  # noqa: BLE001 - fail open on telemetry exit errors
+                # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
                 record_langfuse_error(
                     "observation_exit",
                     exc,
@@ -580,6 +607,7 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
 
         captured = otel_context.get_current()
     except Exception as exc:  # noqa: BLE001 - fail open when OpenTelemetry context is unavailable
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
             "otel_context_capture",
             exc,
@@ -596,6 +624,7 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
 
             token = otel_context.attach(captured)
         except Exception as exc:  # noqa: BLE001 - fail open on context attach errors
+            # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
             record_langfuse_error(
                 "otel_context_attach",
                 exc,
@@ -611,6 +640,7 @@ def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) ->
 
                     otel_context.detach(token)
                 except Exception as exc:  # noqa: BLE001 - fail open on context detach errors
+                    # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
                     record_langfuse_error(
                         "otel_context_detach",
                         exc,

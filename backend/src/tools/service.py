@@ -19,8 +19,10 @@ Every call has a timeout and bounded retries on 5xx errors / timeouts (api_clien
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, ValidationError
 
 from business_api.contract import (
@@ -30,6 +32,7 @@ from business_api.contract import (
     WriteOutcome,
     WriteResult,
 )
+from observability.middleware import supports_kwarg
 from tools.api_client import ApiResponse
 from tools.confirmation import (
     ConfirmationGate,
@@ -77,9 +80,17 @@ class ToolService:
         if ctx.workspace_id != self.workspace.workspace_id:
             raise ValueError("TurnContext và ToolService thuộc hai workspace khác nhau.")
 
-    def answer_pending(self, ctx: TurnContext, *, callbacks: Any = None) -> ReplyOutcome | None:
+    def answer_pending(
+        self,
+        ctx: TurnContext,
+        *,
+        callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
+    ) -> ReplyOutcome | None:
         """Called at the start of every turn, before the LLM: is this message an answer to a pending write?"""
         self._check_workspace(ctx)
+        if config is not None and supports_kwarg(self.gate.answer, "config"):
+            return self.gate.answer(ctx, callbacks=callbacks, config=config)
         return self.gate.answer(ctx, callbacks=callbacks)
 
     def run(
@@ -89,6 +100,7 @@ class ToolService:
         args: BaseModel,
         *,
         callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
     ) -> ToolResult:
         self._check_workspace(ctx)
         spec = ENDPOINTS[endpoint]
@@ -101,7 +113,7 @@ class ToolService:
             )
             return self._locked()
         if spec.write:
-            return self._gated_write(ctx, endpoint, args, callbacks=callbacks)
+            return self._gated_write(ctx, endpoint, args, callbacks=callbacks, config=config)
         return self._read(ctx, endpoint, args)
 
     @staticmethod
@@ -193,6 +205,7 @@ class ToolService:
         args: BaseModel,
         *,
         callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
     ) -> ToolResult:
         """When the LLM calls a write tool it only creates a proposal.
 
@@ -203,7 +216,10 @@ class ToolService:
         done = self.gate.finished_this_turn(ctx, tool, request)
         if done is not None:  # LLM gọi lặp ngay sau khi vừa ghi: trả lại kết quả cũ
             return done
-        pending = self.gate.pending(ctx, callbacks=callbacks)
+        if config is not None and supports_kwarg(self.gate.pending, "config"):
+            pending = self.gate.pending(ctx, callbacks=callbacks, config=config)
+        else:
+            pending = self.gate.pending(ctx, callbacks=callbacks)
         if pending is not None and pending.matches(tool, request):
             return self._ask(pending)  # đang chờ đúng đề xuất này: không xem trước lại
 
@@ -218,8 +234,12 @@ class ToolService:
             self._record(ctx, endpoint, args, verified=True)
         summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
         audit = result.model_dump(mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS)
+        if config is not None and supports_kwarg(self.gate.propose, "config"):
+            proposed = self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks, config=config)
+        else:
+            proposed = self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks)
         return self._with_attempts(
-            self._ask(self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks)),
+            self._ask(proposed),
             attempts,
         )
 

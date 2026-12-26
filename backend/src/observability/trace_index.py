@@ -32,12 +32,13 @@ logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 INDEX_FILE = "trace_index.db"
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 BUSY_TIMEOUT_MS = 5000
 HEAD_HASH_BYTES = 256
 _WRITE_RETRIES = 12
 _DEFAULT_RETENTION_DAYS = 30
 _DEFAULT_MAX_RUNS = 10_000
+_EXPORT_FETCH_BATCH_SIZE = 500
 
 _init_lock = threading.Lock()
 _initialized_dbs: set[tuple[str, int]] = set()
@@ -52,7 +53,9 @@ CREATE TABLE IF NOT EXISTS trace_records (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     record_json TEXT NOT NULL,
-    byte_offset INTEGER UNIQUE
+    byte_offset INTEGER UNIQUE,
+    timestamp TEXT,
+    workspace_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_trace_records_run_id_seq
@@ -257,6 +260,76 @@ def _rebuild_all_run_summaries(conn: sqlite3.Connection) -> None:
         conn.executemany(_UPSERT_RUN_SQL, run_rows)
 
 
+def _extract_record_metadata(rec: dict[str, Any]) -> tuple[str, str | None]:
+    """Extract indexed ``(timestamp, workspace_id)`` metadata from a trace record dict."""
+    ts = str(rec.get("timestamp") or "")
+    if "workspace_id" not in rec:
+        ws_val: str | None = None
+    elif rec["workspace_id"] is None:
+        ws_val = ""
+    else:
+        ws_val = str(rec["workspace_id"])
+    return ts, ws_val
+
+
+def _backfill_record_metadata(conn: sqlite3.Connection) -> None:
+    """Backfill ``timestamp`` and ``workspace_id`` columns in bounded batches from ``record_json``."""
+    last_seq = -1
+    while True:
+        batch = conn.execute(
+            """
+            SELECT seq, record_json
+            FROM trace_records
+            WHERE seq > ? AND timestamp IS NULL
+            ORDER BY seq ASC
+            LIMIT ?
+            """,
+            (last_seq, _EXPORT_FETCH_BATCH_SIZE),
+        ).fetchall()
+        if not batch:
+            break
+        updates: list[tuple[str, str | None, int]] = []
+        for row in batch:
+            seq = int(row["seq"])
+            last_seq = seq
+            try:
+                rec = json.loads(row["record_json"])
+            except (json.JSONDecodeError, TypeError):
+                updates.append(("", "", seq))
+                continue
+            if not isinstance(rec, dict):
+                updates.append(("", "", seq))
+                continue
+            ts, ws_val = _extract_record_metadata(rec)
+            updates.append((ts, ws_val, seq))
+        if updates:
+            conn.executemany(
+                "UPDATE trace_records SET timestamp = ?, workspace_id = ? WHERE seq = ?",
+                updates,
+            )
+
+
+def _ensure_record_metadata_columns(conn: sqlite3.Connection, *, force_backfill: bool = False) -> bool:
+    """Idempotently add v4 ``timestamp``/``workspace_id`` columns, backfill rows, and create index."""
+    cols = {str(col["name"]) for col in conn.execute("PRAGMA table_info(trace_records)").fetchall()}
+    added = False
+    if "timestamp" not in cols:
+        conn.execute("ALTER TABLE trace_records ADD COLUMN timestamp TEXT")
+        added = True
+    if "workspace_id" not in cols:
+        conn.execute("ALTER TABLE trace_records ADD COLUMN workspace_id TEXT")
+        added = True
+    if added or force_backfill:
+        _backfill_record_metadata(conn)
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_trace_records_ts_seq
+            ON trace_records (timestamp, seq)
+        """
+    )
+    return added
+
+
 def _init_schema(conn: sqlite3.Connection) -> None:
     # Enable incremental auto-vacuum (on new DBs) and WAL mode outside an explicit transaction.
     _set_pragmas_with_retry(conn, enable_incremental_vacuum=True)
@@ -268,10 +341,10 @@ def _init_schema(conn: sqlite3.Connection) -> None:
                 conn.execute(sql)
         row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
         migrated_table = _ensure_nullable_byte_offset(conn)
-        if row is not None and row["value"] != SCHEMA_VERSION:
+        schema_upgraded = row is not None and row["value"] != SCHEMA_VERSION
+        _ensure_record_metadata_columns(conn, force_backfill=migrated_table or schema_upgraded)
+        if schema_upgraded or migrated_table:
             # Preserve canonical SQLite records across schema upgrades and rebuild derived summaries.
-            _rebuild_all_run_summaries(conn)
-        elif migrated_table:
             _rebuild_all_run_summaries(conn)
         conn.execute(
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
@@ -409,7 +482,7 @@ def _import_legacy_jsonl_in_tx(
     imported = 0
     new_offset = synced_offset
     if stat.st_size > synced_offset:
-        record_rows: list[tuple[str, str, int]] = []
+        record_rows: list[tuple[str, str, int, str, str | None]] = []
         affected_runs: list[str] = []
         affected_seen: set[str] = set()
 
@@ -435,7 +508,8 @@ def _import_legacy_jsonl_in_tx(
                 if not _valid_record(rec, workspace_id):
                     continue
                 run_id = str(rec["run_id"])
-                record_rows.append((run_id, line, line_offset))
+                ts, ws_val = _extract_record_metadata(rec)
+                record_rows.append((run_id, line, line_offset, ts, ws_val))
                 if run_id not in affected_seen:
                     affected_seen.add(run_id)
                     affected_runs.append(run_id)
@@ -443,7 +517,10 @@ def _import_legacy_jsonl_in_tx(
 
         if record_rows:
             conn.executemany(
-                "INSERT OR IGNORE INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, ?)",
+                """
+                INSERT OR IGNORE INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
                 record_rows,
             )
             imported = len(record_rows)
@@ -507,6 +584,7 @@ def append_trace_record(
     trace_file = _trace_path(ws_dir)
     json_line = json.dumps(record, ensure_ascii=False)
     run_id = str(record.get("run_id") or "")
+    ts, ws_val = _extract_record_metadata(record)
 
     with closing(_connect(db_path)) as conn:
         _ensure_initialized(db_path, conn)
@@ -514,8 +592,11 @@ def append_trace_record(
 
         def _insert() -> None:
             conn.execute(
-                "INSERT INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, NULL)",
-                (run_id, json_line),
+                """
+                INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id)
+                VALUES (?, ?, NULL, ?, ?)
+                """,
+                (run_id, json_line, ts, ws_val),
             )
             if run_id and _valid_record(record, workspace_id):
                 _rebuild_run_summary(conn, run_id)
@@ -700,6 +781,37 @@ def prune_workspace_traces(
     }
 
 
+def _build_workspace_records_query(
+    workspace_id: str,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 0,
+) -> tuple[str, list[Any]]:
+    """Build an indexed SQL query for workspace trace records in chronological ``seq ASC`` order."""
+    where_clauses = ["(workspace_id IS NULL OR workspace_id = ?)"]
+    params: list[Any] = [workspace_id]
+    if since is not None:
+        where_clauses.append("timestamp >= ?")
+        params.append(since)
+    if until is not None:
+        where_clauses.append("timestamp <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where_clauses)
+
+    if limit > 0:
+        sql = (
+            "SELECT record_json FROM ("
+            f" SELECT seq, record_json FROM trace_records WHERE {where_sql} ORDER BY seq DESC LIMIT ?"
+            ") ORDER BY seq ASC"
+        )
+        params.append(int(limit))
+        return sql, params
+
+    sql = f"SELECT record_json FROM trace_records WHERE {where_sql} ORDER BY seq ASC"
+    return sql, params
+
+
 def query_workspace_records(
     workspace_id: str,
     ws_dir: Path,
@@ -714,17 +826,13 @@ def query_workspace_records(
         return []
 
     with closing(conn):
-        if limit > 0 and since is None and until is None:
-            rows = conn.execute(
-                """
-                SELECT record_json FROM (
-                    SELECT seq, record_json FROM trace_records ORDER BY seq DESC LIMIT ?
-                ) ORDER BY seq ASC
-                """,
-                (int(limit),),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT record_json FROM trace_records ORDER BY seq ASC").fetchall()
+        sql, params = _build_workspace_records_query(
+            workspace_id,
+            since=since,
+            until=until,
+            limit=limit,
+        )
+        rows = conn.execute(sql, params).fetchall()
 
         records: list[dict[str, Any]] = []
         for row in rows:
@@ -737,15 +845,7 @@ def query_workspace_records(
             # Defence in depth: never return records belonging to another workspace
             if rec.get("workspace_id", workspace_id) != workspace_id:
                 continue
-            ts = str(rec.get("timestamp") or "")
-            if since is not None and ts < since:
-                continue
-            if until is not None and ts > until:
-                continue
             records.append(rec)
-
-        if limit > 0:
-            return records[-limit:]
         return records
 
 
@@ -781,17 +881,39 @@ def iter_workspace_records_jsonl(
     since: str | None = None,
     until: str | None = None,
     limit: int = 0,
+    batch_size: int = _EXPORT_FETCH_BATCH_SIZE,
 ) -> Iterator[str]:
     """Stream canonical workspace trace records as newline-terminated JSONL lines."""
-    records = query_workspace_records(
-        workspace_id,
-        ws_dir,
-        limit=limit,
-        since=since,
-        until=until,
-    )
-    for rec in records:
-        yield json.dumps(rec, ensure_ascii=False) + "\n"
+    conn = _open_for_read(workspace_id, ws_dir)
+    if conn is None:
+        return
+
+    cur: sqlite3.Cursor | None = None
+    try:
+        sql, params = _build_workspace_records_query(
+            workspace_id,
+            since=since,
+            until=until,
+            limit=limit,
+        )
+        cur = conn.cursor()
+        cur.row_factory = None
+        cur.execute(sql, params)
+        fetch_size = max(1, int(batch_size))
+        while True:
+            rows = cur.fetchmany(fetch_size)
+            if not rows:
+                break
+            for (raw_json,) in rows:
+                if not isinstance(raw_json, str) or not raw_json:
+                    continue
+                if raw_json.endswith(("\n", "\r")):
+                    raw_json = raw_json.rstrip("\r\n")
+                yield f"{raw_json}\n"
+    finally:
+        if cur is not None:
+            cur.close()
+        conn.close()
 
 
 def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:

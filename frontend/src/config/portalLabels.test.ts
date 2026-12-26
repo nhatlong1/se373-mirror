@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   API_TOOL_STATE_LABELS,
   AUDIT_EVENT_LABELS,
+  DELIVERY_KIND_LABELS,
+  DELIVERY_STATUS_META,
   DOCUMENT_INDEX_STATUS_LABELS,
   DOCUMENT_STATE_LABELS,
   RETRIEVAL_METHOD_LABELS,
@@ -9,12 +11,15 @@ import {
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
   RUN_STATUS_META,
+  SEND_REASON_LABELS,
   TOOL_RESULT_STATUS_LABELS,
   USE_CASE_LABELS,
   USER_ROLE_LABELS,
   VERSION_STATUS_LABELS,
   getApiToolStateLabel,
   getAuditEventLabel,
+  getDeliveryKindLabel,
+  getDeliveryStatusMeta,
   getDocumentIndexStatusLabel,
   getDocumentStateLabel,
   getRetrievalMethodLabel,
@@ -23,6 +28,7 @@ import {
   getReviewStatusLabel,
   getReviewVerdictLabel,
   getRunStatusMeta,
+  getSendReasonLabel,
   getToolResultStatusLabel,
   getUseCaseLabel,
   getUserRoleLabel,
@@ -120,5 +126,38 @@ describe("portalLabels", () => {
   it("re-exports shared maps from labels.ts without duplication", () => {
     expect(USE_CASE_LABELS["UC-01"]).toBe("Phân loại yêu cầu");
     expect(getUseCaseLabel("UC-02")).toBe("Trả lời câu hỏi thường gặp");
+  });
+
+  it("maps all Messenger delivery statuses, kinds, and send reasons with safe fallbacks", () => {
+    expect(Object.keys(DELIVERY_STATUS_META)).toHaveLength(3);
+    expect(getDeliveryStatusMeta("sent")).toEqual({ state: "ok", label: "Đã gửi" });
+    expect(getDeliveryStatusMeta("blocked")).toEqual({ state: "warn", label: "Bị chặn" });
+    expect(getDeliveryStatusMeta("failed")).toEqual({ state: "fail", label: "Gửi lỗi" });
+    expect(getDeliveryStatusMeta("UNKNOWN")).toEqual({ state: "na", label: "Không xác định" });
+    expect(getDeliveryStatusMeta(null)).toEqual({ state: "na", label: "Không xác định" });
+
+    expect(Object.keys(DELIVERY_KIND_LABELS)).toHaveLength(6);
+    for (const [key, label] of Object.entries(DELIVERY_KIND_LABELS)) {
+      expect(getDeliveryKindLabel(key)).toBe(label);
+    }
+    expect(getDeliveryKindLabel("unknown_kind")).toBe("Tin nhắn");
+    expect(getDeliveryKindLabel(null)).toBe("Tin nhắn");
+
+    for (const code of [
+      "OUTSIDE_24H_WINDOW",
+      "PAGE_NOT_CONNECTED",
+      "NO_PAGE_TOKEN",
+      "GRAPH_ERROR",
+      "NETWORK_ERROR",
+      "EMPTY_TEXT",
+      "NO_CONVERSATION",
+    ]) {
+      expect(SEND_REASON_LABELS[code]).toBeTruthy();
+      expect(getSendReasonLabel(code)).toBe(SEND_REASON_LABELS[code]);
+    }
+    expect(getSendReasonLabel("graph_error")).toBe("Lỗi Meta Graph API");
+    expect(getSendReasonLabel("SOMETHING_NEW")).toBe("Lỗi gửi tin nhắn");
+    expect(getSendReasonLabel(null)).toBeNull();
+    expect(getSendReasonLabel("")).toBeNull();
   });
 });

@@ -24,10 +24,11 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from langchain_core.messages import (
     BaseMessage,
@@ -43,6 +44,11 @@ from core.base_schema import BaseSchema
 from core.config import UC02_TOOL_NAMES, current_date, load_agent_config, load_brand_voice
 from core.llm import build_chat_model
 from core.logging import with_current_context
+from observability.langfuse_client import (
+    langfuse_observation,
+    run_with_otel_context,
+    update_langfuse_observation,
+)
 from observability.middleware import get_trace_handler, propagate_config, supports_kwarg
 from services.knowledge.citation import (
     CitationVerificationResult,
@@ -218,6 +224,72 @@ class _ToolOutcome(BaseSchema):
     observation: str
     budget_skipped: bool = False
     unproductive: bool = False
+    status: str = "success"
+    error: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+@contextmanager
+def _safe_langfuse_observation(
+    name: str,
+    *,
+    as_type: Literal["span", "tool"] = "span",
+    input: Any = None,
+    metadata: dict[str, Any] | None = None,
+    trace_callback: Any = None,
+) -> Generator[Any | None, None, None]:
+    """Open a fail-open Langfuse observation that also swallows masking or wrapper errors."""
+    cm: Any | None = None
+    observation: Any | None = None
+    try:
+        cm = langfuse_observation(
+            name,
+            as_type=as_type,
+            input=input,
+            metadata=metadata,
+            trace_callback=trace_callback,
+        )
+        observation = cm.__enter__()
+    except Exception:  # telemetry and masking failures must never break FAQ turns
+        logger.debug("UC-02 Langfuse observation '%s' failed to start", name, exc_info=True)
+        cm = None
+        observation = None
+
+    exc_info: tuple[Any, Any, Any] = (None, None, None)
+    try:
+        yield observation
+    except BaseException as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+        raise
+    finally:
+        if cm is not None:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception:  # telemetry failures must never break FAQ turns
+                logger.debug("UC-02 Langfuse observation '%s' failed to close", name, exc_info=True)
+
+
+def _safe_update_langfuse_observation(
+    observation: Any | None,
+    *,
+    output: Any = None,
+    metadata: dict[str, Any] | None = None,
+    level: Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"] | None = None,
+    status_message: str | None = None,
+) -> None:
+    """Update a Langfuse observation fail-open, swallowing telemetry and masking errors."""
+    if observation is None:
+        return
+    try:
+        update_langfuse_observation(
+            observation,
+            output=output,
+            metadata=metadata,
+            level=level,
+            status_message=status_message,
+        )
+    except Exception:  # telemetry and masking failures must never break FAQ turns
+        logger.debug("UC-02 Langfuse observation update failed", exc_info=True)
 
 
 class _EvidencePool:
@@ -424,6 +496,8 @@ def _weak_store_ref(document_store: DocumentStoreProtocol) -> Any:
 def _catalog_from_document_store(
     document_store: DocumentStoreProtocol,
     workspace_id: str,
+    *,
+    trace_callback: Any = None,
 ) -> list[DocumentCatalogEntry]:
     """Read active workspace documents and metadata synchronously with zero LLM calls."""
     from services.knowledge.document_store import (
@@ -435,104 +509,181 @@ def _catalog_from_document_store(
     is_shared = is_shared_document_store(document_store)
     is_real_store = isinstance(document_store, DocumentStore)
     cache_key: _CatalogCacheKey = ("shared", workspace_id) if is_shared else ("store", id(document_store), workspace_id)
-    now = time.monotonic()
 
-    if is_shared or is_real_store:
-        with _CATALOG_CACHE_LOCK:
-            cached = _CATALOG_CACHE.get(cache_key)
-            if (
-                cached is not None
-                and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
-                and now < cached.expires_at
-            ):
-                return list(cached.entries)
+    with _safe_langfuse_observation(
+        "uc02.catalog.load",
+        as_type="span",
+        input={"workspace_id": workspace_id},
+        metadata={"workspace_id": workspace_id, "shared_store": is_shared},
+        trace_callback=trace_callback,
+    ) as lf_obs:
+        try:
+            now = time.monotonic()
 
-    directory_index = document_store.get_index(workspace_id)
-    active_items = [item for item in directory_index.documents if item.state == DocumentState.ACTIVE]
-    active_fingerprint = tuple(
-        sorted((item.doc_id, item.doc_key, item.active_version, item.updated_at) for item in active_items)
-    )
-    now = time.monotonic()
-    with _CATALOG_CACHE_LOCK:
-        cached = _CATALOG_CACHE.get(cache_key)
-        if (
-            cached is not None
-            and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
-            and cached.index_updated_at == directory_index.updated_at
-            and cached.active_fingerprint == active_fingerprint
-            and (is_shared or is_real_store or now < cached.expires_at)
-        ):
             if is_shared or is_real_store:
-                _CATALOG_CACHE[cache_key] = cached.model_copy(update={"expires_at": now + CATALOG_CACHE_TTL_SECONDS})
-            return list(cached.entries)
+                with _CATALOG_CACHE_LOCK:
+                    cached = _CATALOG_CACHE.get(cache_key)
+                    if (
+                        cached is not None
+                        and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
+                        and now < cached.expires_at
+                    ):
+                        entries = list(cached.entries)
+                        _safe_update_langfuse_observation(
+                            lf_obs,
+                            output={
+                                "cache_outcome": "l1_ttl_hit",
+                                "active_documents": len(entries),
+                            },
+                            metadata={
+                                "workspace_id": workspace_id,
+                                "shared_store": is_shared,
+                                "cache_outcome": "l1_ttl_hit",
+                                "active_documents": len(entries),
+                                "worker_count": 0,
+                                "error_count": 0,
+                            },
+                        )
+                        return entries
 
-    def _load_entry(item: IndexDocumentEntry) -> tuple[DocumentCatalogEntry, bool]:
-        meta: DocumentMetadata | None = None
-        item_had_error = False
-        if item.active_version >= 1:
-            try:
-                meta = document_store.get_version_metadata(workspace_id, item.doc_key, item.active_version)
-            except Exception as exc:  # isolate single-document metadata failure
-                item_had_error = True
-                logger.warning(
-                    "UC-02 failed to load document metadata ws=%s doc_id=%s v=%d: %s",
-                    workspace_id,
-                    item.doc_id,
-                    item.active_version,
-                    exc,
-                    exc_info=True,
+            directory_index = document_store.get_index(workspace_id)
+            active_items = [item for item in directory_index.documents if item.state == DocumentState.ACTIVE]
+            active_fingerprint = tuple(
+                sorted((item.doc_id, item.doc_key, item.active_version, item.updated_at) for item in active_items)
+            )
+            now = time.monotonic()
+            with _CATALOG_CACHE_LOCK:
+                cached = _CATALOG_CACHE.get(cache_key)
+                if (
+                    cached is not None
+                    and (is_shared or cached.store_ref is None or cached.store_ref() is document_store)
+                    and cached.index_updated_at == directory_index.updated_at
+                    and cached.active_fingerprint == active_fingerprint
+                    and (is_shared or is_real_store or now < cached.expires_at)
+                ):
+                    if is_shared or is_real_store:
+                        _CATALOG_CACHE[cache_key] = cached.model_copy(
+                            update={"expires_at": now + CATALOG_CACHE_TTL_SECONDS}
+                        )
+                    entries = list(cached.entries)
+                    _safe_update_langfuse_observation(
+                        lf_obs,
+                        output={
+                            "cache_outcome": "fingerprint_hit",
+                            "active_documents": len(entries),
+                        },
+                        metadata={
+                            "workspace_id": workspace_id,
+                            "shared_store": is_shared,
+                            "cache_outcome": "fingerprint_hit",
+                            "active_documents": len(entries),
+                            "worker_count": 0,
+                            "error_count": 0,
+                        },
+                    )
+                    return entries
+
+            def _load_entry(item: IndexDocumentEntry) -> tuple[DocumentCatalogEntry, bool]:
+                meta: DocumentMetadata | None = None
+                item_had_error = False
+                if item.active_version >= 1:
+                    try:
+                        meta = document_store.get_version_metadata(workspace_id, item.doc_key, item.active_version)
+                    except Exception as exc:  # isolate single-document metadata failure
+                        item_had_error = True
+                        logger.warning(
+                            "UC-02 failed to load document metadata ws=%s doc_id=%s v=%d: %s",
+                            workspace_id,
+                            item.doc_id,
+                            item.active_version,
+                            exc,
+                            exc_info=True,
+                        )
+                if meta is None:
+                    return (
+                        DocumentCatalogEntry(
+                            doc_id=item.doc_id,
+                            title=item.doc_id,
+                            doc_type="unknown",
+                            chunk_count=None,
+                        ),
+                        item_had_error,
+                    )
+                return (
+                    DocumentCatalogEntry(
+                        doc_id=item.doc_id,
+                        title=meta.title,
+                        doc_type=str(meta.doc_type),
+                        chunk_count=meta.chunk_count,
+                    ),
+                    item_had_error,
                 )
-        if meta is None:
-            return (
-                DocumentCatalogEntry(
-                    doc_id=item.doc_id,
-                    title=item.doc_id,
-                    doc_type="unknown",
-                    chunk_count=None,
-                ),
-                item_had_error,
+
+            raw_pool_cap = getattr(document_store, "max_pool_connections", DEFAULT_S3_READ_CONCURRENCY)
+            try:
+                resolved_pool_cap = max(1, int(raw_pool_cap))
+            except (TypeError, ValueError):
+                resolved_pool_cap = DEFAULT_S3_READ_CONCURRENCY
+
+            fetchable_count = sum(1 for item in active_items if item.active_version >= 1)
+            worker_count = min(fetchable_count, DEFAULT_S3_READ_CONCURRENCY, resolved_pool_cap)
+            if worker_count <= 1:
+                results = [_load_entry(item) for item in active_items]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=worker_count,
+                    thread_name_prefix="uc02-catalog-meta",
+                ) as pool:
+                    futures = [
+                        pool.submit(with_current_context(run_with_otel_context(_load_entry, item)))
+                        for item in active_items
+                    ]
+                    results = [future.result() for future in futures]
+
+            entries = [entry for entry, _ in results]
+            error_count = sum(1 for _, item_error in results if item_error)
+            had_error = error_count > 0
+            entries.sort(key=lambda e: e.doc_id)
+            if not had_error:
+                with _CATALOG_CACHE_LOCK:
+                    _CATALOG_CACHE[cache_key] = _CatalogCacheEntry(
+                        store_ref=None if is_shared else _weak_store_ref(document_store),
+                        index_updated_at=directory_index.updated_at,
+                        active_fingerprint=active_fingerprint,
+                        expires_at=time.monotonic() + CATALOG_CACHE_TTL_SECONDS,
+                        entries=list(entries),
+                    )
+            _safe_update_langfuse_observation(
+                lf_obs,
+                output={
+                    "cache_outcome": "miss",
+                    "active_documents": len(entries),
+                    "error_count": error_count,
+                },
+                metadata={
+                    "workspace_id": workspace_id,
+                    "shared_store": is_shared,
+                    "cache_outcome": "miss",
+                    "active_documents": len(entries),
+                    "worker_count": worker_count,
+                    "error_count": error_count,
+                },
+                level="WARNING" if had_error else None,
+                status_message=f"{error_count} document metadata read(s) failed" if had_error else None,
             )
-        return (
-            DocumentCatalogEntry(
-                doc_id=item.doc_id,
-                title=meta.title,
-                doc_type=str(meta.doc_type),
-                chunk_count=meta.chunk_count,
-            ),
-            item_had_error,
-        )
-
-    raw_pool_cap = getattr(document_store, "max_pool_connections", DEFAULT_S3_READ_CONCURRENCY)
-    try:
-        resolved_pool_cap = max(1, int(raw_pool_cap))
-    except (TypeError, ValueError):
-        resolved_pool_cap = DEFAULT_S3_READ_CONCURRENCY
-
-    fetchable_count = sum(1 for item in active_items if item.active_version >= 1)
-    worker_count = min(fetchable_count, DEFAULT_S3_READ_CONCURRENCY, resolved_pool_cap)
-    if worker_count <= 1:
-        results = [_load_entry(item) for item in active_items]
-    else:
-        with ThreadPoolExecutor(
-            max_workers=worker_count,
-            thread_name_prefix="uc02-catalog-meta",
-        ) as pool:
-            futures = [pool.submit(with_current_context(_load_entry, item)) for item in active_items]
-            results = [future.result() for future in futures]
-
-    entries = [entry for entry, _ in results]
-    had_error = any(item_error for _, item_error in results)
-    entries.sort(key=lambda e: e.doc_id)
-    if not had_error:
-        with _CATALOG_CACHE_LOCK:
-            _CATALOG_CACHE[cache_key] = _CatalogCacheEntry(
-                store_ref=None if is_shared else _weak_store_ref(document_store),
-                index_updated_at=directory_index.updated_at,
-                active_fingerprint=active_fingerprint,
-                expires_at=time.monotonic() + CATALOG_CACHE_TTL_SECONDS,
-                entries=list(entries),
+            return entries
+        except Exception as exc:
+            _safe_update_langfuse_observation(
+                lf_obs,
+                metadata={
+                    "workspace_id": workspace_id,
+                    "shared_store": is_shared,
+                    "cache_outcome": "error",
+                },
+                level="ERROR",
+                status_message=str(exc),
             )
-    return entries
+            raise
 
 
 def _format_document_catalog(catalog: list[DocumentCatalogEntry]) -> str:
@@ -553,7 +704,12 @@ def _business_name(workspace_id: str) -> str:
         from agents.uc01_intent_extraction.tenant import load_profile
 
         return load_profile(workspace_id).name
-    except Exception:  # noqa: BLE001 - continue answering even if the business API is unavailable
+    except Exception:
+        logger.warning(
+            "Failed to load tenant profile for workspace_id=%s; falling back to workspace_id",
+            workspace_id,
+            exc_info=True,
+        )
         return workspace_id
 
 
@@ -670,14 +826,14 @@ class FaqAgent:
             return self._table_query_service
         return None
 
-    def _load_document_catalog(self) -> list[DocumentCatalogEntry]:
+    def _load_document_catalog(self, *, trace_callback: Any = None) -> list[DocumentCatalogEntry]:
         """Synchronously load active workspace documents without any LLM calls."""
         try:
             if self._catalog_provider is not None:
                 return sorted(self._catalog_provider(self.namespace), key=lambda e: e.doc_id)
             if self._document_store is None:
                 return []
-            return _catalog_from_document_store(self._document_store, self.namespace)
+            return _catalog_from_document_store(self._document_store, self.namespace, trace_callback=trace_callback)
         except Exception as exc:  # catalog outage must not break customer chat turns
             logger.warning("UC-02 failed to load document catalog for %s: %s", self.namespace, exc, exc_info=True)
             return []
@@ -810,7 +966,7 @@ class FaqAgent:
             return "Retrieved passages were rejected by safety filtering. Try a different query or stop searching."
         return "\n\n".join(parts)
 
-    def _run_list_documents(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
+    def _run_list_documents(self, raw_args: Any, pool: _EvidencePool, *, trace_callback: Any = None) -> _ToolOutcome:
         """Return filtered, paginated active-document catalog up to MAX_LIST_DOCUMENTS_CALLS."""
         remaining_before = max(0, self.max_list_documents_calls - pool.list_documents_calls)
         if remaining_before <= 0:
@@ -821,6 +977,8 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
             )
         try:
             parsed = ListDocumentsInput.model_validate(raw_args if raw_args is not None else {})
@@ -831,6 +989,9 @@ class FaqAgent:
                     f"(list_calls_remaining={remaining_before}/{self.max_list_documents_calls})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
             )
         norm_query = fold(parsed.query or "").strip()
         norm_type = (parsed.doc_type or "").strip().lower()
@@ -843,11 +1004,13 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={"budget_skipped": True, "unproductive": True, "reason": "duplicate_call"},
             )
         pool.seen_list_calls.add(call_key)
         pool.record_list_documents()
         remaining_after = max(0, self.max_list_documents_calls - pool.list_documents_calls)
-        catalog = self._load_document_catalog()
+        catalog = self._load_document_catalog(trace_callback=trace_callback)
         total_active = len(catalog)
         matched = [
             entry
@@ -865,7 +1028,14 @@ class FaqAgent:
                 f"(total_active={total_active}); "
                 f"list_calls_remaining={remaining_after}/{self.max_list_documents_calls}):\n"
                 f"{formatted}"
-            )
+            ),
+            metadata={
+                "total_active": total_active,
+                "matched_count": len(matched),
+                "shown_count": len(page),
+                "budget_skipped": False,
+                "unproductive": False,
+            },
         )
 
     def _run_query_table(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
@@ -879,6 +1049,8 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
             )
         try:
             parsed = QueryTableInput.model_validate(raw_args if raw_args is not None else {})
@@ -889,6 +1061,9 @@ class FaqAgent:
                     f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
             )
         call_key = parsed.model_dump_json()
         if call_key in pool.seen_table_calls:
@@ -899,6 +1074,13 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "budget_skipped": True,
+                    "unproductive": True,
+                    "reason": "duplicate_call",
+                },
             )
         table_svc = self._get_table_query_service()
         if table_svc is None:
@@ -908,6 +1090,14 @@ class FaqAgent:
                     f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
                 ),
                 unproductive=True,
+                status="error",
+                error="Table query service is unavailable because no document store is configured.",
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                    "error_type": "service_unavailable",
+                },
             )
         try:
             result = table_svc.query(self.namespace, parsed)
@@ -917,6 +1107,14 @@ class FaqAgent:
                     f"Table schema error: {exc} (table_queries_remaining={remaining_before}/{self.max_table_queries})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                    "error_type": "table_schema_error",
+                },
             )
         except Exception as exc:  # isolate bad doc_id or store hiccup
             logger.warning(
@@ -932,6 +1130,14 @@ class FaqAgent:
                     f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                    "error_type": type(exc).__name__,
+                },
             )
 
         pool.seen_table_calls.add(call_key)
@@ -960,7 +1166,18 @@ class FaqAgent:
             f"(showing={start}..{end} of {result.matched_rows}, total_rows={result.total_rows}, "
             f"table_queries_remaining={remaining_after}/{self.max_table_queries})."
         )
-        return _ToolOutcome(observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}")
+        return _ToolOutcome(
+            observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}",
+            metadata={
+                "doc_id": result.doc_id,
+                "sheet_name": result.sheet_name,
+                "total_rows": result.total_rows,
+                "matched_rows": result.matched_rows,
+                "shown_rows": result.shown_rows,
+                "budget_skipped": False,
+                "unproductive": False,
+            },
+        )
 
     def _run_search_kb(self, raw_args: Any, pool: _EvidencePool, *, trace_callback: Any = None) -> _ToolOutcome:
         """Execute one bounded hybrid search round and merge sanitized passages into `pool`."""
@@ -973,6 +1190,8 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
             )
         try:
             parsed = SearchKbInput.model_validate(raw_args if raw_args is not None else {})
@@ -983,6 +1202,9 @@ class FaqAgent:
                     f"(search_rounds_remaining={remaining_before}/{self.max_retrieval_rounds})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
             )
         pool.record_query(parsed.query)
         remaining_after = max(0, self.max_retrieval_rounds - pool.retrieval_rounds)
@@ -1014,6 +1236,9 @@ class FaqAgent:
                     "Try a different query or proceed with the evidence already gathered. "
                     f"({quota_note})"
                 ),
+                status="error",
+                error=str(exc),
+                metadata={"budget_skipped": False, "unproductive": False, "error_type": type(exc).__name__},
             )
         if result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not result.chunks:
             return _ToolOutcome(
@@ -1022,10 +1247,23 @@ class FaqAgent:
                     "Try reformulating with different keywords or stop searching if the question "
                     f"is outside the knowledge base. ({quota_note})"
                 ),
+                metadata={
+                    "chunks_count": 0,
+                    "query_status": str(result.status),
+                    "budget_skipped": False,
+                    "unproductive": False,
+                },
             )
         added, duplicate_nums = pool.add_chunks(result.chunks)
         return _ToolOutcome(
-            observation=(f"Search completed ({quota_note}).\n\n{self._format_pool_update(added, duplicate_nums)}")
+            observation=(f"Search completed ({quota_note}).\n\n{self._format_pool_update(added, duplicate_nums)}"),
+            metadata={
+                "chunks_count": len(result.chunks),
+                "added_count": len(added),
+                "duplicate_count": len(duplicate_nums),
+                "budget_skipped": False,
+                "unproductive": False,
+            },
         )
 
     def _run_read_chunks(self, raw_args: Any, pool: _EvidencePool, *, trace_callback: Any = None) -> _ToolOutcome:
@@ -1039,6 +1277,8 @@ class FaqAgent:
                 ),
                 budget_skipped=True,
                 unproductive=True,
+                status="skipped",
+                metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
             )
         try:
             parsed = ReadChunksInput.model_validate(raw_args if raw_args is not None else {})
@@ -1046,6 +1286,9 @@ class FaqAgent:
             return _ToolOutcome(
                 observation=f"Invalid read_chunks arguments: {exc}",
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
             )
         effective_limit = min(parsed.limit, remaining)
         read_kwargs: dict[str, Any] = {}
@@ -1073,6 +1316,14 @@ class FaqAgent:
                     f"(Read quota remaining: {remaining}/{self.max_read_quota})"
                 ),
                 unproductive=True,
+                status="error",
+                error=str(exc),
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                    "error_type": type(exc).__name__,
+                },
             )
         returned = len(result.chunks)
         remaining_after = pool.record_read(
@@ -1091,6 +1342,13 @@ class FaqAgent:
                     "total_chunks=0)"
                 ),
                 unproductive=True,
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "returned": 0,
+                    "total_chunks": 0,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                },
             )
         if returned == 0:
             return _ToolOutcome(
@@ -1100,6 +1358,14 @@ class FaqAgent:
                     f"{remaining_after}/{self.max_read_quota})"
                 ),
                 unproductive=True,
+                metadata={
+                    "doc_id": parsed.doc_id,
+                    "start_chunk": result.start_chunk,
+                    "returned": 0,
+                    "total_chunks": result.total_chunks,
+                    "budget_skipped": False,
+                    "unproductive": True,
+                },
             )
         added, duplicate_nums = pool.add_chunks(result.chunks)
         status_line = (
@@ -1107,7 +1373,93 @@ class FaqAgent:
             f"(start_chunk={result.start_chunk}, total_chunks={result.total_chunks}, "
             f"read_quota_remaining={remaining_after}/{self.max_read_quota})."
         )
-        return _ToolOutcome(observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}")
+        return _ToolOutcome(
+            observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}",
+            metadata={
+                "doc_id": result.doc_id,
+                "start_chunk": result.start_chunk,
+                "returned": returned,
+                "total_chunks": result.total_chunks,
+                "added_count": len(added),
+                "duplicate_count": len(duplicate_nums),
+                "budget_skipped": False,
+                "unproductive": False,
+            },
+        )
+
+    def _record_local_tool_call(
+        self,
+        *,
+        trace_callback: Any,
+        tool_name: str,
+        raw_args: Any,
+        outcome: _ToolOutcome,
+        latency_ms: float,
+    ) -> None:
+        """Fail-open helper to record a UC-02 tool execution in HelpdeskTraceCallbackHandler."""
+        if trace_callback is None:
+            return
+        try:
+            handler = get_trace_handler(trace_callback)
+            if handler is None:
+                return
+            meta: dict[str, Any] = {
+                "budget_skipped": outcome.budget_skipped,
+                "unproductive": outcome.unproductive,
+                **outcome.metadata,
+            }
+            handler.record_tool_call(
+                tool_name,
+                raw_args if raw_args is not None else {},
+                outcome.observation,
+                latency_ms,
+                status=outcome.status,
+                error=outcome.error,
+                metadata=meta,
+            )
+        except Exception:  # telemetry failures must never break customer FAQ turns
+            logger.debug("UC-02 local tool trace recording failed tool=%s", tool_name, exc_info=True)
+
+    def _finalize_tool_telemetry(
+        self,
+        lf_obs: Any | None,
+        *,
+        trace_callback: Any,
+        tool_name: str,
+        raw_args: Any,
+        outcome: _ToolOutcome,
+        t0: float,
+    ) -> None:
+        """Update Langfuse tool span and local tracer for one completed UC-02 tool execution."""
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span_metadata: dict[str, Any] = {
+            "workspace_id": self.workspace_id,
+            "tool_name": tool_name,
+            "status": outcome.status,
+            "latency_ms": latency_ms,
+            "budget_skipped": outcome.budget_skipped,
+            "unproductive": outcome.unproductive,
+            **outcome.metadata,
+        }
+        level: Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"] | None = None
+        if outcome.status == "error" or outcome.error is not None:
+            level = "ERROR"
+        elif outcome.budget_skipped:
+            level = "WARNING"
+        _safe_update_langfuse_observation(
+            lf_obs,
+            output=outcome.observation,
+            metadata=span_metadata,
+            level=level,
+            status_message=outcome.error,
+        )
+        self._record_local_tool_call(
+            trace_callback=trace_callback,
+            tool_name=tool_name,
+            raw_args=raw_args,
+            outcome=outcome,
+            latency_ms=latency_ms,
+        )
 
     def _dispatch_tool_call(
         self,
@@ -1119,20 +1471,48 @@ class FaqAgent:
         trace_callback: Any = None,
     ) -> _ToolOutcome:
         """Route one tool call emitted during evidence gathering to its handler."""
-        if name in UC02_TOOL_NAMES and name not in enabled_tools:
-            return _ToolOutcome(
-                observation=f"Tool '{name}' is disabled for this workspace.",
-                unproductive=True,
+        t0 = time.perf_counter()
+        input_payload = raw_args if raw_args is not None else {}
+        with _safe_langfuse_observation(
+            f"uc02.tool.{name}",
+            as_type="tool",
+            input=input_payload,
+            metadata={"workspace_id": self.workspace_id, "tool_name": name},
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            if name in UC02_TOOL_NAMES and name not in enabled_tools:
+                outcome = _ToolOutcome(
+                    observation=f"Tool '{name}' is disabled for this workspace.",
+                    unproductive=True,
+                    status="error",
+                    error=f"Tool '{name}' is disabled for this workspace.",
+                    metadata={"budget_skipped": False, "unproductive": True, "error_type": "tool_disabled"},
+                )
+            elif name == "search_kb":
+                outcome = self._run_search_kb(raw_args, pool, trace_callback=trace_callback)
+            elif name == "read_chunks":
+                outcome = self._run_read_chunks(raw_args, pool, trace_callback=trace_callback)
+            elif name == "list_documents":
+                outcome = self._run_list_documents(raw_args, pool, trace_callback=trace_callback)
+            elif name == "query_table":
+                outcome = self._run_query_table(raw_args, pool)
+            else:
+                outcome = _ToolOutcome(
+                    observation=f"Unknown tool: {name}",
+                    unproductive=True,
+                    status="error",
+                    error=f"Unknown tool: {name}",
+                    metadata={"budget_skipped": False, "unproductive": True, "error_type": "unknown_tool"},
+                )
+            self._finalize_tool_telemetry(
+                lf_obs,
+                trace_callback=trace_callback,
+                tool_name=name,
+                raw_args=raw_args,
+                outcome=outcome,
+                t0=t0,
             )
-        if name == "search_kb":
-            return self._run_search_kb(raw_args, pool, trace_callback=trace_callback)
-        if name == "read_chunks":
-            return self._run_read_chunks(raw_args, pool, trace_callback=trace_callback)
-        if name == "list_documents":
-            return self._run_list_documents(raw_args, pool)
-        if name == "query_table":
-            return self._run_query_table(raw_args, pool)
-        return _ToolOutcome(observation=f"Unknown tool: {name}", unproductive=True)
+            return outcome
 
     def _invoke_with_retry(self, invoke_fn: Callable[[], Any]) -> Any:
         """Retry one transient LLM failure before propagating the error."""
@@ -1180,38 +1560,97 @@ class FaqAgent:
         *,
         question: str,
         current_date: str | None = None,
+        trace_callback: Any = None,
     ) -> tuple[_ToolOutcome, bool]:
         """Validate an experimental 1-call `submit_answer` tool exit under strict CitationVerifier."""
-        pool.submit_attempts += 1
-        try:
-            draft = CitedAnswerDraft.model_validate(raw_args if raw_args is not None else {})
-        except ValidationError as exc:
-            return (
-                _ToolOutcome(
+        t0 = time.perf_counter()
+        input_payload = raw_args if raw_args is not None else {}
+        with _safe_langfuse_observation(
+            "uc02.tool.submit_answer",
+            as_type="tool",
+            input=input_payload,
+            metadata={"workspace_id": self.workspace_id, "tool_name": "submit_answer"},
+            trace_callback=trace_callback,
+        ) as lf_obs:
+            pool.submit_attempts += 1
+            done = False
+            try:
+                draft = CitedAnswerDraft.model_validate(input_payload)
+            except ValidationError as exc:
+                outcome = _ToolOutcome(
                     observation=f"Invalid submit_answer arguments: {exc}",
                     unproductive=True,
-                ),
-                False,
+                    status="error",
+                    error=str(exc),
+                    metadata={
+                        "attempt": pool.submit_attempts,
+                        "budget_skipped": False,
+                        "unproductive": True,
+                        "error_type": "validation_error",
+                    },
+                )
+            else:
+                if not draft.answerable or not draft.answer.strip():
+                    pool.submitted_unanswerable = True
+                    done = True
+                    outcome = _ToolOutcome(
+                        observation="Submitted unanswerable.",
+                        metadata={
+                            "attempt": pool.submit_attempts,
+                            "answerable": False,
+                            "verified": True,
+                            "budget_skipped": False,
+                            "unproductive": False,
+                        },
+                    )
+                else:
+                    verification = self.verifier.verify_draft(
+                        draft, pool.by_num, question=question, current_date=current_date
+                    )
+                    if verification.is_valid:
+                        pool.submitted_verification = verification
+                        done = True
+                        outcome = _ToolOutcome(
+                            observation="Answer verified.",
+                            metadata={
+                                "attempt": pool.submit_attempts,
+                                "answerable": True,
+                                "verified": True,
+                                "citations_count": len(verification.citations),
+                                "budget_skipped": False,
+                                "unproductive": False,
+                            },
+                        )
+                    else:
+                        problems = "; ".join(verification.errors)
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"submit_answer rejected by CitationVerifier: {problems}. "
+                                "Fix the citations/figures verbatim from <sources>, gather more evidence, "
+                                "or call submit_answer(answerable=false, answer='', citations=[])."
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=problems,
+                            metadata={
+                                "attempt": pool.submit_attempts,
+                                "answerable": True,
+                                "verified": False,
+                                "citation_errors": list(verification.errors),
+                                "budget_skipped": False,
+                                "unproductive": True,
+                                "error_type": "citation_verification_failed",
+                            },
+                        )
+            self._finalize_tool_telemetry(
+                lf_obs,
+                trace_callback=trace_callback,
+                tool_name="submit_answer",
+                raw_args=raw_args,
+                outcome=outcome,
+                t0=t0,
             )
-        if not draft.answerable or not draft.answer.strip():
-            pool.submitted_unanswerable = True
-            return _ToolOutcome(observation="Submitted unanswerable."), True
-        verification = self.verifier.verify_draft(draft, pool.by_num, question=question, current_date=current_date)
-        if verification.is_valid:
-            pool.submitted_verification = verification
-            return _ToolOutcome(observation="Answer verified."), True
-        problems = "; ".join(verification.errors)
-        return (
-            _ToolOutcome(
-                observation=(
-                    f"submit_answer rejected by CitationVerifier: {problems}. "
-                    "Fix the citations/figures verbatim from <sources>, gather more evidence, "
-                    "or call submit_answer(answerable=false, answer='', citations=[])."
-                ),
-                unproductive=True,
-            ),
-            False,
-        )
+            return outcome, done
 
     def _gather_evidence(
         self,
@@ -1276,6 +1715,7 @@ class FaqAgent:
                         pool,
                         question=question,
                         current_date=current_date_iso,
+                        trace_callback=effective_trace_callback,
                     )
                     if done:
                         submit_done = True

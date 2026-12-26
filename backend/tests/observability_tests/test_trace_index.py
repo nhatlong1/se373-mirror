@@ -840,3 +840,296 @@ def test_schema_version_bump_rebuilds_stale_sqlite_index_from_jsonl(
     with sqlite3.connect(str(db_path)) as conn:
         version_row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
     assert version_row is not None and version_row[0] == trace_index.SCHEMA_VERSION
+
+
+def test_v3_to_v4_schema_migration_backfills_columns_and_creates_ts_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-v3-migrate"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    db_path = ws_dir / trace_index.INDEX_FILE
+
+    t1 = "2026-01-01T10:00:00+00:00"
+    t2 = "2026-01-02T10:00:00+00:00"
+    t3 = "2026-01-03T10:00:00+00:00"
+
+    v3_rows = [
+        (
+            "run-1",
+            json.dumps({"run_id": "run-1", "workspace_id": ws, "timestamp": t1, "input_message": "m1"}),
+            None,
+        ),
+        (
+            "run-2",
+            json.dumps({"run_id": "run-2", "timestamp": t2, "input_message": "m2-no-ws"}),
+            None,
+        ),
+        (
+            "run-other",
+            json.dumps({"run_id": "run-other", "workspace_id": "other-ws", "timestamp": t2, "input_message": "secret"}),
+            None,
+        ),
+        (
+            "run-null-ws",
+            json.dumps({"run_id": "run-null-ws", "workspace_id": None, "timestamp": t2, "input_message": "null-ws"}),
+            None,
+        ),
+        (
+            "run-no-ts",
+            json.dumps({"run_id": "run-no-ts", "workspace_id": ws, "input_message": "no-ts"}),
+            None,
+        ),
+        (
+            "run-3",
+            json.dumps({"run_id": "run-3", "workspace_id": ws, "timestamp": t3, "input_message": "m3"}),
+            None,
+        ),
+        ("run-bad", "{not-valid-json", None),
+    ]
+
+    # Create a genuine v3 database without timestamp/workspace_id columns or idx_trace_records_ts_seq.
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("INSERT INTO index_meta (key, value) VALUES ('schema_version', '3')")
+        conn.execute(
+            """
+            CREATE TABLE trace_records (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                byte_offset INTEGER UNIQUE
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_trace_records_run_id_seq ON trace_records (run_id, seq)")
+        conn.executemany(
+            "INSERT INTO trace_records (run_id, record_json, byte_offset) VALUES (?, ?, ?)",
+            v3_rows,
+        )
+        conn.commit()
+
+    trace_index._initialized_dbs.clear()
+
+    # Opening the v3 DB automatically upgrades it to v4.
+    all_records = trace_index.query_workspace_records(ws, ws_dir)
+    assert [r["run_id"] for r in all_records] == ["run-1", "run-2", "run-no-ts", "run-3"]
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        version_row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        assert version_row is not None and version_row["value"] == "4"
+
+        cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(trace_records)").fetchall()}
+        assert "timestamp" in cols and int(cols["timestamp"]["notnull"]) == 0
+        assert "workspace_id" in cols and int(cols["workspace_id"]["notnull"]) == 0
+
+        idx_cols = [row["name"] for row in conn.execute("PRAGMA index_info(idx_trace_records_ts_seq)").fetchall()]
+        assert idx_cols == ["timestamp", "seq"]
+
+        backfilled = {
+            row["run_id"]: (row["timestamp"], row["workspace_id"])
+            for row in conn.execute("SELECT run_id, timestamp, workspace_id FROM trace_records").fetchall()
+        }
+        assert backfilled["run-1"] == (t1, ws)
+        assert backfilled["run-2"] == (t2, None)
+        assert backfilled["run-other"] == (t2, "other-ws")
+        assert backfilled["run-null-ws"] == (t2, "")
+        assert backfilled["run-no-ts"] == ("", ws)
+        assert backfilled["run-3"] == (t3, ws)
+        assert backfilled["run-bad"] == ("", "")
+
+        # Migration is idempotent when _init_schema is invoked again.
+        trace_index._init_schema(conn)
+        assert conn.execute("SELECT COUNT(*) FROM trace_records").fetchone()[0] == len(v3_rows)
+
+    # Streamed JSONL export matches the same tenant-isolated, date-filtered record set.
+    streamed = [json.loads(line) for line in trace_index.iter_workspace_records_jsonl(ws, ws_dir, since=t1, until=t2)]
+    assert [r["run_id"] for r in streamed] == ["run-1", "run-2"]
+
+
+def test_date_range_export_uses_timestamp_seq_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-explain-plan"
+    ws_dir = tmp_path / ws
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+
+    for i in range(10):
+        save_run_trace(
+            ws,
+            {
+                "run_id": f"run-{i:02d}",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": f"conv-{i}",
+                "timestamp": (base + timedelta(hours=i)).isoformat(),
+                "input_message": f"msg {i}",
+            },
+            base_dir=str(tmp_path),
+        )
+
+    since = (base + timedelta(hours=2)).isoformat()
+    until = (base + timedelta(hours=6)).isoformat()
+
+    with sqlite3.connect(str(ws_dir / trace_index.INDEX_FILE)) as conn:
+        for limit in (0, 3):
+            sql, params = trace_index._build_workspace_records_query(ws, since=since, until=until, limit=limit)
+            plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+            plan_text = " ".join(str(row[-1]) for row in plan_rows)
+            assert "USING INDEX idx_trace_records_ts_seq" in plan_text
+
+
+def test_iter_workspace_records_jsonl_streams_batches_without_json_serde_and_closes_resources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-stream-cursor"
+    ws_dir = tmp_path / ws
+    base = datetime(2026, 2, 1, tzinfo=UTC)
+
+    for i in range(12):
+        save_run_trace(
+            ws,
+            {
+                "run_id": f"run-stream-{i:02d}",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": f"conv-{i}",
+                "timestamp": (base + timedelta(minutes=i)).isoformat(),
+                "input_message": f"hello {i}",
+            },
+            base_dir=str(tmp_path),
+        )
+
+    # 1. Verify no json.loads / json.dumps calls happen while streaming valid rows.
+    def _forbid_json(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("iter_workspace_records_jsonl must not call json.loads or json.dumps")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index.json, "loads", _forbid_json)
+        mp.setattr(trace_index.json, "dumps", _forbid_json)
+        lines = list(trace_index.iter_workspace_records_jsonl(ws, ws_dir, batch_size=3))
+
+    assert len(lines) == 12
+    assert all(line.endswith("\n") for line in lines)
+    assert [json.loads(line)["run_id"] for line in lines] == [f"run-stream-{i:02d}" for i in range(12)]
+
+    # 2. Verify incremental fetchmany() streaming and cursor/connection cleanup on early disconnect.
+    events: dict[str, Any] = {"fetch_calls": [], "cursor_closed": 0, "conn_closed": 0}
+    real_open = trace_index._open_for_read
+
+    class _SpyCursor:
+        def __init__(self, inner: sqlite3.Cursor) -> None:
+            self._inner = inner
+
+        @property
+        def row_factory(self) -> Any:
+            return self._inner.row_factory
+
+        @row_factory.setter
+        def row_factory(self, value: Any) -> None:
+            self._inner.row_factory = value
+
+        def execute(self, sql: str, params: Any = ()) -> Any:
+            return self._inner.execute(sql, params)
+
+        def fetchmany(self, size: int = 1) -> list[Any]:
+            rows = self._inner.fetchmany(size)
+            events["fetch_calls"].append((size, len(rows)))
+            return rows
+
+        def close(self) -> None:
+            events["cursor_closed"] += 1
+            self._inner.close()
+
+    class _SpyConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def cursor(self) -> _SpyCursor:
+            return _SpyCursor(self._inner.cursor())
+
+        def close(self) -> None:
+            events["conn_closed"] += 1
+            self._inner.close()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            trace_index,
+            "_open_for_read",
+            lambda w, d: _SpyConn(conn) if (conn := real_open(w, d)) is not None else None,
+        )
+        gen = trace_index.iter_workspace_records_jsonl(ws, ws_dir, batch_size=3)
+        first_line = next(gen)
+        assert json.loads(first_line)["run_id"] == "run-stream-00"
+        # Only the first batch of 3 rows was fetched before yielding the first line.
+        assert events["fetch_calls"] == [(3, 3)]
+        assert events["cursor_closed"] == 0
+        assert events["conn_closed"] == 0
+
+        # Simulate client disconnect closing the generator early.
+        close_fn = getattr(gen, "close", None)
+        assert callable(close_fn)
+        close_fn()
+        assert events["cursor_closed"] == 1
+        assert events["conn_closed"] == 1
+
+
+def test_export_and_query_filter_combinations_chronological_and_tenant_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-filter-combos"
+    ws_dir = tmp_path / ws
+    t1 = "2026-03-01T10:00:00+00:00"
+    t2 = "2026-03-02T10:00:00+00:00"
+    t3 = "2026-03-03T10:00:00+00:00"
+    t4 = "2026-03-04T10:00:00+00:00"
+    t5 = "2026-03-05T10:00:00+00:00"
+
+    # Insert records including an out-of-timestamp-order row (t2 after t4) to verify seq ASC order.
+    ordered_inputs = [
+        ("run-1", ws, t1),
+        ("run-2", ws, t3),
+        ("run-other-ws", "another-workspace", t3),
+        ("run-3", ws, t4),
+        ("run-4-backdated", ws, t2),
+        ("run-5", ws, t5),
+    ]
+    for run_id, rec_ws, ts in ordered_inputs:
+        trace_index.append_trace_record(
+            ws,
+            ws_dir,
+            {
+                "run_id": run_id,
+                "node": "workflow",
+                "workspace_id": rec_ws,
+                "timestamp": ts,
+            },
+        )
+
+    cases: list[tuple[str | None, str | None, int, list[str]]] = [
+        (None, None, 0, ["run-1", "run-2", "run-3", "run-4-backdated", "run-5"]),
+        (None, None, 2, ["run-4-backdated", "run-5"]),
+        (t2, None, 0, ["run-2", "run-3", "run-4-backdated", "run-5"]),
+        (None, t3, 0, ["run-1", "run-2", "run-4-backdated"]),
+        (t2, t4, 0, ["run-2", "run-3", "run-4-backdated"]),
+        (t2, t4, 2, ["run-3", "run-4-backdated"]),
+    ]
+
+    for since, until, limit, expected_ids in cases:
+        queried = trace_index.query_workspace_records(ws, ws_dir, since=since, until=until, limit=limit)
+        streamed = [
+            json.loads(line)
+            for line in trace_index.iter_workspace_records_jsonl(ws, ws_dir, since=since, until=until, limit=limit)
+        ]
+        assert [r["run_id"] for r in queried] == expected_ids
+        assert [r["run_id"] for r in streamed] == expected_ids
+        assert streamed == queried

@@ -166,7 +166,7 @@ function isPortalTab(value: string | null): value is PortalTab {
 }
 
 type PendingNavigation =
-  | { type: "tab"; tab: PortalTab }
+  | { type: "tab"; tab: PortalTab; traceRunId?: string | null }
   | { type: "workspace"; wsId: string };
 
 type PendingPortalConfirm =
@@ -188,6 +188,7 @@ function PortalPageContent() {
   const tabsIdPrefix = useId();
   const { hasUnsavedChanges, canSave, isSaving, saveAll, resetAll } = useUnsavedChanges();
   const [selectedTab, setSelectedTab] = useState<PortalTab | null>(null);
+  const [selectedTraceRunId, setSelectedTraceRunId] = useState<string | null>(null);
   const urlTab = useSyncExternalStore(emptySubscribe, getUrlPortalTab, () => null);
   const activeTab: PortalTab = selectedTab ?? urlTab ?? "kb";
   const isHydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
@@ -268,7 +269,8 @@ function PortalPageContent() {
   const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
   const latestEventsByDocIdRef = useRef<Map<string, OperationEvent>>(new Map());
 
-  const applyTabChange = useCallback((tab: PortalTab) => {
+  const applyTabChange = useCallback((tab: PortalTab, traceRunId?: string | null) => {
+    setSelectedTraceRunId(tab === "traces" ? (traceRunId ?? null) : null);
     setSelectedTab(tab);
     const url = new URL(window.location.href);
     if (tab === "kb") url.searchParams.delete("tab");
@@ -276,13 +278,17 @@ function PortalPageContent() {
     window.history.replaceState(null, "", url.toString());
   }, []);
 
-  const handleTabChange = (tab: PortalTab) => {
-    if (tab === activeTab) return;
+  const handleTabChange = (tab: PortalTab, traceRunId?: string | null) => {
+    if (tab === activeTab && !traceRunId) return;
     if (hasUnsavedChanges) {
-      setPendingNav({ type: "tab", tab });
+      setPendingNav({ type: "tab", tab, traceRunId: traceRunId ?? null });
       return;
     }
-    applyTabChange(tab);
+    applyTabChange(tab, traceRunId);
+  };
+
+  const handleOpenTraceRun = (runId: string) => {
+    handleTabChange("traces", runId);
   };
 
   // Hydrate persisted auth session synchronously on client mount (without setState in useEffect)
@@ -808,6 +814,7 @@ function PortalPageContent() {
   };
 
   const applyWorkspaceChange = useCallback((wsId: string) => {
+    setSelectedTraceRunId(null);
     setActiveWorkspaceId(wsId);
     authService.setActiveWorkspaceId(wsId);
   }, []);
@@ -824,7 +831,7 @@ function PortalPageContent() {
   const executePendingNav = useCallback(
     (nav: PendingNavigation) => {
       if (nav.type === "tab") {
-        applyTabChange(nav.tab);
+        applyTabChange(nav.tab, nav.traceRunId);
       } else {
         applyWorkspaceChange(nav.wsId);
       }
@@ -1315,9 +1322,21 @@ function PortalPageContent() {
               {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "staff" && <StaffManagementPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-              {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "fanpage" && (
+                <FanpagePanel
+                  key={activeWorkspaceId}
+                  workspaceId={activeWorkspaceId}
+                  onOpenTraceRun={handleOpenTraceRun}
+                />
+              )}
               {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-              {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "traces" && (
+                <TraceExplorerPanel
+                  key={activeWorkspaceId}
+                  workspaceId={activeWorkspaceId}
+                  initialRunId={selectedTraceRunId}
+                />
+              )}
 
               {activeTab === "kb" && (
                 <div className="space-y-4">
