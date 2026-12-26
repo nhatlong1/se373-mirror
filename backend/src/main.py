@@ -19,6 +19,7 @@ def _bootstrap_logging() -> None:
     try:
         settings = get_settings()
     except Exception:  # noqa: BLE001 - fall back to env vars if settings validation fails at import time
+        # logging-guardrail: ignore[broad-except]: logging is not yet initialized; fall back to env vars
         app_env = (os.getenv("APP_ENV") or "development").strip().lower()
         raw_debug = (os.getenv("APP_DEBUG") or os.getenv("DEBUG") or "").strip().lower()
         debug = raw_debug in ("1", "true", "yes", "on")

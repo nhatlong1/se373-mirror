@@ -300,6 +300,7 @@ class IngestionPipeline:
                 default_title=default_title,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 doc_id,
                 OperationErrorCode.PARSE_FAILED,
@@ -462,6 +463,7 @@ class IngestionPipeline:
                             error_detail=msg,
                         )
             except Exception as exc:  # noqa: BLE001
+                # logging-guardrail: ignore[broad-except]: delegated to self._fail
                 update_langfuse_observation(
                     lf_obs,
                     output={"status": "error", "chunks_count": total_chunks},
@@ -625,6 +627,7 @@ class IngestionPipeline:
                 index_entry_collector=_capture_active_entry,
             )
         except Exception as index_exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             failed_entry: IndexDocumentEntry | None = None
 
             def _capture_failed_entry(entry: IndexDocumentEntry) -> None:
@@ -1086,6 +1089,7 @@ class IngestionPipeline:
                     index_entry_collector=_capture_stored_entry,
                 )
             except Exception as store_exc:  # noqa: BLE001
+                # logging-guardrail: ignore[broad-except]: delegated to self._fail
                 return self._fail(
                     doc_id,
                     OperationErrorCode.S3_WRITE_FAILED,
@@ -1118,6 +1122,7 @@ class IngestionPipeline:
                 index_entry_collector=index_entry_collector,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 doc_id,
                 OperationErrorCode.INTERNAL,
@@ -1208,6 +1213,7 @@ class IngestionPipeline:
         try:
             raw_bytes = self.document_store.read_version_content(workspace_id, norm_doc_id, target_version)
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.NOT_FOUND,
@@ -1272,6 +1278,7 @@ class IngestionPipeline:
                 index_entry_collector=index_entry_collector,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.INTERNAL,
@@ -1377,6 +1384,7 @@ class IngestionPipeline:
         try:
             raw_bytes = self.document_store.read_version_content(workspace_id, norm_doc_id, target_version)
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.NOT_FOUND,
@@ -1418,6 +1426,7 @@ class IngestionPipeline:
                     reason=reason,
                 )
             except Exception as store_exc:  # noqa: BLE001
+                # logging-guardrail: ignore[broad-except]: delegated to self._fail
                 return self._fail(
                     norm_doc_id,
                     OperationErrorCode.S3_WRITE_FAILED,
@@ -1453,6 +1462,7 @@ class IngestionPipeline:
                 failure_doc_state=DocumentState.STORED,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.INTERNAL,
@@ -1524,6 +1534,7 @@ class IngestionPipeline:
         try:
             self.vector_store.delete_document_chunks(workspace_id, norm_doc_id)
         except Exception as vec_exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.INDEX_FAILED,
@@ -1568,6 +1579,7 @@ class IngestionPipeline:
                 status=IngestionStatus.RETRACTED,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.S3_WRITE_FAILED,
@@ -1678,6 +1690,7 @@ class IngestionPipeline:
                 status=IngestionStatus.DELETED,
             )
         except Exception as exc:  # noqa: BLE001
+            # logging-guardrail: ignore[broad-except]: delegated to self._fail
             return self._fail(
                 norm_doc_id,
                 OperationErrorCode.S3_WRITE_FAILED,
@@ -1752,7 +1765,13 @@ class IngestionPipeline:
                         update_index=not batch_index,
                         index_entry_collector=collector,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
+                    logger.warning(
+                        "Directory ingest failed for '%s': %s",
+                        rel_posix,
+                        exc,
+                        exc_info=True,
+                    )
                     doc_status = DocumentIngestionStatus(
                         doc_id=rel_posix,
                         uri=rel_posix,

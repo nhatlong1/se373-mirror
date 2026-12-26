@@ -121,6 +121,7 @@ def load_workspace_meta_summary(workspace_id: str) -> dict[str, Any]:
 
         return load_workspace(workspace_id).meta.model_dump(mode="json")
     except Exception:  # noqa: BLE001 - a broken/absent workspace must not break the reviewer
+        # logging-guardrail: ignore[broad-except]: fail-open fallback to local meta.json
         try:
             path = workspace_file(workspace_id, META_FILE_NAME)
             if path.is_file():
@@ -164,6 +165,7 @@ def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
             _OFFLINE_META_CACHE[workspace_id] = (("loaded", loaded_meta), dumped)
             return dict(dumped)
     except Exception:  # noqa: BLE001
+        # logging-guardrail: ignore[broad-except]: fail-open fallback to disk metadata cache
         _local_meta_or_minimal = None  # type: ignore[assignment]
 
     disk_key: tuple[Any, ...] | None = None

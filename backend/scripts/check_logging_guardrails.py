@@ -1,6 +1,6 @@
 """AST-based CI guardrail for backend runtime logging coverage and broad exception hygiene.
 
-Enforces two invariants across ``backend/src``:
+Enforces three invariants across ``backend/src``:
   1. Runtime module logging coverage is at least ``MIN_COVERAGE_PCT`` (80.0%) of
      non-``__init__.py`` runtime modules. Pure data-definition modules (Pydantic
      schemas, static prompt modules, constant tables, Protocol interfaces, and
@@ -8,10 +8,17 @@ Enforces two invariants across ``backend/src``:
      add artificial log statements to non-runtime files.
   2. Broad exception handlers (``except Exception``, ``except BaseException``, or
      bare ``except:``) must not:
-       - swallow errors with a bare ``pass`` / ``...`` body, or
+       - swallow errors with a bare ``pass`` / ``...`` body,
+       - omit both a log call and a re-raise unless annotated with an explicit
+         inline opt-out pragma including a reason:
+         ``# logging-guardrail: ignore[broad-except]: <reason>``, or
        - emit ``warning`` / ``error`` / ``critical`` / ``log`` calls without
          preserving stack traces via ``exc_info=True`` (or ``logger.exception``)
          unless the handler re-raises.
+  3. ``await asyncio.gather(..., return_exceptions=True)`` must not discard its
+     return value (bare expression statement or assignment to ``_``) unless
+     annotated with an explicit inline opt-out pragma including a reason:
+     ``# logging-guardrail: ignore[discarded-gather]: <reason>``.
 
 Run from the repo root:
     python backend/scripts/check_logging_guardrails.py
@@ -20,7 +27,10 @@ Run from the repo root:
 from __future__ import annotations
 
 import ast
+import io
+import re
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +42,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "backend" / "src"
 
 MIN_COVERAGE_PCT: float = 80.0
+
+PRAGMA_RULE_BROAD_EXCEPT = "broad-except"
+PRAGMA_RULE_DISCARDED_GATHER = "discarded-gather"
+
+_PRAGMA_RE = re.compile(
+    r"logging-guardrail:\s*ignore\[(?P<rule>[a-z-]+)\]\s*(?:(?::|-)\s*(?P<reason>.*))?$",
+)
 
 LOG_EMIT_METHODS: frozenset[str] = frozenset(
     {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
@@ -147,14 +164,64 @@ def _has_truthy_exc_info(call: ast.Call) -> bool:
     return False
 
 
+def _extract_pragmas(source: str) -> dict[int, set[str]]:
+    """Return mapping of 1-based line numbers to valid opt-out pragma rule names.
+
+    A pragma is only accepted when it includes a non-empty reason after ``:`` or ``-``, e.g.:
+    ``# logging-guardrail: ignore[broad-except]: delegated to self._fail``
+    """
+    pragmas: dict[int, set[str]] = {}
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for tok in tokens:
+            if tok.type != tokenize.COMMENT:
+                continue
+            comment_text = tok.string.lstrip("#").strip()
+            match = _PRAGMA_RE.search(comment_text)
+            if not match:
+                continue
+            reason = (match.group("reason") or "").strip()
+            if not reason:
+                continue
+            pragmas.setdefault(tok.start[0], set()).add(match.group("rule"))
+    except tokenize.TokenError:
+        pass
+    return pragmas
+
+
+def _has_pragma_in_range(pragmas: dict[int, set[str]], rule: str, start_line: int, end_line: int) -> bool:
+    return any(rule in pragmas.get(line_no, ()) for line_no in range(start_line, end_line + 1))
+
+
+def _is_discarded_gather_call(call: ast.Call) -> bool:
+    func = call.func
+    is_gather = (isinstance(func, ast.Attribute) and func.attr == "gather") or (
+        isinstance(func, ast.Name) and func.id == "gather"
+    )
+    if not is_gather:
+        return False
+    return any(
+        kw.arg == "return_exceptions" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+        for kw in call.keywords
+    )
+
+
+def _extract_awaited_gather_call(expr: ast.expr) -> ast.Call | None:
+    if isinstance(expr, ast.Await) and isinstance(expr.value, ast.Call):
+        if _is_discarded_gather_call(expr.value):
+            return expr.value
+    return None
+
+
 def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
-    """Check a single Python file for silent or stackless broad exception handlers."""
+    """Check a single Python file for silent, unlogged, or stackless broad exception handlers."""
     rel = path.relative_to(root).as_posix()
     if rel in BROAD_EXCEPT_EXEMPT_RELATIVE:
         return []
     shown = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
+    pragmas = _extract_pragmas(source)
     findings: list[Finding] = []
 
     for node in ast.walk(tree):
@@ -180,6 +247,21 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
 
         log_calls = [n for n in body_nodes if isinstance(n, ast.Call) and _is_logger_call(n, LOG_EMIT_METHODS)]
         if not log_calls:
+            # Allow opt-out pragma on the ``except`` header line or comment lines before the first body statement.
+            header_end = max(node.lineno, (node.body[0].lineno - 1) if node.body else node.lineno)
+            if _has_pragma_in_range(pragmas, PRAGMA_RULE_BROAD_EXCEPT, node.lineno, header_end):
+                continue
+            findings.append(
+                Finding(
+                    path=shown,
+                    line=node.lineno,
+                    message=(
+                        "Broad exception handler neither logs nor re-raises; "
+                        "log with exc_info=True, re-raise, or annotate with "
+                        "`# logging-guardrail: ignore[broad-except]: <reason>`"
+                    ),
+                )
+            )
             continue
 
         has_stack_preserving_call = any(
@@ -201,6 +283,44 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
                     ),
                 )
             )
+
+    return findings
+
+
+def check_discarded_gather_file(path: Path, root: Path = SRC) -> list[Finding]:
+    """Check a single Python file for discarded ``await asyncio.gather(..., return_exceptions=True)`` calls."""
+    shown = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    pragmas = _extract_pragmas(source)
+    findings: list[Finding] = []
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Expr, ast.Assign)):
+            continue
+        call: ast.Call | None = None
+        if isinstance(node, ast.Expr):
+            call = _extract_awaited_gather_call(node.value)
+        elif node.targets and all(isinstance(t, ast.Name) and t.id == "_" for t in node.targets):
+            call = _extract_awaited_gather_call(node.value)
+        if call is None:
+            continue
+
+        end_line = node.end_lineno or node.lineno
+        if _has_pragma_in_range(pragmas, PRAGMA_RULE_DISCARDED_GATHER, node.lineno, end_line):
+            continue
+
+        findings.append(
+            Finding(
+                path=shown,
+                line=node.lineno,
+                message=(
+                    "Discarded `await asyncio.gather(..., return_exceptions=True)` swallows child exceptions; "
+                    "inspect and log returned exceptions or annotate with "
+                    "`# logging-guardrail: ignore[discarded-gather]: <reason>`"
+                ),
+            )
+        )
 
     return findings
 
@@ -240,13 +360,14 @@ def run(
     *,
     min_coverage_pct: float = MIN_COVERAGE_PCT,
 ) -> tuple[CoverageReport, list[Finding]]:
-    """Run both coverage and broad-exception checks over ``src``."""
+    """Run coverage, broad-exception, and discarded-gather checks over ``src``."""
     report = audit_coverage(src)
     findings: list[Finding] = []
     for path in sorted(src.rglob("*.py")):
         if path.name == "__init__.py":
             continue
         findings.extend(check_broad_except_file(path, root=src))
+        findings.extend(check_discarded_gather_file(path, root=src))
     if report.coverage_pct < min_coverage_pct:
         findings.append(
             Finding(
