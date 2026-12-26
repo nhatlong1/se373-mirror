@@ -91,6 +91,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.llm_errors: list[dict[str, Any]] = []
         self.embedding_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
+        self.rag_retrievals: list[dict[str, Any]] = []
         self.confirmations: list[dict[str, Any]] = []
         self._accumulated_cost_usd: float = 0.0
         self.token_usage: dict[str, Any] = {
@@ -154,17 +155,20 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     }
                 )
 
-        self.rag_retrieval = {
+        retrieval_entry: dict[str, Any] = {
             "query": mask_sensitive_data(query),
             "documents_count": len(extracted_docs),
             "documents": extracted_docs,
         }
         if latency_ms is not None:
-            self.rag_retrieval["latency_ms"] = round(latency_ms, 2)
+            retrieval_entry["latency_ms"] = round(latency_ms, 2)
         if status != "success":
-            self.rag_retrieval["status"] = status
+            retrieval_entry["status"] = status
         if error is not None:
-            self.rag_retrieval["error"] = self._sanitize_error(error)
+            retrieval_entry["error"] = self._sanitize_error(error)
+
+        self.rag_retrieval = retrieval_entry
+        self.rag_retrievals.append(retrieval_entry)
 
     def record_embedding(
         self,
@@ -256,17 +260,30 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
         self.confirmations.append(mask_sensitive_data({"event": event, **info}))
 
-    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], output: Any, latency_ms: float = 0.0) -> None:
-        """Record a tool the confirmation gate ran itself, so no callback fires for it."""
-        self.tool_calls.append(
-            {
-                "tool_name": tool_name,
-                "arguments": mask_sensitive_data(arguments),
-                "output": mask_sensitive_data(output),
-                "latency_ms": round(latency_ms, 2),
-                "status": "success",
-            }
-        )
+    def record_tool_call(
+        self,
+        tool_name: str,
+        arguments: Any,
+        output: Any,
+        latency_ms: float = 0.0,
+        *,
+        status: str = "success",
+        error: BaseException | str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a manually dispatched tool call (e.g. confirmation gate or UC-02 evidence tools)."""
+        entry: dict[str, Any] = {
+            "tool_name": tool_name,
+            "arguments": mask_sensitive_data(arguments),
+            "output": mask_sensitive_data(output),
+            "latency_ms": round(latency_ms, 2),
+            "status": status,
+        }
+        if error is not None:
+            entry["error"] = self._sanitize_error(error)
+        if metadata:
+            entry["metadata"] = mask_sensitive_data(metadata)
+        self.tool_calls.append(entry)
 
     def on_chain_start(
         self,
@@ -506,7 +523,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             query = ret_info.get("query", "")
             latency_ms = round((time.perf_counter() - ret_info["start"]) * 1000, 2)
 
-        self.rag_retrieval = {
+        retrieval_entry: dict[str, Any] = {
             "query": mask_sensitive_data(query),
             "documents_count": 0,
             "documents": [],
@@ -514,6 +531,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "status": "error",
             "error": self._sanitize_error(error),
         }
+        self.rag_retrieval = retrieval_entry
+        self.rag_retrievals.append(retrieval_entry)
 
     def _record_llm_start(
         self,
@@ -694,6 +713,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.rag_retrieval is not None:
             trace_record["retrieval"] = self.rag_retrieval
+        if self.rag_retrievals:
+            trace_record["retrievals"] = self.rag_retrievals
 
         if self.confirmations:
             trace_record["confirmations"] = self.confirmations

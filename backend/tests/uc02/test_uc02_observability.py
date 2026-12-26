@@ -1,0 +1,684 @@
+"""Unit tests for UC-02 Langfuse tool/catalog spans, OTel propagation, and retrieval round history."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from langchain_core.messages import AIMessage
+from opentelemetry import context as otel_context
+
+from agents.uc02_faq.agent import (
+    _CATALOG_CACHE,
+    FaqAgent,
+    _catalog_from_document_store,
+)
+from observability.langfuse_client import reset_langfuse_client
+from observability.tracer import HelpdeskTraceCallbackHandler
+from services.knowledge.document_store import DocumentStore
+from services.knowledge.retriever import _emit_retrieval_trace
+from services.knowledge.schemas import (
+    ChunkMetadata,
+    ChunkReadResult,
+    DirectoryIndex,
+    DocType,
+    DocumentMetadata,
+    DocumentState,
+    IndexDocumentEntry,
+    KnowledgeQueryResult,
+    QueryStatus,
+    RetrievedChunk,
+)
+from services.knowledge.table_query import build_tables_payload_from_csv
+
+if TYPE_CHECKING:
+    from tests.conftest import FakeS3Client
+
+WS = "moc-mien-florist"
+
+
+class _FakeLangfuseObservation:
+    """In-memory Langfuse observation recording start and update payloads."""
+
+    def __init__(self, start_kwargs: dict[str, Any]) -> None:
+        self.start_kwargs = dict(start_kwargs)
+        self.updates: list[dict[str, Any]] = []
+        self.exited = False
+
+    def update(self, **kwargs: Any) -> None:
+        self.updates.append(dict(kwargs))
+
+    @property
+    def last_update(self) -> dict[str, Any]:
+        return self.updates[-1] if self.updates else {}
+
+
+class _FakeLangfuseClient:
+    """Minimal Langfuse v3 client stub capturing all started observations."""
+
+    def __init__(self) -> None:
+        self.observations: list[_FakeLangfuseObservation] = []
+
+    def start_as_current_observation(self, **kwargs: Any) -> Any:
+        obs = _FakeLangfuseObservation(kwargs)
+        self.observations.append(obs)
+
+        @contextmanager
+        def _cm():
+            try:
+                yield obs
+            finally:
+                obs.exited = True
+
+        return _cm()
+
+
+def _make_store(fake_s3: FakeS3Client) -> DocumentStore:
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store._s3 = fake_s3  # type: ignore[assignment]
+    return store
+
+
+def _seed_csv(store: DocumentStore, ws: str, doc_id: str, csv_text: str, title: str = "Bảng giá") -> None:
+    tables_payload = build_tables_payload_from_csv(csv_text.lstrip("\ufeff"), sheet_name=title)
+    store.store_document(
+        workspace_id=ws,
+        doc_id=doc_id,
+        version=1,
+        filename=Path(doc_id).name,
+        content_bytes=csv_text.encode("utf-8"),
+        actor="tester",
+        doc_type=DocType.CSV,
+        title=title,
+        tables_payload=tables_payload,
+    )
+    store.record_indexed(ws, doc_id, 1, chunk_count=1, actor="tester")
+
+
+def _make_hit(
+    doc_id: str, idx: int, text: str, title: str = "Chính sách", doc_type: DocType = DocType.MARKDOWN
+) -> RetrievedChunk:
+    return RetrievedChunk(
+        similarity=0.92,
+        fused_rank=0,
+        chunk_metadata=ChunkMetadata(
+            doc_id=doc_id,
+            content_sha256="sha-" + doc_id,
+            version=1,
+            title=title,
+            doc_type=doc_type,
+            location=title,
+            heading_path=[title],
+            chunk_index=idx,
+            chunk_count=2,
+            embedding_model="test",
+            indexed_at="2026-10-19T00:00:00Z",
+            page_content=text,
+        ),
+    )
+
+
+class _TracingStubRetriever:
+    """Stub retriever that emits retrieval traces through _emit_retrieval_trace like KnowledgeRetriever."""
+
+    def __init__(
+        self,
+        search_hits: list[RetrievedChunk] | None = None,
+        read_hits: list[RetrievedChunk] | None = None,
+    ) -> None:
+        self.search_hits = list(search_hits or [])
+        self.read_hits = list(read_hits or [])
+        self.queries: list[str] = []
+        self.reads: list[tuple[str, int, int]] = []
+
+    def query(
+        self,
+        workspace_id: str,
+        query_text: str,
+        *,
+        trace_callback: Any = None,
+        **kwargs: Any,
+    ) -> KnowledgeQueryResult:
+        self.queries.append(query_text)
+        _emit_retrieval_trace(
+            trace_callback,
+            query=query_text,
+            chunks=self.search_hits,
+            latency_ms=5.0,
+            status="success" if self.search_hits else "insufficient_knowledge",
+            operation="query",
+        )
+        return KnowledgeQueryResult(
+            workspace_id=workspace_id,
+            status=QueryStatus.RETRIEVED if self.search_hits else QueryStatus.INSUFFICIENT_KNOWLEDGE,
+            relevance_threshold=0.05,
+            chunks=list(self.search_hits),
+        )
+
+    def read_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        start_chunk: int = 0,
+        limit: int = 10,
+        *,
+        trace_callback: Any = None,
+    ) -> ChunkReadResult:
+        self.reads.append((doc_id, start_chunk, limit))
+        _emit_retrieval_trace(
+            trace_callback,
+            query=f"read_chunks:{doc_id}[{start_chunk}:{start_chunk + limit}]",
+            chunks=self.read_hits,
+            latency_ms=3.5,
+            status="success",
+            operation="read_chunks",
+        )
+        return ChunkReadResult(
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            start_chunk=start_chunk,
+            limit=limit,
+            total_chunks=len(self.read_hits),
+            chunks=list(self.read_hits),
+        )
+
+
+class _ScriptedLLM:
+    def __init__(self, tool_responses: list[AIMessage], drafts: list[dict[str, Any]] | None = None) -> None:
+        self._tool_responses = list(tool_responses)
+        self._drafts = list(drafts or [])
+
+    def bind_tools(self, tools: list[Any]) -> _ScriptedLLM:
+        return self
+
+    def with_structured_output(self, schema: Any) -> Any:
+        parent = self
+
+        class _Structured:
+            def invoke(self, messages: Any) -> Any:
+                raw = parent._drafts.pop(0)
+                return schema.model_validate(raw)
+
+        return _Structured()
+
+    def invoke(self, messages: Any) -> AIMessage:
+        if self._tool_responses:
+            return self._tool_responses.pop(0)
+        return AIMessage(content="", tool_calls=[])
+
+
+@pytest.fixture(autouse=True)
+def _reset_caches():
+    _CATALOG_CACHE.clear()
+    reset_langfuse_client()
+    yield
+    _CATALOG_CACHE.clear()
+    reset_langfuse_client()
+
+
+def test_uc02_all_tools_emit_langfuse_tool_spans_and_local_tool_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3: FakeS3Client,
+    tmp_path: Path,
+):
+    """Full UC-02 turn calling list_documents, query_table, search_kb, read_chunks, and submit_answer."""
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "true")
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    store = _make_store(fake_s3)
+    csv_text = "Tên sản phẩm,Giá bán\nBó hoa hồng,250.000đ\nBó hoa hướng dương,180.000đ\n"
+    _seed_csv(store, WS, "25-bang-gia.csv", csv_text, title="Bảng giá hoa")
+
+    search_hit = _make_hit("01-policy.md", 0, "Giao hàng nội thành trong 2 giờ.", title="Chính sách giao hàng")
+    read_hit = _make_hit("01-policy.md", 1, "Miễn phí giao hàng cho đơn từ 500.000đ.", title="Chính sách giao hàng")
+    retriever = _TracingStubRetriever(search_hits=[search_hit], read_hits=[read_hit])
+
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "c1", "name": "list_documents", "args": {"limit": 10}},
+                    {"id": "c2", "name": "query_table", "args": {"doc_id": "25-bang-gia.csv", "limit": 10}},
+                    {"id": "c3", "name": "search_kb", "args": {"query": "chính sách giao hàng"}},
+                    {
+                        "id": "c4",
+                        "name": "read_chunks",
+                        "args": {"doc_id": "01-policy.md", "start_chunk": 1, "limit": 1},
+                    },
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "c5",
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Bó hoa hồng giá 250.000đ và giao hàng nội thành trong 2 giờ.",
+                            "citations": [
+                                {"source": 1, "quote": "Bó hoa hồng"},
+                                {"source": 1, "quote": "250.000đ"},
+                                {"source": 2, "quote": "Giao hàng nội thành trong 2 giờ."},
+                            ],
+                        },
+                    }
+                ],
+            ),
+        ]
+    )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-all-tools",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=llm, retriever=retriever, document_store=store)
+    result = agent.answer("Giá bó hoa hồng và giao hàng?", history=["Xin chào"], config={"callbacks": [handler]})
+
+    assert result["no_info"] is False
+    assert result["single_call_submit_used"] is True
+
+    # Every tool call emits a Langfuse tool observation
+    tool_obs = [o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"]
+    tool_names = [o.start_kwargs["name"] for o in tool_obs]
+    assert tool_names == [
+        "uc02.tool.list_documents",
+        "uc02.tool.query_table",
+        "uc02.tool.search_kb",
+        "uc02.tool.read_chunks",
+        "uc02.tool.submit_answer",
+    ]
+    assert all(o.exited for o in tool_obs)
+
+    # Structured metadata on list_documents, query_table, submit_answer spans
+    list_meta = tool_obs[0].last_update["metadata"]
+    assert list_meta["total_active"] == 1
+    assert list_meta["budget_skipped"] is False
+    assert list_meta["unproductive"] is False
+
+    table_meta = tool_obs[1].last_update["metadata"]
+    assert table_meta["matched_rows"] == 2
+    assert table_meta["total_rows"] == 2
+    assert table_meta["budget_skipped"] is False
+    assert table_meta["unproductive"] is False
+
+    submit_meta = tool_obs[4].last_update["metadata"]
+    assert submit_meta["verified"] is True
+    assert submit_meta["answerable"] is True
+    assert submit_meta["unproductive"] is False
+
+    # Catalog load emitted a child span
+    catalog_obs = [o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.catalog.load"]
+    assert len(catalog_obs) == 1
+    assert catalog_obs[0].start_kwargs["as_type"] == "span"
+    assert catalog_obs[0].last_update["metadata"]["cache_outcome"] == "miss"
+
+    # Local HelpdeskTraceCallbackHandler recorded every tool call
+    local_names = [c["tool_name"] for c in handler.tool_calls]
+    assert local_names == ["list_documents", "query_table", "search_kb", "read_chunks", "submit_answer"]
+    assert handler.tool_calls[0]["metadata"]["total_active"] == 1
+    assert handler.tool_calls[1]["metadata"]["matched_rows"] == 2
+    assert handler.tool_calls[4]["metadata"]["verified"] is True
+
+
+def test_catalog_span_reports_cache_tiers_workers_errors_and_otel_context(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """_catalog_from_document_store emits child spans with cache_outcome, worker_count, error_count, and OTel ctx."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    otel_key = otel_context.create_key("uc02_test_trace_marker")
+    seen_otel_markers: list[Any] = []
+
+    class _ProbeStore:
+        max_pool_connections = 4
+
+        def __init__(self, fail_doc_id: str | None = None) -> None:
+            self.fail_doc_id = fail_doc_id
+
+        def get_index(self, workspace_id: str) -> DirectoryIndex:
+            return DirectoryIndex(
+                workspace_id=workspace_id,
+                updated_at="2026-10-19T00:00:00Z",
+                documents=[
+                    IndexDocumentEntry(
+                        doc_id="doc-a.md",
+                        doc_key="doc-a",
+                        state=DocumentState.ACTIVE,
+                        active_version=1,
+                        latest_version=1,
+                        updated_at="2026-10-19T00:00:00Z",
+                    ),
+                    IndexDocumentEntry(
+                        doc_id="doc-b.md",
+                        doc_key="doc-b",
+                        state=DocumentState.ACTIVE,
+                        active_version=1,
+                        latest_version=1,
+                        updated_at="2026-10-19T00:00:00Z",
+                    ),
+                    IndexDocumentEntry(
+                        doc_id="doc-c.md",
+                        doc_key="doc-c",
+                        state=DocumentState.ACTIVE,
+                        active_version=1,
+                        latest_version=1,
+                        updated_at="2026-10-19T00:00:00Z",
+                    ),
+                ],
+            )
+
+        def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata | None:
+            seen_otel_markers.append(otel_context.get_value(otel_key))
+            if self.fail_doc_id and doc_key == self.fail_doc_id:
+                raise RuntimeError("S3 timeout")
+            return DocumentMetadata(
+                doc_id=f"{doc_key}.md",
+                doc_key=doc_key,
+                version=version,
+                filename=f"{doc_key}.md",
+                title=f"Title {doc_key}",
+                doc_type=DocType.MARKDOWN,
+                sha256="a" * 64,
+                size_bytes=100,
+                content_key=f"{workspace_id}/{doc_key}/v{version}/content.md",
+                chunk_count=2,
+                created_at="2026-10-19T00:00:00Z",
+                created_by="tester",
+            )
+
+    # 1. Miss with 1 per-document metadata error + OTel context propagated to ThreadPoolExecutor workers
+    token = otel_context.attach(otel_context.set_value(otel_key, "parent-otel-ctx"))
+    try:
+        store_with_err = _ProbeStore(fail_doc_id="doc-b")
+        entries = _catalog_from_document_store(store_with_err, WS)
+    finally:
+        otel_context.detach(token)
+
+    assert len(entries) == 3
+    assert seen_otel_markers == ["parent-otel-ctx", "parent-otel-ctx", "parent-otel-ctx"]
+
+    miss_err_span = fake_lf.observations[-1]
+    assert miss_err_span.start_kwargs["name"] == "uc02.catalog.load"
+    assert miss_err_span.start_kwargs["as_type"] == "span"
+    assert miss_err_span.last_update["metadata"]["cache_outcome"] == "miss"
+    assert miss_err_span.last_update["metadata"]["active_documents"] == 3
+    assert miss_err_span.last_update["metadata"]["worker_count"] == 3
+    assert miss_err_span.last_update["metadata"]["error_count"] == 1
+    assert miss_err_span.last_update["level"] == "WARNING"
+
+    # 2. Clean miss populates cache, then second call on custom store hits fingerprint_hit
+    store_clean = _ProbeStore(fail_doc_id=None)
+    _catalog_from_document_store(store_clean, WS)
+    clean_miss_span = fake_lf.observations[-1]
+    assert clean_miss_span.last_update["metadata"]["cache_outcome"] == "miss"
+    assert clean_miss_span.last_update["metadata"]["error_count"] == 0
+
+    _catalog_from_document_store(store_clean, WS)
+    fp_span = fake_lf.observations[-1]
+    assert fp_span.last_update["metadata"]["cache_outcome"] == "fingerprint_hit"
+    assert fp_span.last_update["metadata"]["worker_count"] == 0
+    assert fp_span.last_update["metadata"]["error_count"] == 0
+
+    # 3. Shared store hits l1_ttl_hit without calling get_index again
+    monkeypatch.setattr("services.knowledge.document_store.is_shared_document_store", lambda s: s is store_clean)
+    _catalog_from_document_store(store_clean, WS)  # populates ("shared", WS)
+    _catalog_from_document_store(store_clean, WS)  # hits L1 TTL
+    l1_span = fake_lf.observations[-1]
+    assert l1_span.last_update["metadata"]["cache_outcome"] == "l1_ttl_hit"
+    assert l1_span.last_update["metadata"]["worker_count"] == 0
+    assert l1_span.last_update["metadata"]["error_count"] == 0
+
+
+def test_uc02_tool_errors_budget_skips_and_pii_masking(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3: FakeS3Client,
+    tmp_path: Path,
+):
+    """Validation errors, TableQuerySchemaError, CitationVerifier rejections, and budget skips are traced & masked."""
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "true")
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    store = _make_store(fake_s3)
+    csv_text = "Tên sản phẩm,Giá bán\nBó hoa hồng,250.000đ\n"
+    _seed_csv(store, WS, "25-bang-gia.csv", csv_text, title="Bảng giá hoa")
+
+    retriever = _TracingStubRetriever(
+        search_hits=[_make_hit("01-policy.md", 0, "Bó hoa hồng có giá 250.000đ.", title="Chính sách")]
+    )
+
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    # 1. Validation error with PII in args
+                    {"id": "e1", "name": "list_documents", "args": {"limit": 999, "query": "0901234567"}},
+                    # 2. TableQuerySchemaError with invalid column containing PII
+                    {
+                        "id": "e2",
+                        "name": "query_table",
+                        "args": {
+                            "doc_id": "25-bang-gia.csv",
+                            "sort_by": "cot_khong_ton_tai_0901234567",
+                        },
+                    },
+                    # 3. Duplicate list_documents call -> second is budget_skipped
+                    {"id": "b1", "name": "list_documents", "args": {"query": "hoa"}},
+                    {"id": "b2", "name": "list_documents", "args": {"query": "hoa"}},
+                    # 4. Valid search to populate pool
+                    {"id": "s1", "name": "search_kb", "args": {"query": "giá hoa hồng"}},
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    # 5. CitationVerifier rejection (fabricated figure + PII in answer)
+                    {
+                        "id": "sub1",
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Giá 999.000đ, gọi 0901234567 để đặt.",
+                            "citations": [{"source": 1, "quote": "không tồn tại trong nguồn"}],
+                        },
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    # 6. Valid submit_answer after rejection
+                    {
+                        "id": "sub2",
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Bó hoa hồng có giá 250.000đ.",
+                            "citations": [{"source": 1, "quote": "Bó hoa hồng có giá 250.000đ."}],
+                        },
+                    }
+                ],
+            ),
+        ]
+    )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-errors",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=llm, retriever=retriever, document_store=store)
+    result = agent.answer("Giá hoa?", history=["Hi"], config={"callbacks": [handler]})
+
+    # Loop did not crash and recovered on second submit_answer
+    assert result["no_info"] is False
+
+    # Inspect local tool_calls entries
+    by_idx = handler.tool_calls
+    assert len(by_idx) == 7
+
+    # 1. Validation error on list_documents
+    assert by_idx[0]["tool_name"] == "list_documents"
+    assert by_idx[0]["status"] == "error"
+    assert by_idx[0]["metadata"]["unproductive"] is True
+    assert "0901234567" not in str(by_idx[0]["arguments"])
+
+    # 2. TableQuerySchemaError on query_table
+    assert by_idx[1]["tool_name"] == "query_table"
+    assert by_idx[1]["status"] == "error"
+    assert by_idx[1]["metadata"]["unproductive"] is True
+    assert by_idx[1]["metadata"]["error_type"] == "table_schema_error"
+    assert "0901234567" not in by_idx[1]["error"]
+
+    # 3 & 4. Duplicate list_documents -> budget_skipped
+    assert by_idx[3]["tool_name"] == "list_documents"
+    assert by_idx[3]["status"] == "skipped"
+    assert by_idx[3]["metadata"]["budget_skipped"] is True
+    assert by_idx[3]["metadata"]["unproductive"] is True
+
+    # 5. CitationVerifier rejection on submit_answer
+    assert by_idx[5]["tool_name"] == "submit_answer"
+    assert by_idx[5]["status"] == "error"
+    assert by_idx[5]["metadata"]["unproductive"] is True
+    assert by_idx[5]["metadata"]["verified"] is False
+    assert len(by_idx[5]["metadata"]["citation_errors"]) >= 1
+    assert "0901234567" not in str(by_idx[5]["arguments"])
+
+    # Verify Langfuse tool spans mirror ERROR level and PII masking
+    tool_obs = [o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"]
+    assert tool_obs[0].last_update["level"] == "ERROR"
+    assert tool_obs[1].last_update["level"] == "ERROR"
+    assert "0901234567" not in str(tool_obs[1].last_update["status_message"])
+    assert tool_obs[3].last_update["level"] == "WARNING"
+    assert tool_obs[3].last_update["metadata"]["budget_skipped"] is True
+    assert tool_obs[5].last_update["level"] == "ERROR"
+    assert tool_obs[5].last_update["metadata"]["unproductive"] is True
+    assert "0901234567" not in str(tool_obs[5].start_kwargs["input"])
+
+
+def test_uc02_multi_round_turn_stores_all_retrieval_rounds_in_local_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Round-1 pre-seeding + follow-up search_kb + read_chunks all appear in handler.rag_retrievals."""
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "false")
+    hit1 = _make_hit("01-policy.md", 0, "Chính sách đổi trả trong 7 ngày.", title="Chính sách")
+    hit2 = _make_hit("01-policy.md", 1, "Khách hàng giữ hoá đơn khi đổi trả.", title="Chính sách")
+    retriever = _TracingStubRetriever(search_hits=[hit1], read_hits=[hit2])
+
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s1", "name": "search_kb", "args": {"query": "điều kiện đổi trả"}},
+                    {
+                        "id": "r1",
+                        "name": "read_chunks",
+                        "args": {"doc_id": "01-policy.md", "start_chunk": 1, "limit": 1},
+                    },
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Shop hỗ trợ đổi trả trong 7 ngày khi có hoá đơn.",
+                "citations": [
+                    {"source": 1, "quote": "Chính sách đổi trả trong 7 ngày."},
+                    {"source": 2, "quote": "Khách hàng giữ hoá đơn khi đổi trả."},
+                ],
+            }
+        ],
+    )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-multi",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=llm, retriever=retriever)
+    # >= 4 words with empty history triggers Round-1 pre-seeding before iterative tools
+    result = agent.answer(
+        "Chính sách đổi trả hàng của shop như thế nào?",
+        history=[],
+        config={"callbacks": [handler]},
+    )
+
+    assert result["no_info"] is False
+    assert result["preseeded"] is True
+    assert len(handler.rag_retrievals) == 3
+    assert handler.rag_retrievals[0]["query"] == "Chính sách đổi trả hàng của shop như thế nào?"
+    assert handler.rag_retrievals[1]["query"] == "điều kiện đổi trả"
+    assert handler.rag_retrievals[2]["query"] == "read_chunks:01-policy.md[1:2]"
+
+    trace_record = handler._finalize_and_save(status="success")
+    assert len(trace_record["retrievals"]) == 3
+    assert trace_record["retrieval"] == handler.rag_retrievals[-1]
+
+
+def test_uc02_telemetry_fails_open_when_langfuse_or_masker_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Langfuse outages or masking errors must never fail a customer FAQ turn."""
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "true")
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Telemetry / masker outage")
+
+    monkeypatch.setattr("agents.uc02_faq.agent.langfuse_observation", _boom)
+
+    hit = _make_hit("01-policy.md", 0, "Shop mở cửa từ 8h đến 21h.", title="Giờ mở cửa")
+    retriever = _TracingStubRetriever(search_hits=[hit])
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(content="", tool_calls=[{"id": "s1", "name": "search_kb", "args": {"query": "giờ mở cửa"}}]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "sub1",
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Shop mở cửa từ 8h đến 21h.",
+                            "citations": [{"source": 1, "quote": "Shop mở cửa từ 8h đến 21h."}],
+                        },
+                    }
+                ],
+            ),
+        ]
+    )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-fail-open",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    # Also simulate local tracer failing on record_tool_call
+    monkeypatch.setattr(handler, "record_tool_call", _boom)
+
+    agent = FaqAgent(WS, llm=llm, retriever=retriever)
+    result = agent.answer("Giờ mở cửa?", history=["Hi"], config={"callbacks": [handler]})
+
+    assert result["no_info"] is False
+    assert "8h" in result["reply"]
