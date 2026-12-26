@@ -329,12 +329,30 @@ def test_broad_except_handlers_emit_exc_info_across_audited_modules(
         patch("main.shutdown_trace_writer", side_effect=RuntimeError("tw shutdown err")),
         patch("main.flush_and_shutdown_langfuse", side_effect=RuntimeError("lf shutdown err")),
         caplog.at_level(logging.WARNING, logger="main"),
+        caplog.at_level(logging.DEBUG, logger="observability.langfuse_client"),
     ):
         caplog.clear()
         asyncio.run(_run_lifespan())
 
-    main_warns = [r for r in caplog.records if r.levelno == logging.WARNING and r.exc_info]
-    assert any("Langfuse startup verification skipped" in r.getMessage() for r in main_warns)
+    main_warns = [r for r in caplog.records if r.name == "main" and r.levelno == logging.WARNING and r.exc_info]
+    lf_startup_warns = [
+        r
+        for r in caplog.records
+        if r.name == "observability.langfuse_client"
+        and r.levelno == logging.WARNING
+        and "Langfuse startup verification skipped" in r.getMessage()
+    ]
+    lf_startup_debugs = [
+        r
+        for r in caplog.records
+        if r.name == "observability.langfuse_client"
+        and r.levelno == logging.DEBUG
+        and "Langfuse startup verification skipped" in r.getMessage()
+        and r.exc_info
+    ]
+    assert len(lf_startup_warns) == 1
+    assert lf_startup_warns[0].exc_info is None
+    assert len(lf_startup_debugs) == 1
     assert any("Error shutting down trace writer" in r.getMessage() for r in main_warns)
     assert any("Error shutting down Langfuse client" in r.getMessage() for r in main_warns)
 
