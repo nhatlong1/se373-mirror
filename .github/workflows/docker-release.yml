@@ -28,6 +28,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_non_main_publish:
+        description: "Explicitly allow publishing from a ref other than main or v* tags (the repository default branch is staging)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -128,8 +133,47 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.cache_scope }}-linux-arm64
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}-linux-arm64
 
-  publish:
+  validate-release-ref:
     if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Validate release ref
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          ALLOW_NON_MAIN_PUBLISH: ${{ inputs.allow_non_main_publish }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/tags/v*)
+                echo "Approved release ref for workflow_dispatch: ${GITHUB_REF}"
+                ;;
+              *)
+                if [[ "$ALLOW_NON_MAIN_PUBLISH" == "true" ]]; then
+                  echo "::warning::Publishing from non-release ref '${GITHUB_REF}' because allow_non_main_publish=true."
+                else
+                  echo "::error::Refusing to publish from '${GITHUB_REF}' via workflow_dispatch. Switch 'Use workflow from' from 'staging' to 'main' or a 'v*' tag, or explicitly set allow_non_main_publish=true."
+                  exit 1
+                fi
+                ;;
+            esac
+          else
+            echo "Approved ${GITHUB_EVENT_NAME} event on ref: ${GITHUB_REF}"
+          fi
+
+  publish:
+    needs: validate-release-ref
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      inputs.allow_non_main_publish == true))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:

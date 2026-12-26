@@ -83,7 +83,7 @@ Portainer uses this saved registry automatically when pulling images from `ghcr.
 ## 4. Day-2 Operations (Updates, Rollbacks, and Persistence)
 
 ### Updating to a new image release
-1. Open a pull request from `staging` to `main` so `.github/workflows/docker-release.yml` verifies all three `linux/arm64` Docker images and `.github/workflows/ci.yml` validates the Portainer GitOps stack, then merge to `main` (or push a `v*` tag / run `workflow_dispatch`) to publish the new image set to GHCR (or build via local `docker buildx`).
+1. Open a pull request from `staging` to `main` so `.github/workflows/docker-release.yml` verifies all three `linux/arm64` Docker images and `.github/workflows/ci.yml` validates the Portainer GitOps stack, then merge to `main` (or push a `v*` tag / run `workflow_dispatch` after switching **Use workflow from** from `staging` to `main` or a `v*` tag — non-release branches are blocked unless `allow_non_main_publish` is explicitly enabled) to publish the new image set to GHCR (or build via local `docker buildx`).
 2. (Recommended) Verify SLSA build provenance before deploying:
    ```bash
    for image in api web demo; do

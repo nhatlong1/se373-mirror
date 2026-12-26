@@ -54,7 +54,11 @@ the built-in `GITHUB_TOKEN`:
 - **Version tags (`v*`)**: publishes both `sha-<short-sha>` and semver tags
   (`<major>.<minor>.<patch>` and `<major>.<minor>`).
 - **Manual release (`workflow_dispatch`)**: lets operators override build-time
-  URLs without editing repository files locally.
+  URLs without editing repository files locally. Because `staging` is the
+  repository default branch (pre-selected by GitHub Actions in the **Run
+  workflow** dialog), the workflow blocks `workflow_dispatch` runs from
+  non-release refs by default — switch **Use workflow from** to `main` or a
+  `v*` tag, or explicitly enable `allow_non_main_publish` to opt in.
 
 ### Build-time configuration (repository variables or `workflow_dispatch`)
 
@@ -64,7 +68,9 @@ HTML files: `demo/moc-mien/index.html`, `demo/iron-viet/index.html`,
 `demo/an-nhien/index.html`, and `demo/unauthorized/index.html`).
 
 Configure them in **Settings > Secrets and variables > Actions > Variables**, or
-supply them when running **Actions > Docker Release > Run workflow**:
+supply them when running **Actions > Docker Release > Run workflow** (switch
+**Use workflow from** from the `staging` default branch to `main` or a `v*`
+tag, unless explicitly enabling `allow_non_main_publish`):
 
 | Variable / `workflow_dispatch` input | Default (Tailscale ARM64 host) | Used by |
 | --- | --- | --- |
@@ -72,6 +78,7 @@ supply them when running **Actions > Docker Release > Run workflow**:
 | `NEXT_PUBLIC_DEFAULT_WORKSPACE_ID` / `next_public_default_workspace_id` | `moc-mien-florist` | `web` |
 | `NEXT_PUBLIC_USE_MOCK` / `next_public_use_mock` | `false` | `web` |
 | `DEMO_WIDGET_BASE_URL` / `demo_widget_base_url` | `https://oracle-vps-arm-1.li-pomano.ts.net:3000` | `demo` |
+| `allow_non_main_publish` (`workflow_dispatch` only) | `false` | Release ref guard (`validate-release-ref`) |
 
 Published packages appear under the repository GHCR namespace:
 
@@ -329,7 +336,8 @@ public interface.
 
 ## 8. Update a deployed stack
 
-1. Merge to `main` (or push a `v*` tag / trigger `workflow_dispatch`) so
+1. Merge to `main` (or push a `v*` tag / trigger `workflow_dispatch` after
+   switching **Use workflow from** from `staging` to `main` or a `v*` tag) so
    `.github/workflows/docker-release.yml` publishes a new immutable tag.
 2. Verify provenance with `gh attestation verify` against the new tag or digest.
 3. In Portainer, update `BIZCARE_IMAGE_TAG` in the stack environment to the new
@@ -393,8 +401,8 @@ SeaweedFS admin console and use that access key and secret for the app.
 | `env file not found` | The stack still references `backend.prod.env`. Remove it; set stack environment variables instead. |
 | `port is already allocated` | Another container uses 8000, 3000, or 8080. Change `API_PORT`, `WEB_PORT`, or `DEMO_PORT`. |
 | `connection refused` to a local registry | The registry address is not reachable by the Docker Engine, or plain HTTP is not in `insecure-registries`. |
-| Web calls wrong API origin | The `web` image was built with a different `NEXT_PUBLIC_API_BASE_URL`. Re-run **Docker Release** (`workflow_dispatch`) or update repository variable `NEXT_PUBLIC_API_BASE_URL`. |
-| Demo widget loads wrong origin | Re-run **Docker Release** with `demo_widget_base_url` (or build `deploy/Dockerfile.demo` with `--build-arg DEMO_WIDGET_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000`). |
+| Web calls wrong API origin | The `web` image was built with a different `NEXT_PUBLIC_API_BASE_URL`. Re-run **Docker Release** (`workflow_dispatch` on `main` or a `v*` tag — switch from the `staging` default branch) or update repository variable `NEXT_PUBLIC_API_BASE_URL`. |
+| Demo widget loads wrong origin | Re-run **Docker Release** (`workflow_dispatch` on `main` or a `v*` tag — switch from the `staging` default branch) with `demo_widget_base_url` (or build `deploy/Dockerfile.demo` with `--build-arg DEMO_WIDGET_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000`). |
 | API unhealthy after deploy | A required environment variable is missing, or the knowledge services are unreachable. Check `bizcare-api` logs. |
 | Chat stream stalls behind a proxy | Disable proxy buffering for the API route; the reference Caddyfile uses `flush_interval -1`. |
 
