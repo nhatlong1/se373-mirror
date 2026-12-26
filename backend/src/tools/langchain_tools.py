@@ -11,12 +11,15 @@ so it can fix them or ask the customer.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel
 
 from business_api.contract import Endpoint
+from observability.middleware import supports_kwarg
 from schemas.ticket import TicketDraft
 from tools.confirmation import TurnContext
 from tools.descriptions import TICKET_DESCRIPTIONS, describe
@@ -54,8 +57,11 @@ def _tool(
     schema: type[BaseModel],
     *,
     callbacks: Any = None,
+    config: RunnableConfig | Mapping[str, Any] | None = None,
 ) -> BaseTool:
     def run(**kwargs) -> dict:
+        if config is not None and supports_kwarg(service.run, "config"):
+            return service.run(ctx, endpoint, schema.model_validate(kwargs), callbacks=callbacks, config=config).dump()
         if callbacks is not None:
             return service.run(ctx, endpoint, schema.model_validate(kwargs), callbacks=callbacks).dump()
         return service.run(ctx, endpoint, schema.model_validate(kwargs)).dump()
@@ -69,9 +75,15 @@ def _tool(
     )
 
 
-def build_tools(ctx: TurnContext, service: ToolService, *, callbacks: Any = None) -> list[BaseTool]:
+def build_tools(
+    ctx: TurnContext,
+    service: ToolService,
+    *,
+    callbacks: Any = None,
+    config: RunnableConfig | Mapping[str, Any] | None = None,
+) -> list[BaseTool]:
     tools = [
-        _tool(ctx, service, endpoint, service.arg_models[endpoint], callbacks=callbacks)
+        _tool(ctx, service, endpoint, service.arg_models[endpoint], callbacks=callbacks, config=config)
         for endpoint in UC03_TOOLS
         if endpoint in service.arg_models
     ]

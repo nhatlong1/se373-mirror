@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 from core.config import AgentConfig, load_agent_config
+from core.logging import langfuse_trace_id_var
 from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
@@ -348,11 +349,22 @@ def _iter_callback_objects(trace_callback: Any) -> list[Any]:
 
 
 def _extract_trace_context_from_callback(trace_callback: Any) -> dict[str, Any] | None:
-    """Extract a fallback Langfuse TraceContext from a Langfuse CallbackHandler if available."""
+    """Extract a fallback Langfuse TraceContext from a Langfuse CallbackHandler or RunnableConfig if available."""
     for cb in _iter_callback_objects(trace_callback):
         last_trace_id = getattr(cb, "last_trace_id", None)
         if isinstance(last_trace_id, str) and last_trace_id.strip():
             return {"trace_id": last_trace_id.strip()}
+        trace_context = getattr(cb, "trace_context", None)
+        if isinstance(trace_context, Mapping):
+            ctx_trace_id = trace_context.get("trace_id")
+            if isinstance(ctx_trace_id, str) and ctx_trace_id.strip():
+                return {"trace_id": ctx_trace_id.strip()}
+    if isinstance(trace_callback, Mapping):
+        metadata = trace_callback.get("metadata")
+        if isinstance(metadata, Mapping):
+            meta_trace_id = metadata.get("langfuse_trace_id")
+            if isinstance(meta_trace_id, str) and meta_trace_id.strip():
+                return {"trace_id": meta_trace_id.strip()}
     return None
 
 
@@ -522,6 +534,10 @@ def langfuse_observation(
 
     if not has_active_langfuse_trace(client):
         fallback_ctx = _extract_trace_context_from_callback(trace_callback)
+        if fallback_ctx is None:
+            ambient_trace_id = langfuse_trace_id_var.get()
+            if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+                fallback_ctx = {"trace_id": ambient_trace_id.strip()}
         if fallback_ctx is not None:
             start_kwargs["trace_context"] = fallback_ctx
 
