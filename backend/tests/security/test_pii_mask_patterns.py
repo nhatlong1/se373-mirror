@@ -592,7 +592,9 @@ def test_scan_for_unmasked_sensitive_data_ignores_uuids_and_sha256_digests():
     """UUID4 task IDs and SHA-256 hex digests with digit runs must not trigger CCCD/CARD false positives."""
     uuid_with_card_run = "b747bf61-568e-4a65-9870-4346179cfe8d"
     uuid_with_cccd_run = "a1b2c3d4-e5f6-4a7b-8c9d-797292798812"
-    sha256_with_digit_run = "3fdba35f04dc8c462986c992bcf875546257113072a909c162f7e470e581e278"
+    sha256_with_digit_run = (
+        "3fdba35f04dc8c462986c992bcf875546257113072a909c162f7e470e581e278"  # pragma: allowlist secret
+    )
 
     assert scan_for_unmasked_sensitive_data(uuid_with_card_run) == []
     assert scan_for_unmasked_sensitive_data(uuid_with_cccd_run) == []
