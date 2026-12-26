@@ -30,6 +30,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from core.logging import workspace_id_var
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_QUEUE_SIZE = 4096
@@ -124,6 +126,17 @@ class SseDeliveryWorker:
             )
             self._thread = thread
             thread.start()
+        logger.info(
+            "SSE delivery worker started (max_queue_size=%d batch_size=%d flush_interval=%.3fs)",
+            self._max_queue_size,
+            self._batch_size,
+            self._flush_interval,
+            extra={
+                "max_queue_size": self._max_queue_size,
+                "batch_size": self._batch_size,
+                "flush_interval_seconds": self._flush_interval,
+            },
+        )
 
     def stop(self, timeout: float = 5.0) -> bool:
         """Gracefully drain all queued delivery updates and stop the worker thread."""
@@ -145,7 +158,24 @@ class SseDeliveryWorker:
             self._commit_batch(remaining)
             with self._cond:
                 self._flushed_seq = max(self._flushed_seq, max_seq)
+                flushed = self._flushed_count
+                dropped = self._dropped_count
+                errors = self._error_count
                 self._cond.notify_all()
+            logger.info(
+                "SSE delivery worker stopped cleanly (drained_inline=%d flushed=%d dropped=%d errors=%d)",
+                len(remaining),
+                flushed,
+                dropped,
+                errors,
+                extra={
+                    "drained_inline": len(remaining),
+                    "flushed": flushed,
+                    "dropped": dropped,
+                    "errors": errors,
+                    "pending": 0,
+                },
+            )
             return True
 
         if thread is not None and thread.is_alive():
@@ -154,7 +184,37 @@ class SseDeliveryWorker:
             with self._cond:
                 if not alive and self._thread is thread:
                     self._thread = None
-            return not alive
+                pending = len(self._queue)
+                flushed = self._flushed_count
+                dropped = self._dropped_count
+                errors = self._error_count
+            if alive:
+                logger.warning(
+                    "SSE delivery worker stop timed out after %.2fs with %d pending item(s)",
+                    timeout,
+                    pending,
+                    extra={
+                        "timeout_seconds": timeout,
+                        "pending": pending,
+                        "flushed": flushed,
+                        "dropped": dropped,
+                        "errors": errors,
+                    },
+                )
+                return False
+            logger.info(
+                "SSE delivery worker stopped cleanly (flushed=%d dropped=%d errors=%d)",
+                flushed,
+                dropped,
+                errors,
+                extra={
+                    "flushed": flushed,
+                    "dropped": dropped,
+                    "errors": errors,
+                    "pending": pending,
+                },
+            )
+            return True
         return True
 
     def enqueue_notification(self, workspace_id: str, session_id: str, notification_id: str) -> bool:
@@ -320,6 +380,7 @@ class SseDeliveryWorker:
 
         for workspace_id, notif_items in notif_by_ws.items():
             deduped = list(dict.fromkeys(notif_items))
+            ws_token = workspace_id_var.set(workspace_id)
             try:
                 self._flush_notifications_fn(workspace_id, deduped)
                 flushed_items += len(notif_items)
@@ -331,9 +392,12 @@ class SseDeliveryWorker:
                     workspace_id,
                     exc_info=True,
                 )
+            finally:
+                workspace_id_var.reset(ws_token)
 
         for workspace_id, rev_ids in reviews_by_ws.items():
             deduped_reviews = list(dict.fromkeys(rev_ids))
+            ws_token = workspace_id_var.set(workspace_id)
             try:
                 self._flush_reviews_fn(workspace_id, deduped_reviews)
                 flushed_items += len(rev_ids)
@@ -345,6 +409,8 @@ class SseDeliveryWorker:
                     workspace_id,
                     exc_info=True,
                 )
+            finally:
+                workspace_id_var.reset(ws_token)
 
         with self._cond:
             self._flushed_count += flushed_items

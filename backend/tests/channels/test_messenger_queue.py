@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 import core.config as core_config
 from agents.orchestrator.review_store import Review, ReviewStatus, ReviewStore, new_review_id
 from api.v1.endpoints import chat as chat_ep
+from core.logging import request_id_var, trace_id_var, workspace_id_var
 from main import app
 from schemas.portal_config import FanpageUpdate
 from schemas.ticket import Channel
@@ -761,3 +762,250 @@ def test_pooled_graph_client_and_single_credential_fetch_per_turn(env, monkeypat
     assert outcome is not None and outcome.sent
     assert len(requests_seen) == 3  # greeting + typing_on + reply
     assert cred_calls["n"] == 1  # fetched and unsealed exactly once for the entire turn!
+
+
+# ------------------------------------------------------------ 10. Correlation serialization, latency, stats & real DLQ
+def test_messenger_job_stream_fields_round_trip_correlation_and_accept_legacy_entries():
+    req_tok = request_id_var.set("req-meta-123")
+    tr_tok = trace_id_var.set("run-trace-456")
+    try:
+        wh_job = MessengerJob.for_webhook_event(
+            MM,
+            InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "xin chào", "mid-corr-1"),
+        )
+        rv_job = MessengerJob.for_review_delivery(MM, messenger.conversation_id_for(PSID), review_id="rev-99")
+    finally:
+        trace_id_var.reset(tr_tok)
+        request_id_var.reset(req_tok)
+
+    assert wh_job.request_id == "req-meta-123"
+    assert wh_job.trace_id == "run-trace-456"
+    assert rv_job.request_id == "req-meta-123"
+    assert rv_job.trace_id == "run-trace-456"
+
+    wh_fields = wh_job.to_stream_fields()
+    assert wh_fields["request_id"] == "req-meta-123"
+    assert wh_fields["trace_id"] == "run-trace-456"
+    assert MessengerJob.from_stream_fields(wh_fields) == wh_job
+
+    rv_fields = rv_job.to_stream_fields()
+    assert rv_fields["request_id"] == "req-meta-123"
+    assert rv_fields["trace_id"] == "run-trace-456"
+    assert MessengerJob.from_stream_fields(rv_fields) == rv_job
+
+    # Legacy Valkey stream entries without request_id or trace_id must deserialize cleanly.
+    legacy_fields = {
+        "job_type": "webhook_event",
+        "workspace_id": MM,
+        "conversation_id": messenger.conversation_id_for(PSID),
+        "page_id": MM_PAGE,
+        "psid": PSID,
+        "kind": "text",
+        "text": "legacy message",
+        "mid": "mid-legacy-1",
+        "attempt": "1",
+        "enqueued_at": "2026-01-01T00:00:00+00:00",
+    }
+    legacy_job = MessengerJob.from_stream_fields(legacy_fields)
+    assert legacy_job.request_id == ""
+    assert legacy_job.trace_id == ""
+    assert legacy_job.workspace_id == MM
+
+
+def test_messenger_queue_binds_correlation_emits_latency_and_tracks_stats(caplog):
+    import logging
+
+    observed_ctx: list[tuple[str | None, str | None, str | None]] = []
+
+    def inspecting_handler(_ws: str, _event: InboundEvent, _orch_for: Any) -> None:
+        observed_ctx.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get()))
+
+    queue = MessengerJobQueue(
+        valkey_url=None,
+        worker_concurrency=1,
+        max_in_process_jobs=1,
+        webhook_handler=inspecting_handler,
+    )
+    queue.start_sync()
+    try:
+        with caplog.at_level(logging.INFO, logger="services.messenger_queue"):
+            # Job 1 with explicit correlation context
+            req_tok = request_id_var.set("req-q-1")
+            tr_tok = trace_id_var.set("trace-q-1")
+            try:
+                assert (
+                    queue.enqueue_webhook_batch([(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "one", "m-1"))]) == 1
+                )
+            finally:
+                trace_id_var.reset(tr_tok)
+                request_id_var.reset(req_tok)
+            assert queue.wait_idle(timeout=2.0)
+
+            # Job 2 on the same single worker thread with no correlation context -> must NOT leak job 1 context
+            assert queue.enqueue_webhook_batch([(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "two", "m-2"))]) == 1
+            assert queue.wait_idle(timeout=2.0)
+
+        assert observed_ctx == [
+            ("req-q-1", MM, "trace-q-1"),
+            (None, MM, None),
+        ]
+        assert request_id_var.get() is None
+        assert workspace_id_var.get() is None
+        assert trace_id_var.get() is None
+
+        completed_records = [r for r in caplog.records if "Messenger queue job completed" in r.getMessage()]
+        assert len(completed_records) == 2
+        for rec in completed_records:
+            assert getattr(rec, "queue_wait_ms", None) is not None
+            assert getattr(rec, "exec_duration_ms", None) is not None
+
+        stats = queue.stats()
+        assert stats.mode == "in_process"
+        assert stats.running is True
+        assert stats.enqueued == 2
+        assert stats.succeeded == 2
+        assert stats.retried == 0
+        assert stats.dead_lettered == 0
+        assert stats.dropped == 0
+        assert stats.pending == 0
+    finally:
+        queue.stop_sync()
+
+    stopped_stats = queue.stats()
+    assert stopped_stats.running is False
+    # Enqueuing while stopped drops bounded in-process jobs and increments dropped counter.
+    assert queue.enqueue_webhook_batch([(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "three", "m-3"))]) == 0
+    assert queue.stats().dropped == 1
+
+
+def test_real_handle_event_retries_retryable_error_to_dlq_and_acks_post_send_read_timeout_once(env, monkeypatch):
+    fanpage.save(MM, FanpageUpdate(page_id=MM_PAGE, page_access_token=PAGE_TOKEN))
+
+    # Part A: Retryable unhandled exception inside messenger.handle_event retries up to max_retries then routes to DLQ.
+    fake_valkey = FakeValkeyStreams()
+    attempts = {"n": 0}
+
+    def failing_record_inbound(*_args: Any, **_kwargs: Any) -> None:
+        attempts["n"] += 1
+        raise RuntimeError("transient sqlite busy")
+
+    fake_ticket_svc = SimpleNamespace(
+        store=SimpleNamespace(last_inbound=lambda _ws, _conv: datetime.now(UTC)),
+        record_inbound=failing_record_inbound,
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(messenger, "default_ticket_service", lambda: fake_ticket_svc)
+
+        queue = MessengerJobQueue(
+            command_client=fake_valkey,
+            max_retries=3,
+            block_ms=40,
+            # Explicitly use the real messenger.handle_event handler!
+            webhook_handler=messenger.handle_event,
+        )
+        queue.start_sync()
+        try:
+            req_tok = request_id_var.set("req-dlq-real-1")
+            try:
+                assert (
+                    queue.enqueue_webhook_batch(
+                        [(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "retry me", "mid-r-1"))]
+                    )
+                    == 1
+                )
+            finally:
+                request_id_var.reset(req_tok)
+
+            deadline = time.monotonic() + 3.0
+            while len(fake_valkey.xrange(queue.dlq_stream_key)) < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            assert attempts["n"] == 3
+            dlq_entries = fake_valkey.xrange(queue.dlq_stream_key)
+            assert len(dlq_entries) == 1
+            _, dlq_fields = dlq_entries[0]
+            assert dlq_fields["error_type"] == "RuntimeError"
+            assert dlq_fields["attempts"] == "3"
+            assert dlq_fields["request_id"] == "req-dlq-real-1"
+            assert PAGE_TOKEN not in json.dumps(dlq_fields)
+            assert fake_valkey.pending_count(queue.stream_key, queue.group_name) == 0
+
+            stats = queue.stats()
+            assert stats.enqueued == 1
+            assert stats.retried == 2
+            assert stats.dead_lettered == 1
+            assert stats.succeeded == 0
+        finally:
+            queue.stop_sync()
+
+    # Part B: Post-send httpx.ReadTimeout inside real messenger.handle_event acknowledges once WITHOUT retry.
+    fanpage.save(MM, FanpageUpdate(page_id=MM_PAGE, page_access_token=PAGE_TOKEN))
+    _backdate(MM, PSID, hours=1)
+
+    send_calls = {"n": 0}
+
+    def timeout_transport(request: httpx.Request) -> httpx.Response:
+        if request.content and b"typing_on" in request.content:
+            return httpx.Response(200, json={"result": "ok"})
+        send_calls["n"] += 1
+        raise httpx.ReadTimeout("timed out after Meta received message", request=request)
+
+    monkeypatch.setattr(
+        fanpage,
+        "graph_client",
+        lambda: httpx.Client(base_url="https://graph.test/v24.0", transport=httpx.MockTransport(timeout_transport)),
+    )
+    fake_orch = SimpleNamespace(
+        handle=lambda message, session_id, run_id=None: SimpleNamespace(
+            reply="Dạ shop đã nhận ạ",
+            run_id=run_id or "run-timeout-1",
+        )
+    )
+
+    fake_valkey_2 = FakeValkeyStreams()
+    queue2 = MessengerJobQueue(
+        command_client=fake_valkey_2,
+        max_retries=3,
+        block_ms=40,
+        orchestrator_for=lambda _ws: fake_orch,
+        webhook_handler=messenger.handle_event,
+    )
+    queue2.start_sync()
+    try:
+        assert (
+            queue2.enqueue_webhook_batch([(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "timeout me", "mid-t-1"))])
+            == 1
+        )
+        deadline = time.monotonic() + 3.0
+        while queue2.stats().succeeded < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert queue2.wait_idle(timeout=2.0)
+        assert send_calls["n"] == 1
+        assert fake_valkey_2.pending_count(queue2.stream_key, queue2.group_name) == 0
+        assert fake_valkey_2.xrange(queue2.dlq_stream_key) == []
+        stats2 = queue2.stats()
+        assert stats2.succeeded == 1
+        assert stats2.retried == 0
+        assert stats2.dead_lettered == 0
+    finally:
+        queue2.stop_sync()
+
+
+def test_webhook_background_tasks_fallback_suppresses_errors(env, monkeypatch):
+    fanpage.save(MM, FanpageUpdate(page_id=MM_PAGE, page_access_token=PAGE_TOKEN))
+    # Ensure queue is not running so webhook.py uses BackgroundTasks fallback.
+    set_messenger_queue(None)
+
+    def boom_record_inbound(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("background fallback db failure")
+
+    fake_ticket_svc = SimpleNamespace(
+        store=SimpleNamespace(last_inbound=lambda _ws, _conv: datetime.now(UTC)),
+        record_inbound=boom_record_inbound,
+    )
+    monkeypatch.setattr(messenger, "default_ticket_service", lambda: fake_ticket_svc)
+
+    client = TestClient(app)
+    res = _signed_post(client, _batch_payload(1, same_psid=True, prefix="bg-safe"))
+    assert res.status_code == 200
+    assert res.json()["accepted"] == 1
