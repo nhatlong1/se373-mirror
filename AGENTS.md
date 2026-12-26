@@ -80,6 +80,9 @@ python backend/scripts/check_skills.py
 # Logging guardrail: all backend/src module loggers must use logging.getLogger(__name__)
 python backend/scripts/check_logger_names.py
 
+# Logging guardrail: runtime module coverage >= 80% and stack traces in broad exception handlers
+python backend/scripts/check_logging_guardrails.py
+
 # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
 python tools/check_workflow_action_pins.py
 
