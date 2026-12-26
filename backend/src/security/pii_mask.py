@@ -753,6 +753,23 @@ def _is_already_masked(text: str) -> bool:
     return bool(text.strip()) and _MASKED_ONLY_RE.fullmatch(text) is not None
 
 
+# Standard non-PII technical identifiers whose random hex/digit runs can accidentally
+# match 12-digit CCCD or 13-19-digit CARD regexes (e.g. LangGraph UUID4 task_ids, SHA-256 digests).
+_UUID_RE = re.compile(
+    r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])"
+)
+_SHA256_HEX_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+
+
+def _within_non_pii_identifier(text: str, start: int, end: int) -> bool:
+    """True when [start, end) lies entirely inside a standard UUID or 64-char hex digest."""
+    for id_pattern in (_UUID_RE, _SHA256_HEX_RE):
+        for id_match in id_pattern.finditer(text):
+            if id_match.start() <= start and end <= id_match.end():
+                return True
+    return False
+
+
 def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     """Audit scanner: returns a list of violation descriptions if unmasked sensitive data is detected."""
     violations: list[str] = []
@@ -760,6 +777,8 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in STRICT_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
+                if name in ("CCCD", "CARD") and _within_non_pii_identifier(text, match.start(), match.end()):
+                    continue
                 val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
                 if not val.startswith("[") and val not in (
                     REDACTED_OTP,

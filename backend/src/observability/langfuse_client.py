@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from typing import Any, Literal
@@ -37,6 +38,9 @@ ObservationType = Literal[
 ]
 
 DEFAULT_WARNING_COOLDOWN_SECONDS: float = 60.0
+DEFAULT_ERROR_WINDOW_SECONDS: float = 300.0
+DEFAULT_RECOVERY_SUCCESS_STREAK: int = 3
+MAX_RECENT_ERROR_TIMESTAMPS: int = 1000
 
 _lock = threading.Lock()
 _client: Any | None = None
@@ -49,6 +53,29 @@ _error_count: int = 0
 _last_error: str | None = None
 _last_warn_monotonic: dict[str, float] = {}
 _warning_cooldown_seconds: float = DEFAULT_WARNING_COOLDOWN_SECONDS
+_error_window_seconds: float = DEFAULT_ERROR_WINDOW_SECONDS
+_recovery_success_streak: int = DEFAULT_RECOVERY_SUCCESS_STREAK
+_recent_error_timestamps: deque[float] = deque(maxlen=MAX_RECENT_ERROR_TIMESTAMPS)
+_consecutive_error_count: int = 0
+_consecutive_success_count: int = 0
+_degraded: bool = False
+_auth_generation: int = 0
+_auth_completed_generation: int | None = None
+_startup_auth_timed_out_generation: int | None = None
+_startup_auth_error_timestamp: float | None = None
+
+
+def _prune_recent_errors_locked(now: float) -> None:
+    """Drop error timestamps outside the sliding window and clear degradation if none remain.
+
+    Must be called while holding ``_status_lock``.
+    """
+    global _consecutive_error_count, _degraded
+    while _recent_error_timestamps and (now - _recent_error_timestamps[0]) >= _error_window_seconds:
+        _recent_error_timestamps.popleft()
+    if _degraded and not _recent_error_timestamps:
+        _degraded = False
+        _consecutive_error_count = 0
 
 
 def set_langfuse_warning_cooldown(seconds: float) -> None:
@@ -58,11 +85,144 @@ def set_langfuse_warning_cooldown(seconds: float) -> None:
         _warning_cooldown_seconds = max(0.0, float(seconds))
 
 
+def set_langfuse_health_policy(
+    *,
+    error_window_seconds: float | None = None,
+    recovery_success_streak: int | None = None,
+) -> None:
+    """Configure the sliding error window duration and consecutive healthy-operation recovery streak."""
+    global _error_window_seconds, _recovery_success_streak
+    with _status_lock:
+        if error_window_seconds is not None:
+            _error_window_seconds = max(0.0, float(error_window_seconds))
+        if recovery_success_streak is not None:
+            _recovery_success_streak = max(1, int(recovery_success_streak))
+
+
 def set_langfuse_auth_verified(verified: bool | None) -> None:
     """Store the startup ``verify_langfuse_auth()`` result in the in-memory telemetry status tracker."""
     global _auth_verified
     with _status_lock:
         _auth_verified = verified
+
+
+def begin_langfuse_auth_check() -> int:
+    """Start a new serialized startup auth verification attempt and return its generation token."""
+    global _auth_generation, _auth_completed_generation
+    global _startup_auth_timed_out_generation, _startup_auth_error_timestamp
+    with _status_lock:
+        _auth_generation += 1
+        _auth_completed_generation = None
+        _startup_auth_timed_out_generation = None
+        _startup_auth_error_timestamp = None
+        return _auth_generation
+
+
+def complete_langfuse_auth_check(verified: bool, *, generation: int | None = None) -> bool:
+    """Atomically record a startup auth verification result for ``generation``.
+
+    Ignores stale workers from superseded generations. When a late worker from a timed-out startup
+    attempt succeeds (``verified=True``), atomically sets ``_auth_verified=True`` and clears the
+    startup timeout degradation if no other recent runtime errors remain in the sliding window.
+    Returns ``True`` when the update was applied and ``False`` if ignored as stale.
+    """
+    global _auth_verified, _auth_completed_generation
+    global _startup_auth_timed_out_generation, _startup_auth_error_timestamp
+    global _consecutive_error_count, _degraded
+
+    now = time.monotonic()
+    with _status_lock:
+        if generation is not None and generation != _auth_generation:
+            return False
+        _auth_verified = verified
+        if generation is not None:
+            _auth_completed_generation = generation
+        if verified and generation is not None and _startup_auth_timed_out_generation == generation:
+            _startup_auth_timed_out_generation = None
+            if _startup_auth_error_timestamp is not None:
+                try:
+                    _recent_error_timestamps.remove(_startup_auth_error_timestamp)
+                except ValueError:
+                    pass
+                _startup_auth_error_timestamp = None
+            _prune_recent_errors_locked(now)
+            if not _recent_error_timestamps:
+                _degraded = False
+                _consecutive_error_count = 0
+        return True
+
+
+def record_langfuse_startup_auth_failure(
+    exc: BaseException,
+    *,
+    generation: int | None = None,
+    message: str = "Langfuse startup verification skipped",
+) -> bool:
+    """Atomically record a startup auth timeout/failure for ``generation`` with one sanitized warning.
+
+    If the worker thread for ``generation`` already finished with ``auth_verified=True`` before this
+    handler acquired ``_status_lock``, the failure is ignored so readiness never enters a
+    contradictory state. Returns ``True`` when the sanitized WARNING log was emitted.
+    """
+    global _auth_verified, _error_count, _last_error
+    global _consecutive_error_count, _consecutive_success_count, _degraded
+    global _startup_auth_timed_out_generation, _startup_auth_error_timestamp
+
+    category = "startup_auth_check"
+    error_type = type(exc).__name__
+    summary = f"{category}: {error_type}"
+    now = time.monotonic()
+
+    should_warn = False
+    with _status_lock:
+        if generation is not None and generation != _auth_generation:
+            return False
+        if generation is not None and _auth_completed_generation == generation and _auth_verified is True:
+            return False
+
+        _prune_recent_errors_locked(now)
+        _error_count += 1
+        _last_error = summary
+        _recent_error_timestamps.append(now)
+        _consecutive_error_count += 1
+        _consecutive_success_count = 0
+        _degraded = True
+        _auth_verified = False
+
+        if isinstance(exc, TimeoutError) and generation is not None:
+            _startup_auth_timed_out_generation = generation
+            _startup_auth_error_timestamp = now
+
+        total_errors = _error_count
+        last_warned = _last_warn_monotonic.get(category)
+        if last_warned is None or (now - last_warned) >= _warning_cooldown_seconds:
+            _last_warn_monotonic[category] = now
+            should_warn = True
+
+    if should_warn:
+        logger.warning(
+            "%s (category=%s, error=%s, total_errors=%d)",
+            message,
+            category,
+            error_type,
+            total_errors,
+        )
+    logger.debug("%s (category=%s)", message, category, exc_info=exc)
+    return should_warn
+
+
+def record_langfuse_success() -> None:
+    """Record a healthy Langfuse operation and clear active degradation after a healthy streak."""
+    global _consecutive_error_count, _consecutive_success_count, _degraded
+
+    now = time.monotonic()
+    with _status_lock:
+        _prune_recent_errors_locked(now)
+        _consecutive_error_count = 0
+        _consecutive_success_count += 1
+        if _degraded and _consecutive_success_count >= _recovery_success_streak:
+            _degraded = False
+            _recent_error_timestamps.clear()
 
 
 def record_langfuse_error(
@@ -78,7 +238,7 @@ def record_langfuse_error(
     secret keys, raw PII, and internal stack traces never leak into readiness responses or INFO logs.
     Returns ``True`` when the rate-limited WARNING window fired for ``category``.
     """
-    global _error_count, _last_error
+    global _error_count, _last_error, _consecutive_error_count, _consecutive_success_count, _degraded
 
     error_type = type(exc).__name__
     summary = f"{category}: {error_type}"
@@ -86,8 +246,13 @@ def record_langfuse_error(
 
     should_warn = False
     with _status_lock:
+        _prune_recent_errors_locked(now)
         _error_count += 1
         _last_error = summary
+        _recent_error_timestamps.append(now)
+        _consecutive_error_count += 1
+        _consecutive_success_count = 0
+        _degraded = True
         total_errors = _error_count
         cooldown = _warning_cooldown_seconds if cooldown_seconds is None else max(0.0, float(cooldown_seconds))
         last_warned = _last_warn_monotonic.get(category)
@@ -110,23 +275,40 @@ def record_langfuse_error(
 def reset_langfuse_status() -> None:
     """Reset in-memory telemetry status counters and warning cooldown state (intended for unit tests)."""
     global _auth_verified, _error_count, _last_error, _warning_cooldown_seconds
+    global _error_window_seconds, _recovery_success_streak
+    global _consecutive_error_count, _consecutive_success_count, _degraded
+    global _auth_generation, _auth_completed_generation
+    global _startup_auth_timed_out_generation, _startup_auth_error_timestamp
     with _status_lock:
         _auth_verified = None
         _error_count = 0
         _last_error = None
         _last_warn_monotonic.clear()
         _warning_cooldown_seconds = DEFAULT_WARNING_COOLDOWN_SECONDS
+        _error_window_seconds = DEFAULT_ERROR_WINDOW_SECONDS
+        _recovery_success_streak = DEFAULT_RECOVERY_SUCCESS_STREAK
+        _recent_error_timestamps.clear()
+        _consecutive_error_count = 0
+        _consecutive_success_count = 0
+        _degraded = False
+        _auth_generation += 1
+        _auth_completed_generation = None
+        _startup_auth_timed_out_generation = None
+        _startup_auth_error_timestamp = None
 
 
 def get_langfuse_status(config: AgentConfig | None = None) -> dict[str, Any]:
     """Return a sanitized snapshot of Langfuse configuration, startup auth, and runtime error state."""
     enabled = is_langfuse_configured(config)
+    now = time.monotonic()
     with _status_lock:
+        _prune_recent_errors_locked(now)
         return {
             "enabled": enabled,
             "auth_verified": _auth_verified,
             "error_count": _error_count,
             "last_error": _last_error,
+            "degraded": _degraded,
         }
 
 
@@ -222,12 +404,15 @@ def create_langfuse_handler(
         public_key = (cfg.langfuse_public_key or "").strip() or _client_public_key
         normalized_trace_id = trace_id.strip() if isinstance(trace_id, str) and trace_id.strip() else None
         if normalized_trace_id is not None:
-            return CallbackHandler(
+            handler = CallbackHandler(
                 public_key=public_key,
                 update_trace=True,
                 trace_context={"trace_id": normalized_trace_id},
             )
-        return CallbackHandler(public_key=public_key, update_trace=True)
+        else:
+            handler = CallbackHandler(public_key=public_key, update_trace=True)
+        record_langfuse_success()
+        return handler
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
@@ -238,23 +423,33 @@ def create_langfuse_handler(
         return None
 
 
-def verify_langfuse_auth(config: AgentConfig | None = None) -> bool:
+def verify_langfuse_auth(
+    config: AgentConfig | None = None,
+    *,
+    auth_generation: int | None = None,
+) -> bool:
     """Run an optional non-blocking Langfuse auth check during application startup.
 
     Never raises: returns ``False`` silently when disabled, or logs a warning if verification fails.
     """
+    if auth_generation is None:
+        with _status_lock:
+            generation = _auth_generation
+    else:
+        generation = auth_generation
+
     client = get_langfuse_client(config=config)
     if client is None:
-        set_langfuse_auth_verified(False)
+        complete_langfuse_auth_check(False, generation=generation)
         return False
 
     try:
         auth_check = getattr(client, "auth_check", None)
         if not callable(auth_check):
-            set_langfuse_auth_verified(False)
+            complete_langfuse_auth_check(False, generation=generation)
             return False
         ok = bool(auth_check())
-        set_langfuse_auth_verified(ok)
+        complete_langfuse_auth_check(ok, generation=generation)
         if ok:
             logger.info("Langfuse authentication verified successfully")
         else:
@@ -262,12 +457,13 @@ def verify_langfuse_auth(config: AgentConfig | None = None) -> bool:
         return ok
     except Exception as exc:  # noqa: BLE001 - startup must never fail on telemetry check
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
-        set_langfuse_auth_verified(False)
-        record_langfuse_error(
-            "auth_check",
-            exc,
-            message="Langfuse startup auth_check failed (continuing fail-open)",
-        )
+        applied = complete_langfuse_auth_check(False, generation=generation)
+        if applied:
+            record_langfuse_error(
+                "auth_check",
+                exc,
+                message="Langfuse startup auth_check failed (continuing fail-open)",
+            )
         return False
 
 
@@ -437,6 +633,8 @@ def update_langfuse_observation(
             exc,
             message="Langfuse observation update failed",
         )
+    else:
+        record_langfuse_success()
 
 
 def update_langfuse_trace(
@@ -486,6 +684,8 @@ def update_langfuse_trace(
             exc,
             message="Langfuse trace update failed",
         )
+    else:
+        record_langfuse_success()
 
 
 @contextmanager
@@ -598,6 +798,8 @@ def langfuse_observation(
                     exc,
                     message=f"Failed to close Langfuse observation '{name}'",
                 )
+            else:
+                record_langfuse_success()
 
 
 def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:

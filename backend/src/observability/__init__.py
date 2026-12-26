@@ -13,6 +13,7 @@ from observability.langfuse_client import (
     get_langfuse_status,
     is_langfuse_configured,
     record_langfuse_error,
+    record_langfuse_success,
     set_langfuse_auth_verified,
     verify_langfuse_auth,
 )
@@ -71,6 +72,7 @@ __all__ = [
     "propagate_config",
     "prune_workspace_traces",
     "record_langfuse_error",
+    "record_langfuse_success",
     "resolve_model_pricing",
     "sanitize_trace_payload",
     "save_run_trace",
