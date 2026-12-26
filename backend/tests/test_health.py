@@ -143,3 +143,111 @@ def test_readiness_endpoint_exposes_sanitized_worker_stats_snapshots():
         set_messenger_queue(None)
         sse_worker.reset(drain=False)
         reset_langfuse_client()
+
+
+def test_readiness_recovers_after_sliding_window_expiry_and_preserves_error_count(monkeypatch):
+    """Verify /health/ready returns to ok when transient errors age out while keeping lifetime error_count."""
+    import observability.langfuse_client as lf_mod
+    from observability.langfuse_client import set_langfuse_health_policy
+
+    reset_langfuse_client()
+    clock = [1000.0]
+    monkeypatch.setattr(lf_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-window-123456")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-window-654321")  # pragma: allowlist secret
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    try:
+        set_langfuse_auth_verified(True)
+        set_langfuse_health_policy(error_window_seconds=300.0, recovery_success_streak=3)
+
+        record_langfuse_error(
+            "observation_update",
+            RuntimeError("transient network blip"),
+            message="Langfuse observation update failed",
+        )
+        resp_deg = client.get("/health/ready")
+        assert resp_deg.status_code == 200
+        assert resp_deg.json()["status"] == "degraded"
+        assert resp_deg.json()["telemetry"]["error_count"] == 1
+
+        # Still degraded before window expires
+        clock[0] += 299.0
+        resp_still_deg = client.get("/health/ready")
+        assert resp_still_deg.status_code == 200
+        assert resp_still_deg.json()["status"] == "degraded"
+        assert resp_still_deg.json()["telemetry"]["error_count"] == 1
+
+        # Recovers automatically once window expires, keeping lifetime error_count intact
+        clock[0] += 1.0
+        resp_ok = client.get("/health/ready")
+        assert resp_ok.status_code == 200
+        data_ok = resp_ok.json()
+        assert data_ok["status"] == "ok"
+        assert data_ok["telemetry"] == {
+            "enabled": True,
+            "auth_verified": True,
+            "error_count": 1,
+            "last_error": "observation_update: RuntimeError",
+        }
+    finally:
+        reset_langfuse_client()
+
+
+def test_readiness_recovers_after_consecutive_healthy_operations(monkeypatch):
+    """Verify /health/ready recovers after the configured streak of consecutive healthy operations."""
+    from observability.langfuse_client import record_langfuse_success, set_langfuse_health_policy
+
+    reset_langfuse_client()
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-streak-123456")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-streak-654321")  # pragma: allowlist secret
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    try:
+        set_langfuse_auth_verified(True)
+        set_langfuse_health_policy(error_window_seconds=300.0, recovery_success_streak=3)
+
+        record_langfuse_error(
+            "trace_update",
+            RuntimeError("transient timeout"),
+            message="Langfuse trace update failed",
+        )
+        assert client.get("/health/ready").json()["status"] == "degraded"
+
+        # 2 healthy operations are below the streak threshold -> still degraded
+        record_langfuse_success()
+        record_langfuse_success()
+        assert client.get("/health/ready").json()["status"] == "degraded"
+
+        # A new error resets the healthy streak
+        record_langfuse_error(
+            "trace_update",
+            RuntimeError("second blip"),
+            message="Langfuse trace update failed",
+        )
+        assert client.get("/health/ready").json()["status"] == "degraded"
+
+        record_langfuse_success()
+        record_langfuse_success()
+        assert client.get("/health/ready").json()["status"] == "degraded"
+
+        # 3rd consecutive healthy operation clears degradation while preserving lifetime error_count
+        record_langfuse_success()
+        resp_ok = client.get("/health/ready")
+        assert resp_ok.status_code == 200
+        data_ok = resp_ok.json()
+        assert data_ok["status"] == "ok"
+        assert data_ok["telemetry"]["error_count"] == 2
+        assert data_ok["telemetry"]["last_error"] == "trace_update: RuntimeError"
+    finally:
+        reset_langfuse_client()

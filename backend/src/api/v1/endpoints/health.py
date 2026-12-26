@@ -76,7 +76,7 @@ def readiness_check() -> ReadinessResponse:
         dropped=mq_stats.dropped,
         pending=mq_stats.pending,
     )
-    is_degraded = telemetry.error_count > 0 or (telemetry.enabled and telemetry.auth_verified is False)
+    is_degraded = bool(snapshot.get("degraded", False)) or (telemetry.enabled and telemetry.auth_verified is False)
     status: Literal["ok", "degraded"] = "degraded" if is_degraded else "ok"
     return ReadinessResponse(
         status=status,

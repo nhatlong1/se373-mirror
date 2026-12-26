@@ -15,15 +15,13 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata, CheckpointTuple
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from memory.checkpoint import get_checkpointer
+from memory.checkpoint import _SANITIZED_DIGESTS_META_KEY, get_checkpointer
 from memory.sanitizer import apply_extra_patterns_backstop
 from memory.state import ConversationState
 from memory.thread import build_thread_id
 from security.hook import mask_for_checkpoint
 
 logger = logging.getLogger(__name__)
-
-_SANITIZED_DIGESTS_META_KEY = "sanitized_message_digests"
 
 
 def _compute_message_digest(msg: Any) -> str:

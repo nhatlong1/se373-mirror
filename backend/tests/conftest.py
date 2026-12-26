@@ -121,11 +121,10 @@ def isolate_checkpoints_dir(tmp_path, monkeypatch):
     try:
         yield chk_dir
     finally:
+        from memory.checkpoint import close_all_checkpointers
         from observability.trace_writer import flush_trace_writer
 
-        flush_trace_writer()
-        from memory.checkpoint import close_all_checkpointers
-
+        flush_trace_writer(timeout=5.0)
         close_all_checkpointers()
 
 

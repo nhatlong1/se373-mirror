@@ -2070,3 +2070,186 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
     assert "0901234567" not in str(obs_rec["trace_updates"][0]["input"])
     assert "0901234567" not in str(obs_rec["output"])
     clear_pii_caches()
+
+
+def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import observability.langfuse_client as lf_mod
+    from observability.langfuse_client import (
+        get_langfuse_status,
+        langfuse_observation,
+        record_langfuse_error,
+        set_langfuse_auth_verified,
+        set_langfuse_health_policy,
+        update_langfuse_observation,
+        update_langfuse_trace,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    clock = [2000.0]
+    monkeypatch.setattr(lf_mod.time, "monotonic", lambda: clock[0])
+    set_langfuse_auth_verified(True)
+    set_langfuse_health_policy(error_window_seconds=120.0, recovery_success_streak=4)
+
+    lf_client = _RecordingLangfuseClient()
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
+    ):
+        # 1. Transient error marks telemetry degraded
+        record_langfuse_error(
+            "observation_update",
+            RuntimeError("transient outage"),
+            message="Langfuse observation update failed",
+        )
+        assert get_langfuse_status()["degraded"] is True
+        assert get_langfuse_status()["error_count"] == 1
+
+        # 2. Four consecutive healthy operations across all instrumented paths recover readiness:
+        #    handler creation -> trace update -> observation update -> clean observation exit
+        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is not None
+        assert get_langfuse_status()["degraded"] is True
+
+        with langfuse_observation("test.recovery") as obs:
+            assert obs is not None
+            update_langfuse_trace(obs, name="test.recovery")
+            assert get_langfuse_status()["degraded"] is True
+            update_langfuse_observation(obs, output={"ok": True})
+            assert get_langfuse_status()["degraded"] is True
+
+        # Clean observation exit completes the 4th consecutive healthy operation
+        status_recovered = get_langfuse_status()
+        assert status_recovered["degraded"] is False
+        assert status_recovered["error_count"] == 1
+
+        # 3. Another error expires cleanly after sliding window even with zero traffic
+        record_langfuse_error(
+            "trace_update",
+            RuntimeError("second outage"),
+            message="Langfuse trace update failed",
+        )
+        assert get_langfuse_status()["degraded"] is True
+        assert get_langfuse_status()["error_count"] == 2
+
+        clock[0] += 120.0
+        status_expired = get_langfuse_status()
+        assert status_expired["degraded"] is False
+        assert status_expired["error_count"] == 2
+
+
+def test_startup_auth_timeout_reconciles_late_success_and_logs_single_sanitized_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    import logging
+
+    import main as main_mod
+
+    _enable_langfuse_env(monkeypatch)
+    monkeypatch.setattr(main_mod, "STARTUP_AUTH_TIMEOUT_SECONDS", 0.05)
+
+    allow_finish = threading.Event()
+    worker_finished = threading.Event()
+    secret_marker = "sk-lf-obs-87654321"  # pragma: allowlist secret
+
+    class _SlowAuthLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def auth_check(self) -> bool:
+            allow_finish.wait(timeout=5.0)
+            try:
+                return True
+            finally:
+                worker_finished.set()
+
+        def flush(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+    fake_kb = MagicMock()
+    fake_kb.startup = AsyncMock()
+    fake_kb.close = AsyncMock()
+
+    app = create_app()
+    app.state.knowledge_service = fake_kb
+
+    caplog.set_level(logging.WARNING)
+    caplog.clear()
+
+    with patch("langfuse.Langfuse", _SlowAuthLangfuse):
+        with TestClient(app) as client:
+            # Startup completed non-blockingly after timeout -> degraded and auth_verified=False
+            resp_timeout = client.get("/health/ready")
+            assert resp_timeout.status_code == 200
+            data_timeout = resp_timeout.json()
+            assert data_timeout["status"] == "degraded"
+            assert data_timeout["telemetry"]["enabled"] is True
+            assert data_timeout["telemetry"]["auth_verified"] is False
+            assert data_timeout["telemetry"]["error_count"] == 1
+            assert data_timeout["telemetry"]["last_error"] == "startup_auth_check: TimeoutError"
+
+            # Exactly one sanitized warning emitted across all loggers, with no traceback or secrets
+            startup_warnings = [
+                r
+                for r in caplog.records
+                if r.levelno == logging.WARNING and "startup verification skipped" in r.getMessage().lower()
+            ]
+            assert len(startup_warnings) == 1
+            assert startup_warnings[0].exc_info is None
+            warning_text = startup_warnings[0].getMessage()
+            assert "category=startup_auth_check" in warning_text
+            assert "error=TimeoutError" in warning_text
+            assert secret_marker not in warning_text
+            assert "Traceback" not in warning_text
+
+            # Let the late background auth worker finish with ok=True
+            allow_finish.set()
+            assert worker_finished.wait(timeout=5.0)
+
+            # Give the worker a moment to finish complete_langfuse_auth_check after auth_check returns
+            deadline = threading.Event()
+            for _ in range(50):
+                resp_reconciled = client.get("/health/ready")
+                if resp_reconciled.json()["telemetry"]["auth_verified"] is True:
+                    break
+                deadline.wait(0.01)
+
+            resp_reconciled = client.get("/health/ready")
+            assert resp_reconciled.status_code == 200
+            data_reconciled = resp_reconciled.json()
+            assert data_reconciled["status"] == "ok"
+            assert data_reconciled["telemetry"]["auth_verified"] is True
+            assert data_reconciled["telemetry"]["error_count"] == 1
+            assert secret_marker not in resp_reconciled.text
+
+
+def test_stale_startup_auth_worker_cannot_clobber_newer_generation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.langfuse_client import (
+        begin_langfuse_auth_check,
+        complete_langfuse_auth_check,
+        get_langfuse_status,
+        record_langfuse_startup_auth_failure,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+
+    gen1 = begin_langfuse_auth_check()
+    record_langfuse_startup_auth_failure(TimeoutError("gen1 timeout"), generation=gen1)
+    assert get_langfuse_status()["auth_verified"] is False
+    assert get_langfuse_status()["degraded"] is True
+
+    # Start generation 2 and fail it explicitly
+    gen2 = begin_langfuse_auth_check()
+    assert complete_langfuse_auth_check(False, generation=gen2) is True
+
+    # Stale generation 1 worker finishing late with ok=True must be ignored
+    assert complete_langfuse_auth_check(True, generation=gen1) is False
+    status = get_langfuse_status()
+    assert status["auth_verified"] is False
+    assert status["degraded"] is True
