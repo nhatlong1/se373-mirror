@@ -561,3 +561,125 @@ def test_managed_trace_writer_preserves_context_without_leaking(capture_json_log
         "run-tw-1",
     )
     assert (second_log["request_id"], second_log["workspace_id"], second_log["trace_id"]) == (None, None, None)
+
+
+# ---------------------------------------------------------------------------
+# 7. messenger.deliver_review_updates binds workspace_id and trace_id
+# ---------------------------------------------------------------------------
+
+
+def test_messenger_deliver_review_updates_binds_workspace_and_trace_id_and_resets(
+    capture_json_logs: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import timedelta
+
+    from services import fanpage
+
+    test_logger = logging.getLogger("bizcare.test.review_delivery")
+    review_open = SimpleNamespace(
+        review_id="rev-open-1",
+        run_id="run-rev-open-1",
+        session_id="messenger-psid-99",
+        final_reply="Dạ nhân viên đã duyệt đơn ạ.",
+        delivered=False,
+        status="approved",
+    )
+    review_blocked = SimpleNamespace(
+        review_id="rev-blocked-1",
+        run_id="run-rev-blocked-1",
+        session_id="messenger-psid-99",
+        final_reply="Dạ đơn đã quá 24h ạ.",
+        delivered=False,
+        status="approved",
+    )
+
+    monkeypatch.setattr(fanpage, "page_credentials", lambda _ws: ("page-1", "tok-1"))
+    fake_store = MagicMock()
+    monkeypatch.setattr(fanpage, "get_store", lambda: fake_store)
+    monkeypatch.setattr(messenger, "_trace", lambda *_a, **_kw: None)
+
+    # Case A: Open 24h window
+    monkeypatch.setattr(messenger, "_last_inbound", lambda _ws, _conv: datetime.now(UTC))
+
+    def _fake_deliver(ws: str, psid: str, text: str, client: Any) -> SendOutcome:
+        test_logger.info("delivering review to psid=%s", psid)
+        return SendOutcome(status=SendStatus.SENT, message_ids=("mid-r1",))
+
+    monkeypatch.setattr(messenger, "_deliver", _fake_deliver)
+
+    orch_open = SimpleNamespace(
+        reviews=SimpleNamespace(list_undelivered=lambda _ws, _sid: []),
+        take_updates=lambda _sid: [review_open],
+    )
+    outcomes = messenger.deliver_review_updates("moc-mien-florist", "messenger-psid-99", orch_open)
+    assert len(outcomes) == 1 and outcomes[0].sent
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+
+    # Case B: Outside 24h window -> blocked batch log still carries workspace_id and trace_id
+    monkeypatch.setattr(messenger, "_last_inbound", lambda _ws, _conv: datetime.now(UTC) - timedelta(hours=30))
+    orch_blocked = SimpleNamespace(
+        reviews=SimpleNamespace(list_undelivered=lambda _ws, _sid: [review_blocked]),
+        take_updates=lambda _sid: [],
+    )
+    blocked_outcomes = messenger.deliver_review_updates("iron-viet-fitness", "messenger-psid-99", orch_blocked)
+    assert len(blocked_outcomes) == 1 and blocked_outcomes[0].status == SendStatus.BLOCKED
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+
+    records = _parse_json_lines(capture_json_logs)
+    open_log = next(r for r in records if r["message"] == "delivering review to psid=psid-99")
+    assert open_log["workspace_id"] == "moc-mien-florist"
+    assert open_log["trace_id"] == "run-rev-open-1"
+
+    blocked_log = next(
+        r for r in records if "run=run-rev-blocked-1" in r["message"] and "OUTSIDE_24H_WINDOW" in r["message"]
+    )
+    assert blocked_log["workspace_id"] == "iron-viet-fitness"
+    assert blocked_log["trace_id"] == "run-rev-blocked-1"
+
+
+# ---------------------------------------------------------------------------
+# 8. SseDeliveryWorker._commit_batch binds workspace_id per workspace
+# ---------------------------------------------------------------------------
+
+
+def test_sse_delivery_worker_commit_batch_binds_workspace_id_and_resets(capture_json_logs: io.StringIO):
+    from services.sse_delivery_worker import SseDeliveryWorker
+
+    test_logger = logging.getLogger("bizcare.test.sse_commit")
+    seen_notif_ws: list[tuple[str, str | None]] = []
+    seen_rev_ws: list[tuple[str, str | None]] = []
+
+    def _flush_notifs(ws: str, items: list[tuple[str, str]]) -> None:
+        seen_notif_ws.append((ws, workspace_id_var.get()))
+        test_logger.info("flushing %d notifs for %s", len(items), ws)
+        if ws == "ws-err":
+            raise RuntimeError("transient sqlite lock")
+
+    def _flush_reviews(ws: str, review_ids: list[str]) -> None:
+        seen_rev_ws.append((ws, workspace_id_var.get()))
+        test_logger.info("flushing %d reviews for %s", len(review_ids), ws)
+
+    worker = SseDeliveryWorker(
+        auto_start=False,
+        flush_notifications_fn=_flush_notifs,
+        flush_reviews_fn=_flush_reviews,
+    )
+    worker.enqueue_notification("ws-alpha", "s1", "n1")
+    worker.enqueue_notification("ws-err", "s2", "n2")
+    worker.enqueue_review("ws-beta", "r1")
+    assert worker.flush(timeout=2.0) is True
+
+    assert workspace_id_var.get() is None
+    assert seen_notif_ws == [("ws-alpha", "ws-alpha"), ("ws-err", "ws-err")]
+    assert seen_rev_ws == [("ws-beta", "ws-beta")]
+
+    records = _parse_json_lines(capture_json_logs)
+    alpha_log = next(r for r in records if r["message"] == "flushing 1 notifs for ws-alpha")
+    beta_log = next(r for r in records if r["message"] == "flushing 1 reviews for ws-beta")
+    err_log = next(r for r in records if "Failed to flush 1 notification delivery update(s)" in r["message"])
+    assert alpha_log["workspace_id"] == "ws-alpha"
+    assert beta_log["workspace_id"] == "ws-beta"
+    assert err_log["workspace_id"] == "ws-err"

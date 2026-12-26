@@ -284,19 +284,32 @@ def greeting_text(workspace_id: str) -> str:
     return f'{greeting} Khi cần gặp nhân viên, anh/chị nhắn "gặp nhân viên" để em ghi nhận yêu cầu ạ.'
 
 
-def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome | None:
-    """One customer message, start to end. Runs after the webhook has answered Meta (background task)."""
+def handle_event(
+    workspace_id: str,
+    event: InboundEvent,
+    orchestrator_for: OrchestratorFor,
+    *,
+    suppress_errors: bool = False,
+) -> SendOutcome | None:
+    """One customer message, start to end.
+
+    Unhandled exceptions propagate by default so durable queues (MessengerJobQueue)
+    can retry and route persistent failures to the dead-letter stream. Pass
+    ``suppress_errors=True`` for fire-and-forget BackgroundTasks fallbacks.
+    """
     ws_token = workspace_id_var.set(workspace_id)
     try:
         with _conversation_lock(f"{workspace_id}/{event.conversation_id}"):
             return _handle(workspace_id, event, orchestrator_for)
-    except Exception:  # a background task has nobody to report to but the log
+    except Exception:
         logger.exception(
             "Messenger message of %s in %s was not handled",
             event.conversation_id,
             workspace_id,
         )
-        return None
+        if suppress_errors:
+            return None
+        raise
     finally:
         workspace_id_var.reset(ws_token)
 
@@ -550,25 +563,30 @@ def _emit_send_log_and_trace(
     chars: int,
     at: str,
 ) -> None:
-    logger.log(
-        logging.INFO if outcome.sent else logging.WARNING,
-        "Messenger %s to …%s in %s (run=%s ref=%s latency_ms=%.1f): %s%s",
-        kind,
-        psid[-4:],
-        workspace_id,
-        run_id,
-        ref,
-        outcome.latency_ms,
-        outcome.status,
-        f" {outcome.reason}: {outcome.detail}" if outcome.reason else "",
-        extra={
-            "latency_ms": outcome.latency_ms,
-            "delivery_status": str(outcome.status),
-            "delivery_kind": str(kind),
-        },
-    )
-    if run_id:
-        _trace(workspace_id, psid, kind, outcome, run_id, chars, at)
+    trace_token = trace_id_var.set(run_id) if run_id else None
+    try:
+        logger.log(
+            logging.INFO if outcome.sent else logging.WARNING,
+            "Messenger %s to …%s in %s (run=%s ref=%s latency_ms=%.1f): %s%s",
+            kind,
+            psid[-4:],
+            workspace_id,
+            run_id,
+            ref,
+            outcome.latency_ms,
+            outcome.status,
+            f" {outcome.reason}: {outcome.detail}" if outcome.reason else "",
+            extra={
+                "latency_ms": outcome.latency_ms,
+                "delivery_status": str(outcome.status),
+                "delivery_kind": str(kind),
+            },
+        )
+        if run_id:
+            _trace(workspace_id, psid, kind, outcome, run_id, chars, at)
+    finally:
+        if trace_token is not None:
+            trace_id_var.reset(trace_token)
 
 
 def _record(
@@ -702,46 +720,57 @@ def deliver_review_updates(workspace_id: str, session_id: str, orchestrator: Any
 
     Outside the window nothing is sent: each reply is logged as blocked and stays undelivered.
     """
-    psid = psid_of(session_id)
-    if psid is None:
-        return []
-    last = _last_inbound(workspace_id, session_id)
-    if not messenger_window_open(last, datetime.now(UTC)):
-        if hasattr(orchestrator.reviews, "list_undelivered"):
-            waiting = orchestrator.reviews.list_undelivered(workspace_id, session_id)
-        else:
-            waiting = [
-                r
-                for r in orchestrator.reviews.list(workspace_id, None, 200)
-                if r.session_id == session_id and not r.delivered and r.status != "pending"
-            ]
-        blocked = SendOutcome(SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last))
-        _record_batch(
-            workspace_id,
-            psid,
-            SendKind.REVIEW_REPLY,
-            blocked,
-            [(review.run_id, review.review_id, len(review.final_reply or "")) for review in waiting],
-        )
-        return [blocked] * len(waiting)
-    page_id, token = fanpage.page_credentials(workspace_id)
-    creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
+    ws_token = workspace_id_var.set(workspace_id)
     try:
-        return [
-            send_text(
+        psid = psid_of(session_id)
+        if psid is None:
+            return []
+        last = _last_inbound(workspace_id, session_id)
+        if not messenger_window_open(last, datetime.now(UTC)):
+            if hasattr(orchestrator.reviews, "list_undelivered"):
+                waiting = orchestrator.reviews.list_undelivered(workspace_id, session_id)
+            else:
+                waiting = [
+                    r
+                    for r in orchestrator.reviews.list(workspace_id, None, 200)
+                    if r.session_id == session_id and not r.delivered and r.status != "pending"
+                ]
+            blocked = SendOutcome(SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last))
+            _record_batch(
                 workspace_id,
                 psid,
-                review.final_reply,
-                kind=SendKind.REVIEW_REPLY,
-                run_id=review.run_id,
-                ref=review.review_id,
-                last_inbound=last,
+                SendKind.REVIEW_REPLY,
+                blocked,
+                [(review.run_id, review.review_id, len(review.final_reply or "")) for review in waiting],
             )
-            for review in orchestrator.take_updates(session_id)
-            if review.final_reply
-        ]
+            return [blocked] * len(waiting)
+        page_id, token = fanpage.page_credentials(workspace_id)
+        creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
+        try:
+            outcomes: list[SendOutcome] = []
+            for review in orchestrator.take_updates(session_id):
+                if not review.final_reply:
+                    continue
+                trace_token = trace_id_var.set(review.run_id or None)
+                try:
+                    outcomes.append(
+                        send_text(
+                            workspace_id,
+                            psid,
+                            review.final_reply,
+                            kind=SendKind.REVIEW_REPLY,
+                            run_id=review.run_id,
+                            ref=review.review_id,
+                            last_inbound=last,
+                        )
+                    )
+                finally:
+                    trace_id_var.reset(trace_token)
+            return outcomes
+        finally:
+            _turn_credentials_var.reset(creds_token)
     finally:
-        _turn_credentials_var.reset(creds_token)
+        workspace_id_var.reset(ws_token)
 
 
 def deliver_notification(note: Notification, last_inbound: datetime | None) -> Notification:

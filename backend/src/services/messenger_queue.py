@@ -34,6 +34,7 @@ from typing import Any
 import valkey
 
 from core.config import get_settings
+from core.logging import request_id_var, trace_id_var, with_current_context, workspace_id_var
 from services import messenger
 from services.messenger import EventKind, InboundEvent, OrchestratorFor
 
@@ -54,7 +55,19 @@ class JobType(StrEnum):
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _compute_queue_wait_ms(enqueued_at: str) -> float | None:
+    if not enqueued_at:
+        return None
+    try:
+        enqueued_dt = datetime.fromisoformat(enqueued_at)
+    except ValueError:
+        return None
+    if enqueued_dt.tzinfo is None:
+        enqueued_dt = enqueued_dt.replace(tzinfo=UTC)
+    return max(0.0, round((datetime.now(UTC) - enqueued_dt).total_seconds() * 1000.0, 1))
 
 
 def _decode_str(value: Any) -> str:
@@ -89,6 +102,8 @@ class MessengerJob:
     review_id: str = ""
     attempt: int = 1
     enqueued_at: str = ""
+    request_id: str = ""
+    trace_id: str = ""
 
     @property
     def partition_key(self) -> str:
@@ -107,6 +122,8 @@ class MessengerJob:
             "review_id": self.review_id,
             "attempt": str(max(1, self.attempt)),
             "enqueued_at": self.enqueued_at or _now_iso(),
+            "request_id": self.request_id,
+            "trace_id": self.trace_id,
         }
 
     @classmethod
@@ -132,10 +149,21 @@ class MessengerJob:
             review_id=fields.get("review_id", ""),
             attempt=attempt,
             enqueued_at=fields.get("enqueued_at", ""),
+            request_id=fields.get("request_id", "").strip(),
+            trace_id=fields.get("trace_id", "").strip(),
         )
 
     @classmethod
-    def for_webhook_event(cls, workspace_id: str, event: InboundEvent) -> MessengerJob:
+    def for_webhook_event(
+        cls,
+        workspace_id: str,
+        event: InboundEvent,
+        *,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> MessengerJob:
+        resolved_request_id = (request_id if request_id is not None else request_id_var.get()) or ""
+        resolved_trace_id = (trace_id if trace_id is not None else trace_id_var.get()) or ""
         return cls(
             job_type=JobType.WEBHOOK_EVENT,
             workspace_id=workspace_id,
@@ -146,17 +174,45 @@ class MessengerJob:
             text=event.text,
             mid=event.mid,
             enqueued_at=_now_iso(),
+            request_id=resolved_request_id,
+            trace_id=resolved_trace_id,
         )
 
     @classmethod
-    def for_review_delivery(cls, workspace_id: str, session_id: str, review_id: str = "") -> MessengerJob:
+    def for_review_delivery(
+        cls,
+        workspace_id: str,
+        session_id: str,
+        review_id: str = "",
+        *,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> MessengerJob:
+        resolved_request_id = (request_id if request_id is not None else request_id_var.get()) or ""
+        resolved_trace_id = (trace_id if trace_id is not None else trace_id_var.get()) or ""
         return cls(
             job_type=JobType.REVIEW_DELIVERY,
             workspace_id=workspace_id,
             conversation_id=session_id,
             review_id=review_id,
             enqueued_at=_now_iso(),
+            request_id=resolved_request_id,
+            trace_id=resolved_trace_id,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MessengerQueueStats:
+    """Thread-safe snapshot of MessengerJobQueue runtime counters."""
+
+    mode: str
+    running: bool
+    enqueued: int
+    succeeded: int
+    retried: int
+    dead_lettered: int
+    dropped: int
+    pending: int
 
 
 @dataclass
@@ -224,6 +280,11 @@ class MessengerJobQueue:
         self._active_keys: set[str] = set()
         self._pending_count = 0
         self._in_flight_entries: set[str] = set()
+        self._enqueued_count = 0
+        self._succeeded_count = 0
+        self._retried_count = 0
+        self._dead_lettered_count = 0
+        self._dropped_count = 0
 
         self._executor: ThreadPoolExecutor | None = None
         self._stop_event = threading.Event()
@@ -278,6 +339,20 @@ class MessengerJobQueue:
     @property
     def group_name(self) -> str:
         return self._group_name
+
+    def stats(self) -> MessengerQueueStats:
+        """Return a thread-safe in-memory snapshot of queue runtime counters."""
+        with self._state_lock:
+            return MessengerQueueStats(
+                mode=str(self._mode),
+                running=self._running,
+                enqueued=self._enqueued_count,
+                succeeded=self._succeeded_count,
+                retried=self._retried_count,
+                dead_lettered=self._dead_lettered_count,
+                dropped=self._dropped_count,
+                pending=self._pending_count,
+            )
 
     def start_sync(self) -> None:
         """Start the worker pool and, if Valkey is configured and reachable, the Stream consumer."""
@@ -458,11 +533,21 @@ class MessengerJobQueue:
         items: list[tuple[str, InboundEvent]],
         *,
         orchestrator_for: OrchestratorFor | None = None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
     ) -> int:
         """Enqueue a batch of accepted Messenger webhook events. Returns count enqueued."""
         if not items:
             return 0
-        jobs = [MessengerJob.for_webhook_event(workspace_id, event) for workspace_id, event in items]
+        jobs = [
+            MessengerJob.for_webhook_event(
+                workspace_id,
+                event,
+                request_id=request_id,
+                trace_id=trace_id,
+            )
+            for workspace_id, event in items
+        ]
         return self._enqueue_jobs(jobs, orchestrator_for=orchestrator_for)
 
     def enqueue_review_delivery(
@@ -472,9 +557,17 @@ class MessengerJobQueue:
         *,
         review_id: str = "",
         orchestrator_for: OrchestratorFor | None = None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
     ) -> bool:
         """Enqueue an async Messenger staff review delivery job."""
-        job = MessengerJob.for_review_delivery(workspace_id, session_id, review_id=review_id)
+        job = MessengerJob.for_review_delivery(
+            workspace_id,
+            session_id,
+            review_id=review_id,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
         return self._enqueue_jobs([job], orchestrator_for=orchestrator_for) == 1
 
     def _enqueue_jobs(
@@ -494,6 +587,8 @@ class MessengerJobQueue:
                     for job in jobs:
                         pipe.xadd(self._stream_key, job.to_stream_fields())
                     pipe.execute()
+                with self._state_lock:
+                    self._enqueued_count += len(jobs)
                 return len(jobs)
             except Exception as exc:  # fail open to bounded in-process worker pool
                 logger.warning(
@@ -507,6 +602,9 @@ class MessengerJobQueue:
         for job in jobs:
             if self._submit_local(_QueuedWork(job=job, orchestrator_for=orchestrator_for), enforce_bound=True):
                 accepted += 1
+        if accepted:
+            with self._state_lock:
+                self._enqueued_count += accepted
         return accepted
 
     # ------------------------------------------------------------------ per-conversation FIFO mailbox
@@ -514,6 +612,8 @@ class MessengerJobQueue:
         key = work.job.partition_key
         with self._state_lock:
             if not self._running or self._stopping or self._executor is None:
+                if enforce_bound:
+                    self._dropped_count += 1
                 return False
             if work.entry_id is not None:
                 if work.entry_id in self._in_flight_entries:
@@ -522,6 +622,7 @@ class MessengerJobQueue:
             if enforce_bound and self._pending_count >= self._max_in_process_jobs:
                 if work.entry_id is not None:
                     self._in_flight_entries.discard(work.entry_id)
+                self._dropped_count += 1
                 logger.warning(
                     "In-process Messenger queue full (%d/%d); dropping job for %s",
                     self._pending_count,
@@ -541,7 +642,7 @@ class MessengerJobQueue:
             executor = self._executor
 
         if should_spawn:
-            executor.submit(self._drain_key, key)
+            executor.submit(with_current_context(self._drain_key, key))
         return True
 
     def _drain_key(self, key: str) -> None:
@@ -568,36 +669,80 @@ class MessengerJobQueue:
     def _execute_work(self, work: _QueuedWork) -> None:
         job = work.job
         orch_for = work.orchestrator_for or self._orchestrator_for
+        attempt = max(work.delivery_count, job.attempt)
+        queue_wait_ms = _compute_queue_wait_ms(job.enqueued_at)
+        started = time.perf_counter()
+
+        req_token = request_id_var.set(job.request_id or None)
+        ws_token = workspace_id_var.set(job.workspace_id or None)
+        trace_token = trace_id_var.set(job.trace_id or None)
         try:
-            if job.job_type == JobType.WEBHOOK_EVENT:
-                event = InboundEvent(
-                    page_id=job.page_id,
-                    psid=job.psid,
-                    kind=EventKind(job.kind),
-                    text=job.text,
-                    mid=job.mid,
+            try:
+                if job.job_type == JobType.WEBHOOK_EVENT:
+                    event = InboundEvent(
+                        page_id=job.page_id,
+                        psid=job.psid,
+                        kind=EventKind(job.kind),
+                        text=job.text,
+                        mid=job.mid,
+                    )
+                    self._webhook_handler(job.workspace_id, event, orch_for)
+                elif job.job_type == JobType.REVIEW_DELIVERY:
+                    orchestrator = orch_for(job.workspace_id)
+                    self._review_handler(job.workspace_id, job.conversation_id, orchestrator)
+                else:
+                    raise ValueError(f"Unsupported Messenger job type: {job.job_type}")
+            except Exception as exc:  # retry or dead-letter without crashing worker thread
+                exec_duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                logger.exception(
+                    "Messenger queue job failed (type=%s workspace=%s conversation=%s entry_id=%s attempt=%d "
+                    "queue_wait_ms=%s exec_duration_ms=%.1f)",
+                    job.job_type,
+                    job.workspace_id,
+                    job.conversation_id,
+                    work.entry_id,
+                    attempt,
+                    queue_wait_ms,
+                    exec_duration_ms,
+                    extra={
+                        "job_type": str(job.job_type),
+                        "entry_id": work.entry_id,
+                        "attempt": attempt,
+                        "queue_wait_ms": queue_wait_ms,
+                        "exec_duration_ms": exec_duration_ms,
+                    },
                 )
-                self._webhook_handler(job.workspace_id, event, orch_for)
-            elif job.job_type == JobType.REVIEW_DELIVERY:
-                orchestrator = orch_for(job.workspace_id)
-                self._review_handler(job.workspace_id, job.conversation_id, orchestrator)
-            else:
-                raise ValueError(f"Unsupported Messenger job type: {job.job_type}")
-        except Exception as exc:  # retry or dead-letter without crashing worker thread
-            logger.exception(
-                "Messenger queue job failed (type=%s workspace=%s conversation=%s entry_id=%s attempt=%d)",
+                if work.entry_id is not None:
+                    self._handle_valkey_failure(work, exc)
+                return
+
+            exec_duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            with self._state_lock:
+                self._succeeded_count += 1
+            if work.entry_id is not None:
+                self._ack(work.entry_id)
+            logger.info(
+                "Messenger queue job completed (type=%s workspace=%s conversation=%s entry_id=%s attempt=%d "
+                "queue_wait_ms=%s exec_duration_ms=%.1f)",
                 job.job_type,
                 job.workspace_id,
                 job.conversation_id,
                 work.entry_id,
-                max(work.delivery_count, job.attempt),
+                attempt,
+                queue_wait_ms,
+                exec_duration_ms,
+                extra={
+                    "job_type": str(job.job_type),
+                    "entry_id": work.entry_id,
+                    "attempt": attempt,
+                    "queue_wait_ms": queue_wait_ms,
+                    "exec_duration_ms": exec_duration_ms,
+                },
             )
-            if work.entry_id is not None:
-                self._handle_valkey_failure(work, exc)
-            return
-
-        if work.entry_id is not None:
-            self._ack(work.entry_id)
+        finally:
+            trace_id_var.reset(trace_token)
+            workspace_id_var.reset(ws_token)
+            request_id_var.reset(req_token)
 
     # ------------------------------------------------------------------ Valkey consumer loop & recovery
     def _consume_loop(self) -> None:
@@ -797,6 +942,8 @@ class MessengerJobQueue:
             pipe.xadd(self._stream_key, retried.to_stream_fields())
             pipe.xack(self._stream_key, self._group_name, work.entry_id)
             pipe.execute()
+            with self._state_lock:
+                self._retried_count += 1
         except Exception as retry_exc:  # leave unacked for pending recovery if re-enqueue fails
             logger.warning(
                 "Failed to re-enqueue Messenger job %s (attempt %d/%d): %s",
@@ -829,6 +976,8 @@ class MessengerJobQueue:
         dlq_fields["failed_at"] = _now_iso()
         try:
             client.xadd(self._dlq_stream_key, dlq_fields)
+            with self._state_lock:
+                self._dead_lettered_count += 1
             logger.warning(
                 "Dead-lettered Messenger job %s to %s after %d attempt(s) (%s)",
                 entry_id,
