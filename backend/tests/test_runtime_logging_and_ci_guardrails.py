@@ -505,3 +505,180 @@ def test_ci_logging_guardrails_passes_on_repo_and_flags_regressions(tmp_path: Pa
         encoding="utf-8",
     )
     assert mod.check_broad_except_file(good_exc, root=tmp_path) == []
+
+
+def test_ci_guardrails_flags_zero_log_broad_except_and_supports_opt_out_pragma(tmp_path: Path):
+    mod = _load_guardrail_module()
+
+    # Zero-log broad except returning a fallback value -> fails
+    silent_fallback = tmp_path / "silent_fallback.py"
+    silent_fallback.write_text(
+        "def load_value():\n    try:\n        return 1 / 0\n    except Exception:\n        return 'fallback'\n",
+        encoding="utf-8",
+    )
+    findings = mod.check_broad_except_file(silent_fallback, root=tmp_path)
+    assert len(findings) == 1
+    assert "neither logs nor re-raises" in findings[0].message
+
+    # Pragma without a reason must NOT suppress the violation
+    missing_reason = tmp_path / "missing_reason.py"
+    missing_reason.write_text(
+        "def load_value():\n"
+        "    try:\n"
+        "        return 1 / 0\n"
+        "    except Exception:  # logging-guardrail: ignore[broad-except]\n"
+        "        return 'fallback'\n",
+        encoding="utf-8",
+    )
+    assert len(mod.check_broad_except_file(missing_reason, root=tmp_path)) == 1
+
+    # Inline pragma with reason on except line and comment line inside handler -> passes
+    opted_out = tmp_path / "opted_out.py"
+    opted_out.write_text(
+        "def f():\n"
+        "    try:\n"
+        "        return 1 / 0\n"
+        "    except Exception:  # noqa: BLE001 - logging-guardrail: ignore[broad-except]: intentional fallback\n"
+        "        return 'fallback'\n"
+        "def g():\n"
+        "    try:\n"
+        "        return 1 / 0\n"
+        "    except Exception:  # noqa: BLE001\n"
+        "        # logging-guardrail: ignore[broad-except]: delegated to helper\n"
+        "        return 'delegated'\n",
+        encoding="utf-8",
+    )
+    assert mod.check_broad_except_file(opted_out, root=tmp_path) == []
+
+    # core/logging.py remains exempt from broad-except checks
+    core_dir = tmp_path / "core"
+    core_dir.mkdir()
+    logging_file = core_dir / "logging.py"
+    logging_file.write_text(
+        "def safe():\n    try:\n        return 1 / 0\n    except Exception:\n        return None\n",
+        encoding="utf-8",
+    )
+    assert mod.check_broad_except_file(logging_file, root=tmp_path) == []
+
+
+def test_ci_guardrails_flags_discarded_gather_and_supports_opt_out_pragma(tmp_path: Path):
+    mod = _load_guardrail_module()
+
+    # Bare await asyncio.gather(..., return_exceptions=True) -> fails
+    bad_gather = tmp_path / "bad_gather.py"
+    bad_gather.write_text(
+        "import asyncio\nasync def run(tasks):\n    await asyncio.gather(*tasks, return_exceptions=True)\n",
+        encoding="utf-8",
+    )
+    findings = mod.check_discarded_gather_file(bad_gather, root=tmp_path)
+    assert len(findings) == 1
+    assert "return_exceptions=True" in findings[0].message
+
+    # Assigning to _ also discards exceptions -> fails
+    underscore_gather = tmp_path / "underscore_gather.py"
+    underscore_gather.write_text(
+        "import asyncio\nasync def run(tasks):\n    _ = await asyncio.gather(*tasks, return_exceptions=True)\n",
+        encoding="utf-8",
+    )
+    assert len(mod.check_discarded_gather_file(underscore_gather, root=tmp_path)) == 1
+
+    # Pragma without a reason must NOT suppress the violation
+    no_reason_gather = tmp_path / "no_reason_gather.py"
+    no_reason_gather.write_text(
+        "import asyncio\n"
+        "async def run(tasks):\n"
+        "    await asyncio.gather(*tasks, return_exceptions=True)  # logging-guardrail: ignore[discarded-gather]\n",
+        encoding="utf-8",
+    )
+    assert len(mod.check_discarded_gather_file(no_reason_gather, root=tmp_path)) == 1
+
+    # Inspected result, non-return_exceptions gather, and justified opt-out pragma -> pass
+    good_gather = tmp_path / "good_gather.py"
+    good_gather.write_text(
+        "import asyncio\n"
+        "async def run(tasks):\n"
+        "    results = await asyncio.gather(*tasks, return_exceptions=True)\n"
+        "    await asyncio.gather(*tasks)\n"
+        "    await asyncio.gather(\n"
+        "        *tasks,\n"
+        "        return_exceptions=True,\n"
+        "    )  # logging-guardrail: ignore[discarded-gather]: shutting down cancelled tasks\n"
+        "    return results\n",
+        encoding="utf-8",
+    )
+    assert mod.check_discarded_gather_file(good_gather, root=tmp_path) == []
+
+
+def test_auth_session_cache_and_business_name_fallbacks_emit_warning_with_exc_info(
+    caplog: pytest.LogCaptureFixture,
+):
+    from agents.uc02_faq.agent import _business_name
+
+    with (
+        patch("services.auth.get_settings", side_effect=RuntimeError("valkey config unavailable")),
+        caplog.at_level(logging.WARNING, logger="services.auth"),
+    ):
+        caplog.clear()
+        cache = AuthService._build_default_session_cache()
+    assert cache.enabled is False
+    assert any("Failed to initialize default AuthSessionCache" in r.getMessage() and r.exc_info for r in caplog.records)
+
+    with (
+        patch("agents.uc01_intent_extraction.tenant.load_profile", side_effect=RuntimeError("profile store down")),
+        caplog.at_level(logging.WARNING, logger="agents.uc02_faq.agent"),
+    ):
+        caplog.clear()
+        name = _business_name("ws-fallback-test")
+    assert name == "ws-fallback-test"
+    assert any(
+        "ws-fallback-test" in r.getMessage() and "Failed to load tenant profile" in r.getMessage() and r.exc_info
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_ingest_directory_logs_child_task_exceptions_and_reports_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    from services.knowledge.schemas import OperationStatus
+    from services.knowledge.service import KnowledgeService
+
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+
+    ws_id = "ws-dir-child-fail"
+    ingest_dir = tmp_path / ws_id / "docs"
+    ingest_dir.mkdir(parents=True)
+    (ingest_dir / "ok.md").write_text("# OK\n\nValid content.\n", encoding="utf-8")
+    (ingest_dir / "boom.md").write_text("# Boom\n\nTriggers child error.\n", encoding="utf-8")
+
+    mock_pipeline = MagicMock()
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    def _ingest_side_effect(file_path: Path, *args, **kwargs):
+        if file_path.name == "boom.md":
+            raise RuntimeError("simulated child ingestion crash")
+        return MagicMock()
+
+    mock_pipeline.ingest.side_effect = _ingest_side_effect
+
+    with caplog.at_level(logging.ERROR, logger="services.knowledge.service"):
+        caplog.clear()
+        async with KnowledgeService(pipeline=mock_pipeline) as service:
+            handle = await service.ingest_directory(ws_id, ingest_dir, actor="tester")
+            terminal_event = None
+            for _ in range(200):
+                ev = service.get_operation(handle.op_id)
+                if ev is not None and ev.status in (OperationStatus.SUCCEEDED, OperationStatus.FAILED):
+                    terminal_event = ev
+                    break
+                await asyncio.sleep(0.01)
+
+    assert terminal_event is not None
+    assert terminal_event.status == OperationStatus.FAILED
+    assert terminal_event.error is not None
+    assert any(handle.op_id in r.getMessage() and "boom.md" in r.getMessage() and r.exc_info for r in caplog.records)

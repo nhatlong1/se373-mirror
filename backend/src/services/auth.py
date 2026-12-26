@@ -190,7 +190,11 @@ class AuthService:
                 cache_ttl_seconds=settings.auth_session_cache_ttl_seconds,
                 socket_timeout_seconds=settings.valkey_socket_timeout_seconds,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
+            logger.warning(
+                "Failed to initialize default AuthSessionCache; falling back to disabled session cache",
+                exc_info=True,
+            )
             return AuthSessionCache(client=None)
 
     def _should_seed_fixtures(self) -> bool:

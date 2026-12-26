@@ -12,11 +12,14 @@ from security.constants import SensitiveDataType
 from security.hook import (
     PiiSecurityHook,
     get_security_hook,
+    mask_for_audit,
     mask_for_checkpoint,
+    mask_for_dlq,
     mask_for_log,
     mask_for_memory,
     mask_for_profile,
     mask_for_trace,
+    pseudonymize_audit_customer_id,
 )
 from security.pii_mask import (
     mask_sensitive_payload,
@@ -28,12 +31,15 @@ __all__ = [
     "PiiSecurityHook",
     "SensitiveDataType",
     "get_security_hook",
+    "mask_for_audit",
     "mask_for_checkpoint",
+    "mask_for_dlq",
     "mask_for_log",
     "mask_for_memory",
     "mask_for_profile",
     "mask_for_trace",
     "mask_sensitive_payload",
     "mask_text_comprehensive",
+    "pseudonymize_audit_customer_id",
     "scan_for_unmasked_sensitive_data",
 ]

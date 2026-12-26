@@ -19,6 +19,7 @@ def _bootstrap_logging() -> None:
     try:
         settings = get_settings()
     except Exception:  # noqa: BLE001 - fall back to env vars if settings validation fails at import time
+        # logging-guardrail: ignore[broad-except]: logging is not yet initialized; fall back to env vars
         app_env = (os.getenv("APP_ENV") or "development").strip().lower()
         raw_debug = (os.getenv("APP_DEBUG") or os.getenv("DEBUG") or "").strip().lower()
         debug = raw_debug in ("1", "true", "yes", "on")
@@ -114,6 +115,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             auth_coro = asyncio.to_thread(verify_langfuse_auth)
         auth_verified = bool(await asyncio.wait_for(auth_coro, timeout=STARTUP_AUTH_TIMEOUT_SECONDS))
     except Exception as exc:  # noqa: BLE001 - telemetry startup check must never block app boot
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_startup_auth_failure
         record_langfuse_startup_auth_failure(exc, generation=auth_generation)
     else:
         complete_langfuse_auth_check(auth_verified, generation=auth_generation)

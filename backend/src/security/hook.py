@@ -8,6 +8,7 @@ Enforces BizCare §4.2:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Literal
 
@@ -24,7 +25,7 @@ from security.pii_mask import (
     mask_text_local,
 )
 
-PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
+PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile", "audit", "dlq"]
 
 # Structured trace identifiers that must never be corrupted into [TÀI KHOẢN]/[CCCD]
 # when sanitizing trace payloads for persistence.
@@ -96,6 +97,22 @@ def mask_profile_value(value: Any) -> Any:
     return masked
 
 
+def pseudonymize_audit_customer_id(customer_id: str, *, workspace_id: str | None = None) -> str:
+    """Deterministically pseudonymize a customer identifier per workspace for audit log correlation.
+
+    Produces underscore-delimited 4-hex-char groups (`cust_xxxx_xxxx_xxxx_xxxx`) so the token
+    never exposes the raw phone number and never collides with numeric CCCD/card audit patterns.
+    """
+    clean_ws = (workspace_id or "default").strip()
+    clean_cid = (customer_id or "").strip()
+    if not clean_cid:
+        return ""
+    if clean_cid.startswith("cust_") and len(clean_cid) == 24:
+        return clean_cid
+    digest = hashlib.sha256(f"{clean_ws}:{clean_cid}".encode()).hexdigest()[:16]
+    return f"cust_{digest[0:4]}_{digest[4:8]}_{digest[8:12]}_{digest[12:16]}"
+
+
 class PiiSecurityHook:
     """Central interceptor ensuring zero unmasked PII reaches disk or storage."""
 
@@ -126,6 +143,28 @@ class PiiSecurityHook:
         if target == "log":
             if isinstance(payload, str):
                 return mask_text_local(payload, workspace_id=workspace_id)
+            return mask_payload_local(payload, workspace_id=workspace_id)
+
+        if target == "dlq":
+            if isinstance(payload, str):
+                return mask_text_local(payload, workspace_id=workspace_id)
+            return mask_payload_local(payload, workspace_id=workspace_id)
+
+        if target == "audit":
+            if isinstance(payload, str):
+                return mask_text_local(payload, workspace_id=workspace_id)
+            if isinstance(payload, dict):
+                effective_ws = workspace_id
+                if not effective_ws and isinstance(payload.get("workspace_id"), str):
+                    effective_ws = payload["workspace_id"].strip() or None
+                raw_customer_id = payload.get("customer_id")
+                cleaned = mask_payload_local(payload, workspace_id=effective_ws)
+                if isinstance(raw_customer_id, str) and raw_customer_id.strip():
+                    cleaned["customer_id"] = pseudonymize_audit_customer_id(
+                        raw_customer_id,
+                        workspace_id=effective_ws,
+                    )
+                return cleaned
             return mask_payload_local(payload, workspace_id=workspace_id)
 
         _logger.debug(
@@ -206,3 +245,13 @@ def mask_for_log(payload: Any) -> Any:
 def mask_for_profile(payload: Any) -> Any:
     """Centralized sanitization for writing to customer profile store (UC-06)."""
     return get_security_hook().sanitize(payload, "profile")
+
+
+def mask_for_audit(payload: Any, *, workspace_id: str | None = None) -> Any:
+    """Centralized fast local sanitization and customer_id pseudonymization for audit logs."""
+    return get_security_hook().sanitize(payload, "audit", workspace_id=workspace_id)
+
+
+def mask_for_dlq(payload: Any, *, workspace_id: str | None = None) -> Any:
+    """Centralized fast local sanitization for dead-letter queue payloads."""
+    return get_security_hook().sanitize(payload, "dlq", workspace_id=workspace_id)

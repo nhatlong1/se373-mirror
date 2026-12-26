@@ -1,4 +1,4 @@
-import type { RunStatus, TraceFlag } from "@/types/portalConfig";
+import type { MessengerSendStatus, RunStatus, TraceFlag } from "@/types/portalConfig";
 
 /** Friendly, user-facing names for internal codes that must never be shown raw on the UI. */
 
@@ -119,7 +119,52 @@ export function workspaceLabel(id?: string | null): string {
   return WORKSPACE_LABELS[id] ?? "Doanh nghiệp đang chọn";
 }
 
+export interface DeliveryStatusMeta {
+  state: "ok" | "warn" | "fail" | "na";
+  label: string;
+}
+
+export const DELIVERY_STATUS_META: Record<MessengerSendStatus, { state: "ok" | "warn" | "fail"; label: string }> = {
+  sent: { state: "ok", label: "Đã gửi" },
+  blocked: { state: "warn", label: "Bị chặn" },
+  failed: { state: "fail", label: "Gửi lỗi" },
+};
+
+export function getDeliveryStatusMeta(status?: string | null): DeliveryStatusMeta {
+  const key = (status ?? "").trim().toLowerCase() as MessengerSendStatus;
+  if (key && key in DELIVERY_STATUS_META) {
+    return DELIVERY_STATUS_META[key];
+  }
+  return { state: "na", label: "Không xác định" };
+}
+
+export const DELIVERY_KIND_LABELS: Record<string, string> = {
+  greeting: "Lời chào",
+  reply: "Trả lời tự động",
+  review_reply: "Trả lời sau duyệt",
+  ticket_update: "Cập nhật ticket",
+  notice: "Thông báo",
+  manual: "Nhân viên gửi",
+};
+
+export function getDeliveryKindLabel(kind?: string | null): string {
+  const key = (kind ?? "").trim().toLowerCase();
+  if (!key) return "Tin nhắn";
+  return DELIVERY_KIND_LABELS[key] ?? "Tin nhắn";
+}
+
 export const SEND_REASON_LABELS: Record<string, string> = {
   OUTSIDE_24H_WINDOW: "Ngoài 24 giờ",
+  PAGE_NOT_CONNECTED: "Chưa kết nối fanpage",
+  NO_PAGE_TOKEN: "Thiếu mã truy cập trang",
+  GRAPH_ERROR: "Lỗi Meta Graph API",
+  NETWORK_ERROR: "Lỗi kết nối mạng",
+  EMPTY_TEXT: "Nội dung trống",
   NO_CONVERSATION: "Không có hội thoại",
 };
+
+export function getSendReasonLabel(reason?: string | null): string | null {
+  const key = (reason ?? "").trim().toUpperCase();
+  if (!key) return null;
+  return SEND_REASON_LABELS[key] ?? "Lỗi gửi tin nhắn";
+}

@@ -305,30 +305,131 @@ def _mask_dict_value_by_key(key_lower: str, value: Any) -> str | None:
     return None
 
 
-def mask_payload_local(data: Any, *, workspace_id: str | None = None) -> Any:
-    """Recursively mask sensitive keys and text values locally without remote network calls."""
+def mask_payload_local(
+    data: Any,
+    *,
+    workspace_id: str | None = None,
+    preserve_verified_phone: bool = False,
+) -> Any:
+    """Recursively mask sensitive keys, text values, and LangChain messages locally without remote network calls."""
     if isinstance(data, str):
         return mask_text_local(data, workspace_id=workspace_id)
 
+    if isinstance(data, BaseMessage):
+        if isinstance(data, SystemMessage) and not _should_mask_system_message(data):
+            return data
+
+        content_str = str(data.content) if data.content else ""
+        masked_content = mask_text_local(content_str, workspace_id=workspace_id) if content_str else ""
+        masked_additional_kwargs = mask_payload_local(
+            data.additional_kwargs or {},
+            workspace_id=workspace_id,
+            preserve_verified_phone=preserve_verified_phone,
+        )
+
+        if isinstance(data, HumanMessage):
+            return HumanMessage(
+                content=masked_content,
+                additional_kwargs=masked_additional_kwargs,
+                id=data.id,
+            )
+        if isinstance(data, AIMessage):
+            clean_tool_calls = []
+            for tc in getattr(data, "tool_calls", []) or []:
+                clean_tc = dict(tc)
+                clean_tc["args"] = mask_payload_local(
+                    clean_tc.get("args", {}),
+                    workspace_id=workspace_id,
+                    preserve_verified_phone=preserve_verified_phone,
+                )
+                clean_tool_calls.append(clean_tc)
+            return AIMessage(
+                content=masked_content,
+                additional_kwargs=masked_additional_kwargs,
+                tool_calls=clean_tool_calls,
+                id=data.id,
+            )
+        if isinstance(data, ToolMessage):
+            return ToolMessage(
+                content=masked_content,
+                tool_call_id=data.tool_call_id,
+                additional_kwargs=masked_additional_kwargs,
+                id=data.id,
+            )
+        return type(data)(
+            content=masked_content,
+            additional_kwargs=masked_additional_kwargs,
+            id=data.id,
+        )
+
     if isinstance(data, dict):
+        effective_ws = workspace_id
+        if not effective_ws:
+            raw_ws = data.get("workspace_id")
+            if isinstance(raw_ws, str) and raw_ws.strip():
+                effective_ws = raw_ws.strip()
+
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
+            if preserve_verified_phone and key_lower == "verified_info" and isinstance(v, dict):
+                cleaned_vi: dict[str, Any] = {}
+                for vi_k, vi_v in v.items():
+                    vi_k_lower = str(vi_k).lower().strip()
+                    if "phone" in vi_k_lower and vi_k_lower != "phone_masked":
+                        cleaned_vi[vi_k] = str(vi_v)
+                    else:
+                        redacted_vi = _mask_dict_value_by_key(vi_k_lower, vi_v)
+                        if redacted_vi is not None:
+                            cleaned_vi[vi_k] = redacted_vi
+                        else:
+                            cleaned_vi[vi_k] = mask_payload_local(
+                                vi_v,
+                                workspace_id=effective_ws,
+                                preserve_verified_phone=False,
+                            )
+                cleaned[k] = cleaned_vi
+                continue
             redacted = _mask_dict_value_by_key(key_lower, v)
             if redacted is not None:
                 cleaned[k] = redacted
             else:
-                cleaned[k] = mask_payload_local(v, workspace_id=workspace_id)
+                cleaned[k] = mask_payload_local(
+                    v,
+                    workspace_id=effective_ws,
+                    preserve_verified_phone=preserve_verified_phone,
+                )
         return cleaned
 
     if isinstance(data, list):
-        return [mask_payload_local(item, workspace_id=workspace_id) for item in data]
+        return [
+            mask_payload_local(
+                item,
+                workspace_id=workspace_id,
+                preserve_verified_phone=preserve_verified_phone,
+            )
+            for item in data
+        ]
 
     if isinstance(data, tuple):
-        return tuple(mask_payload_local(item, workspace_id=workspace_id) for item in data)
+        return tuple(
+            mask_payload_local(
+                item,
+                workspace_id=workspace_id,
+                preserve_verified_phone=preserve_verified_phone,
+            )
+            for item in data
+        )
 
     if isinstance(data, set):
-        return {mask_payload_local(item, workspace_id=workspace_id) for item in data}
+        return {
+            mask_payload_local(
+                item,
+                workspace_id=workspace_id,
+                preserve_verified_phone=preserve_verified_phone,
+            )
+            for item in data
+        }
 
     return data
 

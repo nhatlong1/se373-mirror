@@ -976,6 +976,7 @@ class KnowledgeEmbedder:
                 try:
                     batch_results[batch_idx] = future.result()
                 except BaseException as exc:  # noqa: BLE001 - captured and re-raised after cancelling pending futures
+                    # logging-guardrail: ignore[broad-except]: captured in first_exc and re-raised after shutdown
                     cancel_event.set()
                     if first_exc is None:
                         first_exc = exc

@@ -17,10 +17,12 @@ import {
   REVIEW_RULE_LABELS,
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
-  SEND_REASON_LABELS,
   SEVERITY_LABELS,
+  getDeliveryKindLabel,
+  getDeliveryStatusMeta,
   getReviewIntentLabel,
   getRunStatusMeta,
+  getSendReasonLabel,
   getToolResultStatusLabel,
   skillLabel,
   toolLabel,
@@ -278,21 +280,6 @@ const DELIVERY_LABEL: Record<string, string> = {
   sent: "đã gửi",
   blocked: "bị chặn (ngoài 24 giờ)",
   failed: "lỗi",
-};
-
-const DELIVERY_STATUS_META: Record<string, { state: "ok" | "warn" | "fail"; label: string }> = {
-  sent: { state: "ok", label: "Đã gửi" },
-  blocked: { state: "warn", label: "Bị chặn" },
-  failed: { state: "fail", label: "Gửi lỗi" },
-};
-
-const DELIVERY_KIND_LABELS: Record<string, string> = {
-  greeting: "Lời chào",
-  reply: "Trả lời tự động",
-  review_reply: "Trả lời sau duyệt",
-  ticket_update: "Cập nhật ticket",
-  notice: "Thông báo",
-  manual: "Nhân viên gửi",
 };
 
 export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }) {
@@ -602,9 +589,9 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
         <Section title="Gửi qua Messenger" badge={`${deliveries.length}`}>
           <ul className="space-y-2">
             {deliveries.map((d, i) => {
-              const statusMeta = DELIVERY_STATUS_META[d.status] ?? { state: "na" as const, label: d.status };
-              const kindLabel = d.kind ? (DELIVERY_KIND_LABELS[d.kind] ?? d.kind) : "Tin nhắn";
-              const reasonLabel = d.reason ? (SEND_REASON_LABELS[d.reason] ?? d.reason) : null;
+              const statusMeta = getDeliveryStatusMeta(d.status);
+              const kindLabel = getDeliveryKindLabel(d.kind);
+              const reasonLabel = getSendReasonLabel(d.reason);
               const messageIds = d.message_ids ?? [];
               return (
                 <li

@@ -20,6 +20,11 @@ def _to_run_uuid(run_id: str) -> uuid.UUID:
         return uuid.uuid5(uuid.NAMESPACE_URL, f"bizcare:{run_id}")
 
 
+def run_id_to_langfuse_trace_id(run_id: str) -> str:
+    """Convert any string run_id to a deterministic 32-character hex Langfuse trace ID."""
+    return _to_run_uuid(run_id).hex
+
+
 def extract_callbacks(config: Mapping[str, Any] | Any | None) -> list[Any]:
     """Return a flat list of callback handlers from a RunnableConfig, CallbackManager, or list."""
     if config is None:

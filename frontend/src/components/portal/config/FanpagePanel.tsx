@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import { getDeliveryKindLabel, getDeliveryStatusMeta, getSendReasonLabel } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
+import { cn } from "@/utils";
 import { ErrorRetryState, Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 
@@ -26,19 +29,38 @@ function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   );
 }
 
-function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
+function Step({
+  n,
+  title,
+  action,
+  children,
+}: {
+  n: number;
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex gap-4">
       <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-edgeHair bg-surface-subtle text-xs font-semibold text-ink-soft tabular-nums">{n}</div>
       <div className="flex-1 min-w-0 pb-6 border-b border-edgeHair last:border-0">
-        <h3 className="text-sm font-semibold text-ink mb-3">{title}</h3>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-ink">{title}</h3>
+          {action}
+        </div>
         {children}
       </div>
     </div>
   );
 }
 
-export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
+export function FanpagePanel({
+  workspaceId,
+  onOpenTraceRun,
+}: {
+  workspaceId: string;
+  onOpenTraceRun?: (runId: string) => void;
+}) {
   const [view, setView] = useState<FanpageView | null>(null);
   const [pageId, setPageId] = useState("");
   const [pageName, setPageName] = useState("");
@@ -198,6 +220,17 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     });
 
   const testWebhook = () => run("selftest", async () => setSelfTest(await portalConfigService.selfTestWebhook(workspaceId)));
+
+  const refreshTelemetry = () =>
+    run("refresh", async () => {
+      const reqId = ++reqSeqRef.current;
+      const v = await portalConfigService.getFanpage(workspaceId);
+      if (reqId !== reqSeqRef.current) return;
+      setView(v);
+      setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
+    });
+
+  const recentSends = view.recent_sends.slice(0, 8);
 
   return (
     <Panel
@@ -397,6 +430,94 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             </div>
             <CheckList checks={checks.list} />
           </LiveBanner>
+        )}
+      </Step>
+
+      <Step
+        n={4}
+        title="Hoạt động Messenger gần đây"
+        action={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={refreshTelemetry}
+            disabled={busy !== null}
+            aria-busy={busy === "refresh" || undefined}
+          >
+            <RefreshCw
+              className={cn("h-3.5 w-3.5", busy === "refresh" && "motion-safe:animate-spin")}
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            {busy === "refresh" ? "Đang làm mới..." : "Làm mới"}
+          </Button>
+        }
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edgeHair bg-surface-subtle/60 px-3.5 py-2 text-xs text-ink-soft">
+          <span className="tabular-nums">
+            Tin nhắn khách gần nhất:{" "}
+            {view.last_message_at ? (
+              <strong className="font-semibold text-ink">{formatDateTime(view.last_message_at)}</strong>
+            ) : (
+              <span className="text-ink-mute">Chưa có tin nhắn nào</span>
+            )}
+          </span>
+          <span className="tabular-nums text-[11px] text-ink-mute">
+            {recentSends.length > 0 ? `${recentSends.length} lượt gửi gần nhất` : "Chưa có lượt gửi"}
+          </span>
+        </div>
+
+        {recentSends.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-edgeHair bg-surface-subtle/40 px-4 py-6 text-center text-xs text-ink-mute">
+            Chưa có lượt gửi Messenger nào được ghi nhận. Khi trợ lý hoặc nhân viên gửi tin nhắn qua Fanpage, lịch sử sẽ hiển thị tại đây.
+          </div>
+        ) : (
+          <ul className="space-y-2">
+            {recentSends.map((send, idx) => {
+              const statusMeta = getDeliveryStatusMeta(send.status);
+              const kindLabel = getDeliveryKindLabel(send.kind);
+              const reasonLabel = getSendReasonLabel(send.reason);
+              const reasonBadgeClass =
+                send.status === "failed"
+                  ? "border-status-urgent/25 bg-status-urgent/10 text-status-urgent"
+                  : send.status === "blocked"
+                    ? "border-status-high/30 bg-status-high/10 text-status-high"
+                    : "border-edgeHair bg-surface text-ink-soft";
+              return (
+                <li
+                  key={`${send.at}-${send.recipient}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-edgeHair bg-surface-subtle/50 px-3.5 py-2.5 text-xs motion-safe:transition-colors hover:bg-surface-subtle"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill state={statusMeta.state} label={statusMeta.label} />
+                      <span className="font-semibold text-ink">{kindLabel}</span>
+                      {reasonLabel && (
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium",
+                            reasonBadgeClass
+                          )}
+                        >
+                          {reasonLabel}
+                        </span>
+                      )}
+                      {send.recipient && <span className="text-ink-mute">Khách {send.recipient}</span>}
+                    </div>
+                    {send.detail.trim() && <p className="break-words text-ink-soft">{send.detail}</p>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="tabular-nums text-[11px] text-ink-mute">{formatDateTime(send.at)}</span>
+                    {send.run_id && onOpenTraceRun && (
+                      <Button variant="outline" size="sm" onClick={() => onOpenTraceRun(send.run_id!)}>
+                        Xem trace →
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </Step>
 
