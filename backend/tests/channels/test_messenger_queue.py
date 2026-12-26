@@ -893,50 +893,52 @@ def test_real_handle_event_retries_retryable_error_to_dlq_and_acks_post_send_rea
         store=SimpleNamespace(last_inbound=lambda _ws, _conv: datetime.now(UTC)),
         record_inbound=failing_record_inbound,
     )
-    monkeypatch.setattr(messenger, "default_ticket_service", lambda: fake_ticket_svc)
+    with monkeypatch.context() as mp:
+        mp.setattr(messenger, "default_ticket_service", lambda: fake_ticket_svc)
 
-    queue = MessengerJobQueue(
-        command_client=fake_valkey,
-        max_retries=3,
-        block_ms=40,
-        # Explicitly use the real messenger.handle_event handler!
-        webhook_handler=messenger.handle_event,
-    )
-    queue.start_sync()
-    try:
-        req_tok = request_id_var.set("req-dlq-real-1")
+        queue = MessengerJobQueue(
+            command_client=fake_valkey,
+            max_retries=3,
+            block_ms=40,
+            # Explicitly use the real messenger.handle_event handler!
+            webhook_handler=messenger.handle_event,
+        )
+        queue.start_sync()
         try:
-            assert (
-                queue.enqueue_webhook_batch([(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "retry me", "mid-r-1"))])
-                == 1
-            )
+            req_tok = request_id_var.set("req-dlq-real-1")
+            try:
+                assert (
+                    queue.enqueue_webhook_batch(
+                        [(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "retry me", "mid-r-1"))]
+                    )
+                    == 1
+                )
+            finally:
+                request_id_var.reset(req_tok)
+
+            deadline = time.monotonic() + 3.0
+            while len(fake_valkey.xrange(queue.dlq_stream_key)) < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            assert attempts["n"] == 3
+            dlq_entries = fake_valkey.xrange(queue.dlq_stream_key)
+            assert len(dlq_entries) == 1
+            _, dlq_fields = dlq_entries[0]
+            assert dlq_fields["error_type"] == "RuntimeError"
+            assert dlq_fields["attempts"] == "3"
+            assert dlq_fields["request_id"] == "req-dlq-real-1"
+            assert PAGE_TOKEN not in json.dumps(dlq_fields)
+            assert fake_valkey.pending_count(queue.stream_key, queue.group_name) == 0
+
+            stats = queue.stats()
+            assert stats.enqueued == 1
+            assert stats.retried == 2
+            assert stats.dead_lettered == 1
+            assert stats.succeeded == 0
         finally:
-            request_id_var.reset(req_tok)
-
-        deadline = time.monotonic() + 3.0
-        while len(fake_valkey.xrange(queue.dlq_stream_key)) < 1 and time.monotonic() < deadline:
-            time.sleep(0.01)
-
-        assert attempts["n"] == 3
-        dlq_entries = fake_valkey.xrange(queue.dlq_stream_key)
-        assert len(dlq_entries) == 1
-        _, dlq_fields = dlq_entries[0]
-        assert dlq_fields["error_type"] == "RuntimeError"
-        assert dlq_fields["attempts"] == "3"
-        assert dlq_fields["request_id"] == "req-dlq-real-1"
-        assert PAGE_TOKEN not in json.dumps(dlq_fields)
-        assert fake_valkey.pending_count(queue.stream_key, queue.group_name) == 0
-
-        stats = queue.stats()
-        assert stats.enqueued == 1
-        assert stats.retried == 2
-        assert stats.dead_lettered == 1
-        assert stats.succeeded == 0
-    finally:
-        queue.stop_sync()
+            queue.stop_sync()
 
     # Part B: Post-send httpx.ReadTimeout inside real messenger.handle_event acknowledges once WITHOUT retry.
-    monkeypatch.undo()
     fanpage.save(MM, FanpageUpdate(page_id=MM_PAGE, page_access_token=PAGE_TOKEN))
     _backdate(MM, PSID, hours=1)
 
