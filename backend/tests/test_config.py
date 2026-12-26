@@ -197,6 +197,13 @@ def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: s
             "GOOGLE_LOCATION": blank,
             "GOOGLE_CLOUD_LOCATION": blank,
             "EMBEDDING_USE_TASK_PROMPTING": blank,
+            "EMBEDDING_TASK_INDEXING_PROMPT": blank,
+            "EMBEDDING_TASK_SEARCH_PROMPT": blank,
+            "EMBEDDING_TASK_QA_PROMPT": blank,
+            "EMBEDDING_TASK_FACTCHECKING_PROMPT": blank,
+            "EMBEDDING_TASK_CLASSIFICATION_PROMPT": blank,
+            "EMBEDDING_TASK_CLUSTERING_PROMPT": blank,
+            "EMBEDDING_TASK_SIMILARITY_PROMPT": blank,
             "KNOWLEDGE_RECONCILE_ON_STARTUP": blank,
             "RATE_LIMIT_TRUSTED_PROXIES": blank,
         }
@@ -215,6 +222,13 @@ def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: s
         assert settings.model_provider == ModelProvider.OPENAI
         assert settings.google_location == "global"
         assert settings.embedding_use_task_prompting is True
+        assert settings.embedding_task_indexing_prompt == "title: {title} | text: {content}"
+        assert settings.embedding_task_search_prompt == "task: search result | query: {query}"
+        assert settings.embedding_task_qa_prompt == "task: question answering | query: {query}"
+        assert settings.embedding_task_factchecking_prompt == "task: fact checking | query: {query}"
+        assert settings.embedding_task_classification_prompt == "task: classification | query: {query}"
+        assert settings.embedding_task_clustering_prompt == "task: clustering | query: {query}"
+        assert settings.embedding_task_similarity_prompt == "task: sentence similarity | query: {query}"
         assert settings.knowledge_reconcile_on_startup is True
         assert settings.rate_limit_trusted_proxies == []
 
