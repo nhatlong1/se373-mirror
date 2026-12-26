@@ -289,3 +289,123 @@ def test_dockerfile_stage_alias_from_passes(tmp_path: Path) -> None:
     errors: list[str] = []
     validator.validate_dockerfiles(errors, dockerfiles=(dockerfile,))
     assert errors == []
+
+
+def test_repo_runtime_env_parity_passes() -> None:
+    validator = _load_validator()
+    compose_data = validator.load_yaml(validator.COMPOSE_FILE)
+    errors: list[str] = []
+    validator.validate_runtime_env_parity(compose_data, errors)
+    assert errors == []
+
+
+def test_runtime_env_parity_fails_when_config_var_missing_from_compose() -> None:
+    validator = _load_validator()
+    compose_data = copy.deepcopy(validator.load_yaml(validator.COMPOSE_FILE))
+    compose_data["services"]["api"]["environment"].pop("VALKEY_URL", None)
+
+    errors: list[str] = []
+    validator.validate_runtime_env_parity(compose_data, errors)
+    assert any("VALKEY_URL" in err and "services.api.environment" in err for err in errors)
+
+
+def test_runtime_env_parity_fails_when_new_config_var_unmapped(tmp_path: Path) -> None:
+    validator = _load_validator()
+    fake_config = tmp_path / "config.py"
+    fake_config.write_text(
+        "import os\n"
+        'UC02_TOOL_NAMES = ("search_kb",)\n'
+        "def load():\n"
+        '    return _env("NEW_UNMAPPED_RUNTIME_VAR", allow_empty=True), os.getenv("VALKEY_URL")\n',
+        encoding="utf-8",
+    )
+    compose_data = {
+        "services": {
+            "api": {
+                "environment": {
+                    "VALKEY_URL": "${VALKEY_URL:-}",
+                }
+            }
+        }
+    }
+    env_example = tmp_path / ".env.example"
+    env_example.write_text("# VALKEY_URL=valkey://127.0.0.1:6379/0\n", encoding="utf-8")
+
+    errors: list[str] = []
+    validator.validate_runtime_env_parity(
+        compose_data,
+        errors,
+        config_path=fake_config,
+        env_example_path=env_example,
+        allowlist={},
+    )
+    assert len(errors) == 1
+    assert "NEW_UNMAPPED_RUNTIME_VAR" in errors[0]
+
+
+def test_runtime_env_parity_fails_when_compose_var_missing_from_env_example(tmp_path: Path) -> None:
+    validator = _load_validator()
+    fake_config = tmp_path / "config.py"
+    fake_config.write_text(
+        "def load():\n"
+        '    return _env("VALKEY_URL", allow_empty=True), _env("RATE_LIMIT_TRUSTED_PROXIES", allow_empty=True)\n',
+        encoding="utf-8",
+    )
+    compose_data = {
+        "services": {
+            "api": {
+                "environment": {
+                    "APP_HOST": "0.0.0.0",
+                    "VALKEY_URL": "${VALKEY_URL:-}",
+                    "RATE_LIMIT_TRUSTED_PROXIES": "${RATE_LIMIT_TRUSTED_PROXIES:-}",
+                }
+            }
+        }
+    }
+    env_example = tmp_path / ".env.example"
+    env_example.write_text("# VALKEY_URL=valkey://127.0.0.1:6379/0\n", encoding="utf-8")
+
+    errors: list[str] = []
+    validator.validate_runtime_env_parity(
+        compose_data,
+        errors,
+        config_path=fake_config,
+        env_example_path=env_example,
+        allowlist={},
+    )
+    assert len(errors) == 1
+    assert "RATE_LIMIT_TRUSTED_PROXIES" in errors[0]
+    assert ".env.example" in errors[0]
+
+
+def test_runtime_env_parity_allows_allowlisted_dev_only_vars(tmp_path: Path) -> None:
+    validator = _load_validator()
+    assert "DEMO_ANCHOR_DATE" in validator.COMPOSE_ENV_ALLOWLIST
+
+    fake_config = tmp_path / "config.py"
+    fake_config.write_text(
+        'def load():\n    return _env("DEMO_ANCHOR_DATE", allow_empty=True), _env("VALKEY_URL", allow_empty=True)\n',
+        encoding="utf-8",
+    )
+    compose_data = {
+        "services": {
+            "api": {
+                "environment": {
+                    "APP_HOST": "0.0.0.0",
+                    "VALKEY_URL": "${VALKEY_URL:-}",
+                }
+            }
+        }
+    }
+    env_example = tmp_path / ".env.example"
+    env_example.write_text("# VALKEY_URL=valkey://127.0.0.1:6379/0\n", encoding="utf-8")
+
+    errors: list[str] = []
+    validator.validate_runtime_env_parity(
+        compose_data,
+        errors,
+        config_path=fake_config,
+        env_example_path=env_example,
+        allowlist={"DEMO_ANCHOR_DATE": "Demo-only date override."},
+    )
+    assert errors == []
