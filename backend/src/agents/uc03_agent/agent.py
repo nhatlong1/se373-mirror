@@ -964,6 +964,7 @@ class UC03Agent:
                     "turn": actual_turn_id,
                     "messages_before": len(history_msgs),
                     "messages_after": len(messages_to_save),
+                    "latency_ms": compaction_res.latency_ms,
                 }
                 logger.info(
                     "UC-06 context compacted for session %s at turn %d: %d -> %d messages",
@@ -977,12 +978,14 @@ class UC03Agent:
                     "compacted": False,
                     "rejected": compaction_res.error_message or "compaction failed",
                     "messages_before": len(history_msgs),
+                    "latency_ms": compaction_res.latency_ms,
                 }
                 logger.warning(
                     "Compaction rejected by validator or failed for session %s: %s. Keeping full history.",
                     session_id,
                     compaction_res.error_message,
                 )
+            tracer.record_compaction(compaction_info)
 
         # 7. Save state & message history back to SQLite checkpointer
         state.turn_count = actual_turn_id
@@ -1041,7 +1044,12 @@ class UC03Agent:
         # Finalize and persist trace only when this agent owns the tracer lifecycle
         if owns_tracer:
             try:
-                status = "flagged" if ungrounded else "success"
+                if ungrounded:
+                    status = "flagged"
+                elif compaction_info.get("rejected"):
+                    status = "degraded"
+                else:
+                    status = "success"
                 tracer._finalize_and_save(status=status)
             except Exception as e:
                 logger.warning("Failed to finalize trace: %s", e, exc_info=True)

@@ -368,3 +368,79 @@ def test_orchestrator_persists_uc01_trace_including_retries_and_failures():
     assert "classify_error" in fail_nodes
     assert "classification_failed" in fail_nodes
     assert "ticket" in fail_nodes
+
+
+def test_workflow_trace_derives_degraded_status_on_rejected_compaction():
+    from agents.orchestrator.graph import workflow_trace
+    from observability.status import TraceStatus
+
+    degraded = workflow_trace(
+        WS,
+        "s-compact-rejected",
+        "run-compact-rejected",
+        "Kiểm tra đơn MM10131",
+        {
+            "handler": "uc03",
+            "intent": {"primary_intent": "order_status"},
+            "details": {
+                "compaction": {
+                    "compacted": False,
+                    "rejected": "Thiếu mục bắt buộc",
+                    "messages_before": 10,
+                    "latency_ms": 12.5,
+                }
+            },
+        },
+        paused=False,
+        reply="Đơn hàng đang giao ạ.",
+        latency_ms=42,
+    )
+    assert degraded["status"] == TraceStatus.DEGRADED.value
+    assert degraded["compaction"]["rejected"] == "Thiếu mục bắt buộc"
+    assert degraded["compaction"]["latency_ms"] == 12.5
+
+    succeeded = workflow_trace(
+        WS,
+        "s-compact-ok",
+        "run-compact-ok",
+        "Kiểm tra đơn MM10131",
+        {
+            "handler": "uc03",
+            "intent": {"primary_intent": "order_status"},
+            "details": {
+                "compaction": {
+                    "compacted": True,
+                    "messages_before": 10,
+                    "messages_after": 7,
+                    "latency_ms": 8.4,
+                }
+            },
+        },
+        paused=False,
+        reply="Đơn hàng đang giao ạ.",
+        latency_ms=30,
+    )
+    assert succeeded["status"] == TraceStatus.SUCCESS.value
+
+    flagged = workflow_trace(
+        WS,
+        "s-compact-flagged",
+        "run-compact-flagged",
+        "Kiểm tra đơn MM10131",
+        {
+            "handler": "uc03",
+            "intent": {"primary_intent": "order_status"},
+            "details": {
+                "ungrounded_facts": ["fake_price"],
+                "compaction": {
+                    "compacted": False,
+                    "rejected": "Thiếu mục bắt buộc",
+                    "latency_ms": 11.0,
+                },
+            },
+        },
+        paused=False,
+        reply="Đơn hàng đang giao ạ.",
+        latency_ms=30,
+    )
+    assert flagged["status"] == TraceStatus.FLAGGED.value
