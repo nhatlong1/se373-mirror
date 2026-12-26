@@ -80,6 +80,9 @@ python backend/scripts/check_skills.py
 # Logging guardrail: all backend/src module loggers must use logging.getLogger(__name__)
 python backend/scripts/check_logger_names.py
 
+# Logging guardrail: runtime module coverage >= 80% and stack traces in broad exception handlers
+python backend/scripts/check_logging_guardrails.py
+
 # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
 python tools/check_workflow_action_pins.py
 
@@ -106,7 +109,7 @@ pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML hardening (`logging` rotation, `stop_grace_period`, `healthcheck.test`, `cap_drop`, `security_opt`), `.dockerignore` build-context hygiene, `deploy/.env.example` Compose-to-env parity, GitOps branch-reference, and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook, which also triggers on changes to `backend/src/core/config.py`), omit `--require-docker` to skip `docker compose config` checks and run YAML hardening (`logging` rotation, `stop_grace_period`, `healthcheck.test`, `cap_drop`, `security_opt`), `.dockerignore` build-context hygiene, `deploy/.env.example` Compose-to-env parity, GitOps branch-reference, runtime env parity (`backend/src/core/config.py` primary variables mapped in `deploy/compose.yml` or listed in `COMPOSE_ENV_ALLOWLIST`, and all non-hardcoded `services.api.environment` variables documented in `deploy/.env.example`), and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
 
 ```bash
 python3 deploy/validate_portainer_gitops.py

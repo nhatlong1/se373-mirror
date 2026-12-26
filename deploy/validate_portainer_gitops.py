@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+BACKEND_CONFIG_FILE = REPO_ROOT / "backend" / "src" / "core" / "config.py"
 COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
 HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
 ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
@@ -45,6 +47,10 @@ ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 COMMENTED_ENV_RE = re.compile(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)=")
 COMPOSE_VAR_RE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?([?\-+]))?[^}]*\}")
 DOCKERIGNORE_ENV_NEGATION_RE = re.compile(r"(^|[/*])\.env")
+# Primary runtime env vars in backend/src/core/config.py intentionally excluded from deploy/compose.yml.
+COMPOSE_ENV_ALLOWLIST: dict[str, str] = {
+    "DEMO_ANCHOR_DATE": "Demo-only date override; must not be set as an active production default.",
+}
 REQUIRED_DOCKERIGNORE_DB_PATTERNS = (
     "**/*.db",
     "**/*.db-shm",
@@ -247,6 +253,189 @@ def validate_env_example(path: Path, compose_text: str, errors: list[str]) -> No
     for var in sorted(all_compose_vars):
         if var not in documented_keys:
             errors.append(f"{path.name}: missing documented entry for interpolated variable `{var}`")
+
+
+def _extract_uc02_tool_names(tree: ast.Module) -> list[str]:
+    """Extract string literal entries from UC02_TOOL_NAMES in backend/src/core/config.py."""
+    for node in ast.walk(tree):
+        value_node: ast.AST | None = None
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "UC02_TOOL_NAMES"
+        ):
+            value_node = node.value
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "UC02_TOOL_NAMES":
+                    value_node = node.value
+                    break
+        if isinstance(value_node, ast.Tuple | ast.List):
+            return [
+                elt.value for elt in value_node.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+    return []
+
+
+def _get_call_arg(node: ast.Call, pos: int, kw_name: str) -> ast.AST | None:
+    """Return positional argument at `pos` or keyword argument named `kw_name`."""
+    if len(node.args) > pos:
+        return node.args[pos]
+    for kw in node.keywords:
+        if kw.arg == kw_name:
+            return kw.value
+    return None
+
+
+def _env_call_key_node(node: ast.Call) -> ast.AST | None:
+    """Return the AST node for the primary env var name in an env-lookup call, or None."""
+    func = node.func
+    if isinstance(func, ast.Name):
+        if func.id == "_env":
+            return _get_call_arg(node, 0, "primary")
+        if func.id == "_parse_bool_env":
+            return _get_call_arg(node, 0, "name")
+        return None
+    if isinstance(func, ast.Attribute):
+        if func.attr == "getenv" and isinstance(func.value, ast.Name) and func.value.id == "os":
+            return _get_call_arg(node, 0, "key")
+        if (
+            func.attr == "get"
+            and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "environ"
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id == "os"
+        ):
+            return _get_call_arg(node, 0, "key")
+    return None
+
+
+def extract_config_env_vars(config_path: Path = BACKEND_CONFIG_FILE) -> set[str]:
+    """Parse backend/src/core/config.py with AST and return all primary runtime env var names."""
+    tree = ast.parse(config_path.read_text(encoding="utf-8"), filename=str(config_path))
+    uc02_tools = _extract_uc02_tool_names(tree)
+    env_vars: set[str] = set()
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        key_node = _env_call_key_node(node)
+        if key_node is None:
+            continue
+        if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+            if ENV_KEY_RE.match(key_node.value):
+                env_vars.add(key_node.value)
+        elif isinstance(key_node, ast.JoinedStr):
+            # Expand dynamic tool-flag patterns such as f"UC02_TOOL_{tool_name.upper()}_ENABLED".
+            if (
+                len(key_node.values) == 3
+                and isinstance(key_node.values[0], ast.Constant)
+                and isinstance(key_node.values[0].value, str)
+                and isinstance(key_node.values[1], ast.FormattedValue)
+                and isinstance(key_node.values[2], ast.Constant)
+                and isinstance(key_node.values[2].value, str)
+            ):
+                prefix = key_node.values[0].value
+                suffix = key_node.values[2].value
+                for tool_name in uc02_tools:
+                    candidate = f"{prefix}{tool_name.upper()}{suffix}"
+                    if ENV_KEY_RE.match(candidate):
+                        env_vars.add(candidate)
+
+    return env_vars
+
+
+def extract_documented_env_keys(env_path: Path) -> set[str]:
+    """Return all active (KEY=...) and commented (# KEY=...) variable names in a .env.example file."""
+    documented: set[str] = set()
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            match = COMMENTED_ENV_RE.match(line)
+            if match:
+                documented.add(match.group(1))
+            continue
+        if "=" in raw_line:
+            key = raw_line.split("=", 1)[0]
+            if ENV_KEY_RE.match(key):
+                documented.add(key)
+    return documented
+
+
+def _parse_api_environment(compose_data: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """Return (mapped_keys, non_hardcoded_vars) from services.api.environment."""
+    services = compose_data.get("services")
+    if not isinstance(services, dict):
+        return set(), set()
+    api_service = services.get("api")
+    if not isinstance(api_service, dict):
+        return set(), set()
+    raw_env = api_service.get("environment")
+
+    entries: list[tuple[str, str]] = []
+    if isinstance(raw_env, dict):
+        for key, value in raw_env.items():
+            entries.append((str(key), "" if value is None else str(value)))
+    elif isinstance(raw_env, list):
+        for item in raw_env:
+            if not isinstance(item, str):
+                continue
+            if "=" in item:
+                key, value = item.split("=", 1)
+                entries.append((key.strip(), value))
+            else:
+                key = item.strip()
+                if key:
+                    entries.append((key, f"${{{key}}}"))
+
+    mapped_keys: set[str] = set()
+    non_hardcoded_vars: set[str] = set()
+    for key, value in entries:
+        if ENV_KEY_RE.match(key):
+            mapped_keys.add(key)
+        for match in COMPOSE_VAR_RE.finditer(value):
+            non_hardcoded_vars.add(match.group(1))
+
+    return mapped_keys, non_hardcoded_vars
+
+
+def validate_runtime_env_parity(
+    compose_data: dict[str, Any],
+    errors: list[str],
+    *,
+    config_path: Path = BACKEND_CONFIG_FILE,
+    env_example_path: Path = ENV_EXAMPLE_FILE,
+    allowlist: dict[str, str] | None = None,
+) -> None:
+    """Verify parity between backend/src/core/config.py, deploy/compose.yml, and deploy/.env.example."""
+    effective_allowlist = COMPOSE_ENV_ALLOWLIST if allowlist is None else allowlist
+
+    if not config_path.is_file():
+        errors.append(f"{config_path}: backend config file not found for runtime env parity check")
+        return
+    if not env_example_path.is_file():
+        errors.append(f"{env_example_path}: .env.example file not found for runtime env parity check")
+        return
+
+    config_vars = extract_config_env_vars(config_path)
+    api_mapped_keys, api_non_hardcoded_vars = _parse_api_environment(compose_data)
+    documented_keys = extract_documented_env_keys(env_example_path)
+
+    for var in sorted(config_vars):
+        if var not in api_mapped_keys and var not in effective_allowlist:
+            errors.append(
+                f"backend/src/core/config.py variable `{var}` is missing from `services.api.environment` "
+                "in deploy/compose.yml (map it or add it to COMPOSE_ENV_ALLOWLIST with a reason)"
+            )
+
+    for var in sorted(api_non_hardcoded_vars):
+        if var not in documented_keys:
+            errors.append(
+                f"{env_example_path.name}: missing documented entry (active or commented) "
+                f"for `services.api.environment` variable `{var}`"
+            )
 
 
 def _iter_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
@@ -583,6 +772,7 @@ def main() -> int:
     validate_dockerfiles(errors)
     validate_dockerignore(errors)
     validate_env_example(ENV_EXAMPLE_FILE, compose_text, errors)
+    validate_runtime_env_parity(compose_data, errors)
     validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)
 
