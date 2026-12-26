@@ -19,7 +19,12 @@ export {
   SEVERITY_LABELS,
   WORKSPACE_LABELS,
   workspaceLabel,
+  DELIVERY_STATUS_META,
+  DELIVERY_KIND_LABELS,
   SEND_REASON_LABELS,
+  getDeliveryStatusMeta,
+  getDeliveryKindLabel,
+  getSendReasonLabel,
 } from "./labels";
 
 import type { RunStatus } from "@/types/portalConfig";

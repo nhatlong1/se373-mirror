@@ -118,6 +118,7 @@ interface TraceExplorerPanelProps {
   title?: string;
   description?: string;
   initialConversation?: string | null;
+  initialRunId?: string | null;
 }
 
 function Chevron({ expanded }: { expanded: boolean }) {
@@ -163,6 +164,7 @@ export function TraceExplorerPanel({
   title = "Tiến trình & kết quả",
   description = "Mỗi tin nhắn của khách là một lượt trả lời. Bấm vào một hội thoại để xem từng lượt, rồi chọn một lượt để xem chi tiết. Chỉ hiện hội thoại của không gian đang chọn; nội dung đã được che thông tin cá nhân.",
   initialConversation,
+  initialRunId,
 }: TraceExplorerPanelProps) {
   const [runs, setRuns] = useState<TraceRunSummary[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -177,10 +179,10 @@ export function TraceExplorerPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialRunId ?? null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(Boolean(initialRunId));
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSince, setExportSince] = useState("");
   const [exportUntil, setExportUntil] = useState("");
@@ -227,6 +229,14 @@ export function TraceExplorerPanel({
     setConversation(initialConversation ?? "");
     if (initialConversation) {
       setExpandedIds((prev) => (prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)));
+    }
+  }
+
+  const [prevInitialRunId, setPrevInitialRunId] = useState(initialRunId);
+  if (prevInitialRunId !== initialRunId) {
+    setPrevInitialRunId(initialRunId);
+    if (initialRunId) {
+      setSelected(initialRunId);
     }
   }
 
@@ -279,6 +289,13 @@ export function TraceExplorerPanel({
           setExpandedIds((prev) =>
             prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)
           );
+        } else if (initialRunId) {
+          const matched = visible.find((r) => r.run_id === initialRunId);
+          if (matched) {
+            setExpandedIds((prev) =>
+              prev.has(matched.conversation_id) ? prev : new Set(prev).add(matched.conversation_id)
+            );
+          }
         }
       })
       .catch((e: unknown) => {
@@ -290,7 +307,7 @@ export function TraceExplorerPanel({
           setLoadingList(false);
         }
       });
-  }, [workspaceId, query, conversation, useCase, limit, client, day, initialConversation]);
+  }, [workspaceId, query, conversation, useCase, limit, client, day, initialConversation, initialRunId]);
 
   const load = useCallback(() => {
     setLoadingList(true);
