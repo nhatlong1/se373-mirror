@@ -71,6 +71,16 @@ def reset_rate_limiter():
 
 
 @pytest.fixture(autouse=True)
+def reset_langfuse_telemetry_status():
+    """Start every test with clean Langfuse telemetry counters and warning cooldown state."""
+    from observability.langfuse_client import reset_langfuse_status
+
+    reset_langfuse_status()
+    yield
+    reset_langfuse_status()
+
+
+@pytest.fixture(autouse=True)
 def bypass_staff_auth(request):
     """Keep older endpoint tests focused on tickets, not login.
 

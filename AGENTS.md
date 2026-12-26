@@ -102,14 +102,14 @@ pre-commit run --all-files
 
 ## Portainer GitOps Validation
 
-Run Portainer 2.45 LTS GitOps validation from the repository root (matching the `validate-portainer-gitops` job in `.github/workflows/ci.yml`, which runs on PRs targeting `main` and pushes to `main`):
+Run Portainer 2.45 LTS GitOps validation from the repository root (matching the `validate-portainer-gitops` job in `.github/workflows/ci.yml`, which runs on PRs targeting `main` and pushes to `main`), including `docker compose config` rendering and fail-fast checks for `BIZCARE_IMAGE_TAG` and all required `api` stack variables:
 
 ```bash
 pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook, which also triggers on changes to `backend/src/core/config.py`), omit `--require-docker` to skip `docker compose config` checks and run YAML, `.dockerignore` build-context hygiene, `deploy/.env.example`, GitOps branch-reference, runtime env parity (`backend/src/core/config.py` primary variables mapped in `deploy/compose.yml` or listed in `COMPOSE_ENV_ALLOWLIST`, and all non-hardcoded `services.api.environment` variables documented in `deploy/.env.example`), and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook, which also triggers on changes to `backend/src/core/config.py`), omit `--require-docker` to skip `docker compose config` checks and run YAML hardening (`logging` rotation, `stop_grace_period`, `healthcheck.test`, `cap_drop`, `security_opt`), `.dockerignore` build-context hygiene, `deploy/.env.example` Compose-to-env parity, GitOps branch-reference, runtime env parity (`backend/src/core/config.py` primary variables mapped in `deploy/compose.yml` or listed in `COMPOSE_ENV_ALLOWLIST`, and all non-hardcoded `services.api.environment` variables documented in `deploy/.env.example`), and production Dockerfile checks (non-root final `USER`, explicit `@sha256:` digest pinning, and supported Python 3.12 and Node 22 runtime lines):
 
 ```bash
 python3 deploy/validate_portainer_gitops.py
