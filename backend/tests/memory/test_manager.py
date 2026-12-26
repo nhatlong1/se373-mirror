@@ -275,3 +275,42 @@ def test_save_state_incremental_sanitization_skips_unchanged_and_catches_edits(t
 
         close_checkpointer("moc-mien-florist")
     clear_pii_caches()
+
+
+def test_redacting_checkpointer_preserves_sanitized_message_digests_with_long_digit_runs(tmp_path):
+    """SHA-256 digests in metadata['sanitized_message_digests'] must not be corrupted by PII regexes."""
+    from typing import Any, cast
+
+    from langgraph.checkpoint.base import Checkpoint, CheckpointMetadata
+
+    from memory.checkpoint import _SANITIZED_DIGESTS_META_KEY as CHECKPOINT_KEY
+    from memory.manager import _SANITIZED_DIGESTS_META_KEY as MANAGER_KEY
+
+    assert CHECKPOINT_KEY == MANAGER_KEY == "sanitized_message_digests"
+
+    db_file = tmp_path / "digest_preserve.db"
+    mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+    config = mgr.get_config("conv-digest-preserve")
+    digit_heavy_digest = ("a" * 51) + "2541122516634"
+    checkpoint: Checkpoint = {
+        "v": 1,
+        "ts": "2026-12-26T00:00:00+00:00",
+        "id": "chk-20261226000000000001-abcdef",
+        "channel_values": {"messages": []},
+        "channel_versions": {"messages": 1},
+        "versions_seen": {},
+        "updated_channels": None,
+    }
+    metadata: dict[str, Any] = {
+        "source": "memory_manager",
+        "workspace_id": "moc-mien-florist",
+        "conversation_id": "conv-digest-preserve",
+        MANAGER_KEY: [digit_heavy_digest],
+    }
+    mgr.checkpointer.put(config, checkpoint, cast(CheckpointMetadata, metadata), {"messages": 1})
+
+    loaded = mgr.checkpointer.get_tuple(config)
+    assert loaded is not None
+    assert loaded.metadata is not None
+    assert loaded.metadata.get(MANAGER_KEY) == [digit_heavy_digest]
+    close_checkpointer("moc-mien-florist")

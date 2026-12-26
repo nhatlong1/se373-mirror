@@ -19,7 +19,7 @@ from security.pii_mask import mask_payload_local
 _lock = threading.Lock()
 _checkpointers: dict[str, SqliteSaver] = {}
 _connections: dict[str, sqlite3.Connection] = {}
-_SANITIZED_DIGESTS_META_KEY = "_sanitized_message_digests"
+_SANITIZED_DIGESTS_META_KEY = "sanitized_message_digests"
 logger = logging.getLogger(__name__)
 
 
