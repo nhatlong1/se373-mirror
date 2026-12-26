@@ -55,17 +55,19 @@ from agents.uc08_reviewer import (
 )
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from core.config import ConfigError, contact_phrase, load_agent_config
-from core.logging import trace_id_var, workspace_id_var
+from core.logging import langfuse_trace_id_var, trace_id_var, workspace_id_var
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import create_traced_config, propagate_config, supports_kwarg
 from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from observability.tracer import sanitize_trace_payload
 from security.constants import REDACTED_PHONE
+from security.pii_mask import mask_payload_local
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.confirmation import (
@@ -1009,10 +1011,15 @@ class BizCareOrchestrator:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         trace_token = trace_id_var.set(run_id)
         ws_token = workspace_id_var.set(self.workspace_id)
+        lf_trace_token: Any | None = None
         try:
             started = time.perf_counter()
             tokens = TokenUsageCounter()
             config = self._traced_config(session_id, run_id, extra_callbacks=[tokens], phase="turn")
+            config_meta = config.get("metadata") if isinstance(config, Mapping) else None
+            lf_trace_id = config_meta.get("langfuse_trace_id") if isinstance(config_meta, Mapping) else None
+            if isinstance(lf_trace_id, str) and lf_trace_id.strip():
+                lf_trace_token = langfuse_trace_id_var.set(lf_trace_id.strip())
             is_resumed = self.memory.has_state(session_id)
             self._inputs[run_id] = {"message": message, "history": []}
             if on_status is not None:
@@ -1020,17 +1027,53 @@ class BizCareOrchestrator:
             if on_part is not None:
                 self._part_callbacks[run_id] = on_part
             invoke_error: Exception | None = None
+            obs_metadata = {
+                "workspace_id": self.workspace_id,
+                "conversation_id": session_id,
+                "run_id": run_id,
+                "phase": "turn",
+            }
+            trace_tags = list(config.get("tags") or []) if isinstance(config, Mapping) else []
+            trace_metadata = dict(config_meta) if isinstance(config_meta, Mapping) else dict(obs_metadata)
             try:
-                state: TurnState = self.graph.invoke(
-                    {
+                with langfuse_observation(
+                    "bizcare.turn",
+                    as_type="span",
+                    input={
                         "workspace_id": self.workspace_id,
                         "session_id": session_id,
                         "run_id": run_id,
-                        "message_masked": sanitize_text(message),
+                        "message": sanitize_text(message),
                     },
-                    config,
-                    durability="sync",
-                )
+                    metadata=obs_metadata,
+                    trace_callback=config,
+                    trace_name="bizcare.turn",
+                    trace_session_id=session_id,
+                    trace_tags=trace_tags,
+                    trace_metadata=trace_metadata,
+                ) as root_obs:
+                    try:
+                        state: TurnState = self.graph.invoke(
+                            {
+                                "workspace_id": self.workspace_id,
+                                "session_id": session_id,
+                                "run_id": run_id,
+                                "message_masked": sanitize_text(message),
+                            },
+                            config,
+                            durability="sync",
+                        )
+                    except Exception as exc:
+                        update_langfuse_observation(
+                            root_obs,
+                            level="ERROR",
+                            status_message=type(exc).__name__,
+                        )
+                        raise
+                    update_langfuse_observation(
+                        root_obs,
+                        output={"handler": state.get("handler", ""), "intent": state.get("intent")},
+                    )
             except Exception as exc:
                 invoke_error = exc
                 raise
@@ -1102,6 +1145,8 @@ class BizCareOrchestrator:
                 confirmation_actions=confirmation_actions,
             )
         finally:
+            if lf_trace_token is not None:
+                langfuse_trace_id_var.reset(lf_trace_token)
             workspace_id_var.reset(ws_token)
             trace_id_var.reset(trace_token)
 
@@ -1118,6 +1163,7 @@ class BizCareOrchestrator:
             raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
         trace_token = trace_id_var.set(review.run_id)
         ws_token = workspace_id_var.set(self.workspace_id)
+        lf_trace_token: Any | None = None
         try:
             tokens = TokenUsageCounter()
             config = self._traced_config(
@@ -1127,24 +1173,67 @@ class BizCareOrchestrator:
                 extra_metadata={"review_id": review_id, "decision": decision},
                 phase="review_resume",
             )
+            config_meta = config.get("metadata") if isinstance(config, Mapping) else None
+            lf_trace_id = config_meta.get("langfuse_trace_id") if isinstance(config_meta, Mapping) else None
+            if isinstance(lf_trace_id, str) and lf_trace_id.strip():
+                lf_trace_token = langfuse_trace_id_var.set(lf_trace_id.strip())
             if not self._is_paused(config):
                 raise ValueError(f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt")
             resumed_state: dict[str, Any] = {}
+            obs_metadata = {
+                "workspace_id": self.workspace_id,
+                "conversation_id": review.session_id,
+                "run_id": review.run_id,
+                "review_id": review_id,
+                "decision": decision,
+                "phase": "review_resume",
+            }
+            trace_tags = list(config.get("tags") or []) if isinstance(config, Mapping) else []
+            trace_metadata = dict(config_meta) if isinstance(config_meta, Mapping) else dict(obs_metadata)
             try:
-                resumed_state = (
-                    self.graph.invoke(
-                        Command(
-                            resume={
-                                "decision": decision,
-                                "reply": (reply or "").strip(),
-                                "note": note,
-                            }
-                        ),
-                        config,
-                        durability="sync",
+                with langfuse_observation(
+                    "bizcare.review_resume",
+                    as_type="span",
+                    input={
+                        "workspace_id": self.workspace_id,
+                        "session_id": review.session_id,
+                        "run_id": review.run_id,
+                        "review_id": review_id,
+                        "decision": decision,
+                    },
+                    metadata=obs_metadata,
+                    trace_callback=config,
+                    trace_name="bizcare.review_resume",
+                    trace_session_id=review.session_id,
+                    trace_tags=trace_tags,
+                    trace_metadata=trace_metadata,
+                ) as root_obs:
+                    try:
+                        resumed_state = (
+                            self.graph.invoke(
+                                Command(
+                                    resume={
+                                        "decision": decision,
+                                        "reply": (reply or "").strip(),
+                                        "note": note,
+                                    }
+                                ),
+                                config,
+                                durability="sync",
+                            )
+                            or {}
+                        )
+                    except Exception as exc:
+                        update_langfuse_observation(
+                            root_obs,
+                            level="ERROR",
+                            status_message=type(exc).__name__,
+                        )
+                        raise
+                    update_langfuse_observation(
+                        root_obs,
+                        output={"decision": decision, "review_id": review_id},
                     )
-                    or {}
-                )
             finally:
                 nodes = self._node_log.pop(review.run_id, [])
                 routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
@@ -1182,6 +1271,8 @@ class BizCareOrchestrator:
             )
             return settled
         finally:
+            if lf_trace_token is not None:
+                langfuse_trace_id_var.reset(lf_trace_token)
             workspace_id_var.reset(ws_token)
             trace_id_var.reset(trace_token)
 
@@ -1390,7 +1481,9 @@ class BizCareOrchestrator:
                 customer_message=self._input(state)["message"],
                 run_id=state["run_id"],
             )
-            callbacks = config.get("callbacks") if isinstance(config, dict) else None
+            callbacks = config.get("callbacks") if isinstance(config, Mapping) else None
+            if config is not None and supports_kwarg(gate.pending, "config"):
+                return gate.pending(ctx, callbacks=callbacks, config=config)
             if callbacks is not None and supports_kwarg(gate.pending, "callbacks"):
                 return gate.pending(ctx, callbacks=callbacks)
             return gate.pending(ctx)
@@ -1426,8 +1519,10 @@ class BizCareOrchestrator:
                     customer_message=self._input(state)["message"],
                     run_id=state["run_id"],
                 )
-                callbacks = config.get("callbacks") if isinstance(config, dict) else None
-                if callbacks is not None and supports_kwarg(gate.disarm, "callbacks"):
+                callbacks = config.get("callbacks") if isinstance(config, Mapping) else None
+                if config is not None and supports_kwarg(gate.disarm, "config"):
+                    disarmed = gate.disarm(ctx, reason=reason, callbacks=callbacks, config=config)
+                elif callbacks is not None and supports_kwarg(gate.disarm, "callbacks"):
                     disarmed = gate.disarm(ctx, reason=reason, callbacks=callbacks)
                 else:
                     disarmed = gate.disarm(ctx, reason=reason)
@@ -1639,7 +1734,7 @@ class BizCareOrchestrator:
             "ungrounded_facts": out.get("ungrounded_facts") or [],
             "awaiting_confirmation": awaiting,
             "fast_path": out.get("fast_path") or {},
-            "compaction": out.get("compaction") or {},
+            "compaction": mask_payload_local(out.get("compaction") or {}, workspace_id=self.workspace_id),
         }
         if out.get("pending_confirmation_reminder"):
             details["append_confirmation_reminder"] = True
@@ -1960,7 +2055,9 @@ class BizCareOrchestrator:
                             "ungrounded_facts": out.get("ungrounded_facts") or [],
                             "awaiting_confirmation": awaiting,
                             "fast_path": out.get("fast_path") or {},
-                            "compaction": out.get("compaction") or {},
+                            "compaction": mask_payload_local(
+                                out.get("compaction") or {}, workspace_id=self.workspace_id
+                            ),
                         }
                     )
                     if out.get("pending_confirmation_reminder"):
@@ -2075,7 +2172,7 @@ class BizCareOrchestrator:
         )
         child_config = propagate_config(config)
         trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
-        details["uc08_review"] = trace.model_dump()
+        details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
 
         if trace.final_verdict == "approve":
             integrity_errors = (
@@ -2113,7 +2210,7 @@ class BizCareOrchestrator:
                     "fallback_reason": reason,
                 }
             )
-            details["uc08_review"] = trace.model_dump()
+            details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
             details["human_review_escalation"] = True
             details["uc08_escalation_reason"] = reason
             self._replace_reply(state, draft, halted_reply)

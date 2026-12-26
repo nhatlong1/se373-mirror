@@ -244,6 +244,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         raw_unpriced = calc.unpriced_model
                     resolved_model = calc.model_name
                 except Exception:  # noqa: BLE001 - fail open on telemetry pricing errors
+                    # logging-guardrail: ignore[broad-except]: fail-open on telemetry pricing calculation errors
                     raw_cost = float(raw_cost or 0.0)
                     raw_unpriced = bool(raw_unpriced)
 

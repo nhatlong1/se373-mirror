@@ -704,7 +704,12 @@ def _business_name(workspace_id: str) -> str:
         from agents.uc01_intent_extraction.tenant import load_profile
 
         return load_profile(workspace_id).name
-    except Exception:  # noqa: BLE001 - continue answering even if the business API is unavailable
+    except Exception:
+        logger.warning(
+            "Failed to load tenant profile for workspace_id=%s; falling back to workspace_id",
+            workspace_id,
+            exc_info=True,
+        )
         return workspace_id
 
 

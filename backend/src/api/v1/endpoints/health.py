@@ -44,7 +44,7 @@ def readiness_check() -> ReadinessResponse:
         error_count=int(snapshot["error_count"]),
         last_error=snapshot["last_error"],
     )
-    is_degraded = telemetry.error_count > 0 or (telemetry.enabled and telemetry.auth_verified is False)
+    is_degraded = bool(snapshot.get("degraded", False)) or (telemetry.enabled and telemetry.auth_verified is False)
     status: Literal["ok", "degraded"] = "degraded" if is_degraded else "ok"
     return ReadinessResponse(
         status=status,

@@ -19,6 +19,7 @@ def _bootstrap_logging() -> None:
     try:
         settings = get_settings()
     except Exception:  # noqa: BLE001 - fall back to env vars if settings validation fails at import time
+        # logging-guardrail: ignore[broad-except]: logging is not yet initialized; fall back to env vars
         app_env = (os.getenv("APP_ENV") or "development").strip().lower()
         raw_debug = (os.getenv("APP_DEBUG") or os.getenv("DEBUG") or "").strip().lower()
         debug = raw_debug in ("1", "true", "yes", "on")
@@ -56,16 +57,21 @@ from core.rate_limit import (  # noqa: E402
     SlidingWindowRateLimiter,
 )
 from observability.langfuse_client import (  # noqa: E402
+    begin_langfuse_auth_check,
+    complete_langfuse_auth_check,
+    record_langfuse_startup_auth_failure,
+    verify_langfuse_auth,
+)
+from observability.langfuse_client import (  # noqa: E402
     flush_and_shutdown as flush_and_shutdown_langfuse,
 )
 from observability.langfuse_client import (  # noqa: E402
-    record_langfuse_error,
-    set_langfuse_auth_verified,
-    verify_langfuse_auth,
+    verify_langfuse_auth as _default_verify_langfuse_auth,
 )
 from observability.trace_writer import shutdown_trace_writer  # noqa: E402
 
 logger = logging.getLogger(__name__)
+STARTUP_AUTH_TIMEOUT_SECONDS: float = 3.0
 
 
 @asynccontextmanager
@@ -101,17 +107,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.messenger_queue = await start_messenger_queue()
     sse_delivery_worker = get_sse_delivery_worker()
     sse_delivery_worker.start()
-    auth_verified = False
+    auth_generation = begin_langfuse_auth_check()
     try:
-        auth_verified = bool(await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0))
-    except Exception as exc:  # telemetry startup check must never block app boot
-        record_langfuse_error(
-            "startup_auth_check",
-            exc,
-            message="Langfuse startup verification skipped",
-        )
-        logger.warning("Langfuse startup verification skipped: %s", type(exc).__name__, exc_info=True)
-    set_langfuse_auth_verified(auth_verified)
+        if verify_langfuse_auth is _default_verify_langfuse_auth:
+            auth_coro = asyncio.to_thread(verify_langfuse_auth, auth_generation=auth_generation)
+        else:
+            auth_coro = asyncio.to_thread(verify_langfuse_auth)
+        auth_verified = bool(await asyncio.wait_for(auth_coro, timeout=STARTUP_AUTH_TIMEOUT_SECONDS))
+    except Exception as exc:  # noqa: BLE001 - telemetry startup check must never block app boot
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_startup_auth_failure
+        record_langfuse_startup_auth_failure(exc, generation=auth_generation)
+    else:
+        complete_langfuse_auth_check(auth_verified, generation=auth_generation)
     try:
         yield
     finally:

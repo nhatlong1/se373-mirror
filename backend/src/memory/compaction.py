@@ -28,6 +28,8 @@ from pydantic import BaseModel, Field
 
 from core import config
 from observability.langfuse_client import langfuse_observation, update_langfuse_observation
+from security.constants import REDACTED_PHONE
+from security.pii_mask import mask_text_local
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +196,10 @@ def validate_summary(
                 is_present = v_str in text or (k == "phone" and ("[SĐT]" in text or "[REDACTED_PHONE]" in text))
                 if not is_present:
                     verified_preserved = False
-                    reasons.append(f"Mất thông tin đã xác minh '{k}': '{v_str}' không xuất hiện trong bản tóm tắt")
+                    display_val = REDACTED_PHONE if k == "phone" else mask_text_local(v_str)
+                    reasons.append(
+                        f"Mất thông tin đã xác minh '{k}': '{display_val}' không xuất hiện trong bản tóm tắt"
+                    )
 
     # 3. Check preservation of pending tickets if provided
     pending_preserved = True

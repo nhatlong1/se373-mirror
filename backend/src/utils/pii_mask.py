@@ -384,6 +384,7 @@ def _get_workspace_public_entities(workspace_id: str | None) -> _WorkspacePublic
         w_path = workspace_file(ws, WIDGET_FILE)
         m_path = workspace_file(ws, META_FILE_NAME)
     except Exception:  # noqa: BLE001
+        # logging-guardrail: ignore[broad-except]: fail-open PII helper called from logging path; avoid logger recursion
         return _EMPTY_PUBLIC_ENTITIES
     return _load_workspace_public_entities_cached(ws, _file_mtime_ns(w_path), _file_mtime_ns(m_path))
 
@@ -1124,6 +1125,7 @@ def mask_text(
         spans = _filter_workspace_public_spans(text, spans, workspace_id)
         return _apply_spans(text, spans, partial=False)
     except Exception:  # noqa: BLE001
+        # logging-guardrail: ignore[broad-except]: fail-open regex fallback on logging path; avoid logger recursion
         return _regex_mask(text, workspace_id=workspace_id, phone_placeholder=phone_placeholder)
 
 
@@ -1142,6 +1144,7 @@ def redact_text(text: str, *, workspace_id: str | None = None) -> str:
         spans = _filter_workspace_public_spans(text, spans, workspace_id)
         return _apply_spans(text, spans, partial=True)
     except Exception:  # noqa: BLE001
+        # logging-guardrail: ignore[broad-except]: fail-open regex fallback on logging path; avoid logger recursion
         return _regex_mask(text, workspace_id=workspace_id)
 
 

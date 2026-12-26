@@ -182,6 +182,7 @@ def api_client_for(workspace_id: str, url: str) -> BusinessApiClient:
         timeout=cfg.tool_timeout_seconds,
         max_retries=cfg.tool_max_retries,
         token=cfg.business_api_token,
+        workspace_id=workspace_id,
     )
 
 
