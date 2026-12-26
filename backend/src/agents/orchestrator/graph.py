@@ -66,6 +66,7 @@ from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from observability.tracer import sanitize_trace_payload
 from security.constants import REDACTED_PHONE
+from security.pii_mask import mask_payload_local
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.confirmation import (
@@ -1637,7 +1638,7 @@ class BizCareOrchestrator:
             "ungrounded_facts": out.get("ungrounded_facts") or [],
             "awaiting_confirmation": awaiting,
             "fast_path": out.get("fast_path") or {},
-            "compaction": out.get("compaction") or {},
+            "compaction": mask_payload_local(out.get("compaction") or {}, workspace_id=self.workspace_id),
         }
         if out.get("pending_confirmation_reminder"):
             details["append_confirmation_reminder"] = True
@@ -1958,7 +1959,9 @@ class BizCareOrchestrator:
                             "ungrounded_facts": out.get("ungrounded_facts") or [],
                             "awaiting_confirmation": awaiting,
                             "fast_path": out.get("fast_path") or {},
-                            "compaction": out.get("compaction") or {},
+                            "compaction": mask_payload_local(
+                                out.get("compaction") or {}, workspace_id=self.workspace_id
+                            ),
                         }
                     )
                     if out.get("pending_confirmation_reminder"):
@@ -2073,7 +2076,7 @@ class BizCareOrchestrator:
         )
         child_config = propagate_config(config)
         trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
-        details["uc08_review"] = trace.model_dump()
+        details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
 
         if trace.final_verdict == "approve":
             integrity_errors = (
@@ -2111,7 +2114,7 @@ class BizCareOrchestrator:
                     "fallback_reason": reason,
                 }
             )
-            details["uc08_review"] = trace.model_dump()
+            details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
             details["human_review_escalation"] = True
             details["uc08_escalation_reason"] = reason
             self._replace_reply(state, draft, halted_reply)

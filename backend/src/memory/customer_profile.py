@@ -44,7 +44,7 @@ from schemas.db_schema import (
     CUSTOMER_PROFILES_TABLE,
 )
 from security.consent import get_audit_dir
-from security.hook import mask_for_profile
+from security.hook import mask_for_audit, mask_for_profile
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ def log_profile_audit_event(
     audit_directory = get_audit_dir(str(base_dir) if base_dir else None)
     audit_file = audit_directory / f"{clean_ws}_profile_audit.jsonl"
 
-    record = {
+    raw_record = {
         "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
         "workspace_id": clean_ws,
         "customer_id": customer_id,
@@ -83,6 +83,7 @@ def log_profile_audit_event(
         "operator": operator,
         "details": details or {},
     }
+    record: dict[str, Any] = mask_for_audit(raw_record, workspace_id=clean_ws)
 
     line = json.dumps(record, ensure_ascii=False)
     with _audit_lock, open(audit_file, "a", encoding="utf-8") as f:

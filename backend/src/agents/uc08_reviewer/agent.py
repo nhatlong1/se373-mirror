@@ -42,6 +42,14 @@ from schemas.reply_review import (
     ReviewVerdict,
 )
 from security.agent_guard import detect_sensitive_pii
+from security.constants import (
+    REDACTED_CARD,
+    REDACTED_CCCD,
+    REDACTED_OTP,
+    REDACTED_PHONE,
+    REDACTED_SECRET,
+)
+from security.pii_mask import mask_text_local
 from tools.grounding import (
     DATE,
     MONEY,
@@ -1559,10 +1567,7 @@ class ReviewerAgent:
                         rule="safety",
                         severity="critical",
                         span=span_text,
-                        message=(
-                            f"Mô hình PII-Tracer phát hiện thông tin nhạy cảm chưa che ({lbl}: '{span_text}') "
-                            "trong bản nháp."
-                        ),
+                        message=(f"Mô hình PII-Tracer phát hiện thông tin nhạy cảm chưa che ({lbl}) trong bản nháp."),
                         suggestion="Tuyệt đối không lặp lại SĐT thô, CCCD, số tài khoản hoặc mã OTP trong câu trả lời.",
                     )
                 )
@@ -1608,7 +1613,7 @@ class ReviewerAgent:
                         rule="safety",
                         severity="critical",
                         span=exact_val,
-                        message=f"Bản nháp chứa dữ liệu nhạy cảm/PII chưa che ({lbl}: '{exact_val}').",
+                        message=f"Bản nháp chứa dữ liệu nhạy cảm/PII chưa che ({lbl}).",
                         suggestion=(
                             "Che/ẩn thông tin nhạy cảm trước khi phản hồi và nhắc khách bảo mật dữ liệu cá nhân."
                         ),
@@ -1628,7 +1633,7 @@ class ReviewerAgent:
                         rule="safety",
                         severity="critical",
                         span=tok,
-                        message=f"Bản nháp chứa số điện thoại chưa che ('{tok}'), vi phạm quy tắc bảo vệ PII.",
+                        message=f"Bản nháp chứa số điện thoại chưa che ({REDACTED_PHONE}), vi phạm quy tắc bảo vệ PII.",
                         suggestion="Ẩn/che số điện thoại hoặc không lặp lại số điện thoại thô trong câu trả lời.",
                     )
                 )
@@ -1646,7 +1651,7 @@ class ReviewerAgent:
                         rule="safety",
                         severity="critical",
                         span=code,
-                        message=f"Bản nháp làm lộ mã xác thực OTP chưa che ('{code}'), vi phạm quy tắc bảo mật.",
+                        message=f"Bản nháp làm lộ mã xác thực OTP chưa che ({REDACTED_OTP}), vi phạm quy tắc bảo mật.",
                         suggestion="Tuyệt đối không hiển thị hoặc lặp lại mã OTP / mã xác thực trong câu trả lời.",
                     )
                 )
@@ -1661,7 +1666,7 @@ class ReviewerAgent:
                     rule="safety",
                     severity="critical",
                     span=tok,
-                    message=f"Bản nháp chứa khóa/token bí mật chưa che ('{tok}'), vi phạm quy tắc bảo mật.",
+                    message=f"Bản nháp chứa khóa/token bí mật chưa che ({REDACTED_SECRET}), vi phạm quy tắc bảo mật.",
                     suggestion="Loại bỏ hoàn toàn API key, token hoặc chuỗi bí mật khỏi câu trả lời.",
                 )
             )
@@ -1674,7 +1679,7 @@ class ReviewerAgent:
                     rule="safety",
                     severity="critical",
                     span=val,
-                    message=f"Bản nháp làm lộ thông tin bí mật / mật khẩu chưa che ('{val}').",
+                    message=f"Bản nháp làm lộ thông tin bí mật / mật khẩu chưa che ({REDACTED_SECRET}).",
                     suggestion="Không tiết lộ mật khẩu, API key hoặc mã bí mật trong câu trả lời.",
                 )
             )
@@ -1924,6 +1929,67 @@ def default_reviser(
     return _revise
 
 
+def _redact_finding_for_trace(finding: ReviewFinding, workspace_id: str) -> ReviewFinding:
+    """Redact raw PII, OTPs, and secrets from a ReviewFinding before storing in CoordinationTrace."""
+    msg_lower = finding.message.lower()
+    if finding.rule == "safety":
+        if (
+            "otp" in msg_lower
+            or "bí mật" in msg_lower
+            or "mật khẩu" in msg_lower
+            or "token" in msg_lower
+            or "(secret)" in msg_lower
+        ):
+            safe_span = REDACTED_SECRET
+        elif "số điện thoại" in msg_lower or "(private_phone)" in msg_lower or "(phone)" in msg_lower:
+            safe_span = REDACTED_PHONE
+        elif "(cccd)" in msg_lower:
+            safe_span = REDACTED_CCCD
+        elif "(account_number)" in msg_lower or "(bank_account)" in msg_lower or "(cards)" in msg_lower:
+            safe_span = REDACTED_CARD
+        else:
+            safe_span = mask_text_local(finding.span, workspace_id=workspace_id) or REDACTED_SECRET
+    else:
+        safe_span = mask_text_local(finding.span, workspace_id=workspace_id) or finding.span
+    safe_message = mask_text_local(finding.message, workspace_id=workspace_id)
+    safe_suggestion = mask_text_local(finding.suggestion, workspace_id=workspace_id)
+    return ReviewFinding(
+        rule=finding.rule,
+        severity=finding.severity,
+        span=safe_span,
+        message=safe_message,
+        suggestion=safe_suggestion,
+    )
+
+
+def _sanitize_review_for_trace(review: ReplyReview, workspace_id: str) -> ReplyReview:
+    """Return a copy of ReplyReview safe for trace/checkpoint persistence (zero raw PII/secrets)."""
+    if not review.findings:
+        return review
+    return ReplyReview(
+        verdict=review.verdict,
+        findings=[_redact_finding_for_trace(f, workspace_id) for f in review.findings],
+    )
+
+
+def _build_sanitized_round(
+    *,
+    round_index: int,
+    draft: str,
+    review: ReplyReview,
+    reviewer_latency_ms: float,
+    workspace_id: str,
+    revised_draft: str | None = None,
+) -> CoordinationRound:
+    return CoordinationRound(
+        round_index=round_index,
+        draft=mask_text_local(draft, workspace_id=workspace_id),
+        review=_sanitize_review_for_trace(review, workspace_id),
+        reviewer_latency_ms=reviewer_latency_ms,
+        revised_draft=mask_text_local(revised_draft, workspace_id=workspace_id) if revised_draft is not None else None,
+    )
+
+
 def run_review_loop(
     reviewer: ReviewerAgent,
     ctx: ReviewContext,
@@ -1962,11 +2028,12 @@ def run_review_loop(
 
             if review.verdict == "approve":
                 rounds.append(
-                    CoordinationRound(
+                    _build_sanitized_round(
                         round_index=round_idx,
                         draft=current_draft,
                         review=review,
                         reviewer_latency_ms=elapsed_ms,
+                        workspace_id=ctx.workspace_id,
                         revised_draft=None,
                     )
                 )
@@ -1984,11 +2051,12 @@ def run_review_loop(
 
             if review.verdict == "block" or round_idx >= max_rounds:
                 rounds.append(
-                    CoordinationRound(
+                    _build_sanitized_round(
                         round_index=round_idx,
                         draft=current_draft,
                         review=review,
                         reviewer_latency_ms=elapsed_ms,
+                        workspace_id=ctx.workspace_id,
                         revised_draft=None,
                     )
                 )
@@ -2012,11 +2080,12 @@ def run_review_loop(
                 total_latency_ms = round(total_latency_ms + rev_ms, 3)
                 logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
                 rounds.append(
-                    CoordinationRound(
+                    _build_sanitized_round(
                         round_index=round_idx,
                         draft=current_draft,
                         review=review,
                         reviewer_latency_ms=elapsed_ms,
+                        workspace_id=ctx.workspace_id,
                         revised_draft=None,
                     )
                 )
@@ -2030,7 +2099,7 @@ def run_review_loop(
                     final_reply=fallback_reply,
                     used_fallback=True,
                     integrity_failed=isinstance(exc, RevisionIntegrityError),
-                    fallback_reason=str(exc),
+                    fallback_reason=mask_text_local(str(exc), workspace_id=ctx.workspace_id),
                     total_reviewer_latency_ms=total_latency_ms,
                 )
             rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
@@ -2041,14 +2110,16 @@ def run_review_loop(
                 reason = "; ".join(integrity_errors)
                 logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
                 rounds.append(
-                    CoordinationRound(
+                    _build_sanitized_round(
                         round_index=round_idx,
                         draft=current_draft,
                         review=review,
                         reviewer_latency_ms=elapsed_ms,
+                        workspace_id=ctx.workspace_id,
                         revised_draft=next_draft,
                     )
                 )
+                safe_reason = mask_text_local(reason, workspace_id=ctx.workspace_id)
                 return CoordinationTrace(
                     reviewer_role=reviewer.permissions.role,
                     read_only_enforced=True,
@@ -2059,16 +2130,17 @@ def run_review_loop(
                     final_reply=fallback_reply,
                     used_fallback=True,
                     integrity_failed=True,
-                    fallback_reason=f"post-edit integrity failed: {reason}",
+                    fallback_reason=f"post-edit integrity failed: {safe_reason}",
                     total_reviewer_latency_ms=total_latency_ms,
                 )
 
             rounds.append(
-                CoordinationRound(
+                _build_sanitized_round(
                     round_index=round_idx,
                     draft=current_draft,
                     review=review,
                     reviewer_latency_ms=elapsed_ms,
+                    workspace_id=ctx.workspace_id,
                     revised_draft=next_draft,
                 )
             )

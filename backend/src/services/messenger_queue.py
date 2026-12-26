@@ -34,6 +34,7 @@ from typing import Any
 import valkey
 
 from core.config import get_settings
+from security.hook import mask_for_dlq
 from services import messenger
 from services.messenger import EventKind, InboundEvent, OrchestratorFor
 
@@ -817,16 +818,18 @@ class MessengerJobQueue:
         client = self._command_client
         if client is None:
             return
-        dlq_fields = {
+        raw_dlq_fields: dict[str, str] = {
             _decode_str(k): _decode_str(v)
             for k, v in raw_fields.items()
             if "token" not in _decode_str(k).lower() and "secret" not in _decode_str(k).lower()
         }
-        dlq_fields["original_entry_id"] = entry_id
-        dlq_fields["error_type"] = type(exc).__name__
-        dlq_fields["error_detail"] = str(exc)[:300]
-        dlq_fields["attempts"] = str(attempts)
-        dlq_fields["failed_at"] = _now_iso()
+        workspace_id = raw_dlq_fields.get("workspace_id") or None
+        raw_dlq_fields["original_entry_id"] = entry_id
+        raw_dlq_fields["error_type"] = type(exc).__name__
+        raw_dlq_fields["error_detail"] = str(mask_for_dlq(str(exc), workspace_id=workspace_id))[:300]
+        raw_dlq_fields["attempts"] = str(attempts)
+        raw_dlq_fields["failed_at"] = _now_iso()
+        dlq_fields: dict[str, str] = mask_for_dlq(raw_dlq_fields, workspace_id=workspace_id)
         try:
             client.xadd(self._dlq_stream_key, dlq_fields)
             logger.warning(
