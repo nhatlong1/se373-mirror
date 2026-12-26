@@ -383,9 +383,11 @@ def _workflow_status_and_error(
 
     money_guard = details.get("money_guard")
     has_money_guard = isinstance(money_guard, dict) and bool(money_guard.get("reply_replaced"))
+    compaction = details.get("compaction")
+    has_compaction_rejected = isinstance(compaction, dict) and bool(compaction.get("rejected"))
     classify_ran = any(isinstance(n, dict) and n.get("node") == "classify" for n in (nodes or []))
     missing_intent = (classify_ran or bool(state.get("handler"))) and not intent.get("primary_intent")
-    if details.get("workspace_unavailable") or has_money_guard or missing_intent:
+    if details.get("workspace_unavailable") or has_money_guard or missing_intent or has_compaction_rejected:
         return TraceStatus.DEGRADED, None
 
     if paused:

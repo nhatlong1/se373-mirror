@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+import time
+from typing import Any, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
@@ -26,6 +27,7 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from core import config
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from security.constants import REDACTED_PHONE
 from security.pii_mask import mask_text_local
 
@@ -267,6 +269,7 @@ class CompactionResult(BaseModel):
     pruned_messages: list[Any] = Field(default_factory=list)
     validator_result: ValidationResult | None = None
     error_message: str | None = None
+    latency_ms: float | None = None
 
 
 _TICKET_ID_RE = re.compile(r"\b((?:TCK|TK)(?:-[A-Za-z0-9]+)+|TK\d{6})\b", re.IGNORECASE)
@@ -364,96 +367,181 @@ def compact_conversation(
     - Runs validator BEFORE replacing old conversation.
     - If validation fails, preserves 100% of the old history and records trace error.
     """
-    if not messages:
-        return CompactionResult(
-            compacted=False,
-            error_message="Danh sách tin nhắn rỗng, không thể tóm tắt",
+    started = time.perf_counter()
+
+    def _finalize(
+        obs: Any | None,
+        result: CompactionResult,
+        *,
+        messages_before: int,
+        messages_after: int,
+        level: Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"],
+        status_message: str | None = None,
+        extra_output: dict[str, Any] | None = None,
+    ) -> CompactionResult:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        result.latency_ms = latency_ms
+        output_payload: dict[str, Any] = {
+            "compacted": result.compacted,
+            "messages_before": messages_before,
+            "messages_after": messages_after,
+            "latency_ms": latency_ms,
+        }
+        if extra_output:
+            output_payload.update(extra_output)
+        update_langfuse_observation(
+            obs,
+            output=output_payload,
+            level=level,
+            status_message=status_message,
+        )
+        return result
+
+    with langfuse_observation(
+        "memory.compaction",
+        as_type="span",
+        input={
+            "message_count": len(messages),
+            "has_previous_summary": bool(previous_summary),
+            "keep_recent": keep_recent,
+        },
+        metadata={
+            "has_llm": llm is not None,
+            "force_invalid_test": force_invalid_test,
+        },
+        trace_callback=config,
+    ) as obs:
+        if not messages:
+            empty_msg = "Danh sách tin nhắn rỗng, không thể tóm tắt"
+            return _finalize(
+                obs,
+                CompactionResult(
+                    compacted=False,
+                    error_message=empty_msg,
+                ),
+                messages_before=0,
+                messages_after=0,
+                level="WARNING",
+                status_message=empty_msg,
+            )
+
+        # The system prompt (and any old summary message) is not conversation: never summarise or keep it.
+        messages = [m for m in messages if not isinstance(m, SystemMessage)]
+        if not messages:
+            empty_msg = "Danh sách tin nhắn rỗng, không thể tóm tắt"
+            return _finalize(
+                obs,
+                CompactionResult(
+                    compacted=False,
+                    error_message=empty_msg,
+                ),
+                messages_before=0,
+                messages_after=0,
+                level="WARNING",
+                status_message=empty_msg,
+            )
+
+        messages_before = len(messages)
+        pending_tickets = extract_pending_tickets_from_messages(messages)
+        if previous_summary:
+            for t_id in _extract_pending_tickets_from_text(previous_summary):
+                if t_id not in pending_tickets:
+                    pending_tickets.append(t_id)
+
+        # Generate summary with LLM or fallback structured generation
+        summary_text = ""
+        structured_summary: ContextSummary | None = None
+        llm_error: str | None = None
+
+        if force_invalid_test:
+            # Intentionally produce invalid summary missing sections to verify validator rejection
+            summary_text = "Bản tóm tắt thiếu mục do kiểm thử lỗi."
+        elif llm is not None:
+            try:
+                # Try structured output first if supported by model
+                prompt = build_compaction_prompt(messages, verified_info, pending_tickets, previous_summary)
+                prompt_messages = [SystemMessage(content=prompt)]
+                ai_msg = (
+                    llm.invoke(prompt_messages, config=config) if config is not None else llm.invoke(prompt_messages)
+                )
+                summary_text = str(ai_msg.content).strip()
+            except Exception as e:
+                llm_error = str(e) or type(e).__name__
+                logger.warning("LLM compaction prompt failed: %s", e, exc_info=True)
+
+        if not summary_text and llm is None and not force_invalid_test:
+            # Deterministic fallback guaranteed to follow 6-section structure when no LLM is configured
+            last_human = next(
+                (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
+                "Yêu cầu hỗ trợ của khách hàng",
+            )
+            structured_summary = ContextSummary(
+                customer_need=str(last_human),
+                verified_info=dict(verified_info),
+                completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
+                pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
+                in_progress_actions=["Xử lý phản hồi"],
+                next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
+            )
+            summary_text = structured_summary.to_formatted_text()
+
+        # VALIDATE BEFORE REPLACING
+        val_res = validate_summary(
+            summary_text,
+            expected_verified_info=verified_info,
+            expected_pending_tickets=pending_tickets,
         )
 
-    # The system prompt (and any old summary message) is not conversation: never summarise or keep it.
-    messages = [m for m in messages if not isinstance(m, SystemMessage)]
-    if not messages:
-        return CompactionResult(
-            compacted=False,
-            error_message="Danh sách tin nhắn rỗng, không thể tóm tắt",
+        if not val_res.is_valid:
+            rejection_reason = "; ".join(val_res.reasons)
+            error_message = f"LLM compaction failed: {llm_error}" if llm_error is not None else rejection_reason
+            logger.warning(
+                "Compaction validator REJECTED summary: %s. Preserving full history.",
+                val_res.reasons,
+            )
+            return _finalize(
+                obs,
+                CompactionResult(
+                    compacted=False,
+                    summary=None,
+                    pruned_messages=messages,  # Keep 100% full history
+                    validator_result=val_res,
+                    error_message=error_message,
+                ),
+                messages_before=messages_before,
+                messages_after=messages_before,
+                level="ERROR" if llm_error is not None else "WARNING",
+                status_message=error_message,
+                extra_output={
+                    "missing_sections": list(val_res.missing_sections),
+                    "verified_preserved": val_res.verified_preserved,
+                    "pending_preserved": val_res.pending_preserved,
+                },
+            )
+
+        # VALIDATOR PASSED: Prune messages and retain recent turns
+        # Keep the recent window starting at a customer message: cutting between an AI tool call and its
+        # ToolMessage leaves an orphan tool result, which the chat API rejects on the next turn.
+        start = max(len(messages) - keep_recent, 0)
+        while start > 0 and not isinstance(messages[start], HumanMessage):
+            start -= 1
+        recent_msgs = messages[start:]
+        summary_message = SystemMessage(
+            content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}",
+            additional_kwargs={COMPACTED_SUMMARY_METADATA_KEY: True},
         )
+        new_pruned_messages = [summary_message, *recent_msgs]
 
-    pending_tickets = extract_pending_tickets_from_messages(messages)
-    if previous_summary:
-        for t_id in _extract_pending_tickets_from_text(previous_summary):
-            if t_id not in pending_tickets:
-                pending_tickets.append(t_id)
-
-    # Generate summary with LLM or fallback structured generation
-    summary_text = ""
-    structured_summary: ContextSummary | None = None
-
-    if force_invalid_test:
-        # Intentionally produce invalid summary missing sections to verify validator rejection
-        summary_text = "Bản tóm tắt thiếu mục do kiểm thử lỗi."
-    elif llm is not None:
-        try:
-            # Try structured output first if supported by model
-            prompt = build_compaction_prompt(messages, verified_info, pending_tickets, previous_summary)
-            prompt_messages = [SystemMessage(content=prompt)]
-            ai_msg = llm.invoke(prompt_messages, config=config) if config is not None else llm.invoke(prompt_messages)
-            summary_text = str(ai_msg.content).strip()
-        except Exception as e:
-            logger.warning("LLM compaction prompt failed: %s", e, exc_info=True)
-
-    if not summary_text and llm is None and not force_invalid_test:
-        # Deterministic fallback guaranteed to follow 6-section structure when no LLM is configured
-        last_human = next(
-            (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
-            "Yêu cầu hỗ trợ của khách hàng",
+        return _finalize(
+            obs,
+            CompactionResult(
+                compacted=True,
+                summary=summary_text,
+                structured_summary=structured_summary,
+                pruned_messages=new_pruned_messages,
+                validator_result=val_res,
+            ),
+            messages_before=messages_before,
+            messages_after=len(new_pruned_messages),
+            level="DEFAULT",
         )
-        structured_summary = ContextSummary(
-            customer_need=str(last_human),
-            verified_info=dict(verified_info),
-            completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
-            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
-            in_progress_actions=["Xử lý phản hồi"],
-            next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
-        )
-        summary_text = structured_summary.to_formatted_text()
-
-    # VALIDATE BEFORE REPLACING
-    val_res = validate_summary(
-        summary_text,
-        expected_verified_info=verified_info,
-        expected_pending_tickets=pending_tickets,
-    )
-
-    if not val_res.is_valid:
-        logger.warning(
-            "Compaction validator REJECTED summary: %s. Preserving full history.",
-            val_res.reasons,
-        )
-        return CompactionResult(
-            compacted=False,
-            summary=None,
-            pruned_messages=messages,  # Keep 100% full history
-            validator_result=val_res,
-            error_message="; ".join(val_res.reasons),
-        )
-
-    # VALIDATOR PASSED: Prune messages and retain recent turns
-    # Keep the recent window starting at a customer message: cutting between an AI tool call and its
-    # ToolMessage leaves an orphan tool result, which the chat API rejects on the next turn.
-    start = max(len(messages) - keep_recent, 0)
-    while start > 0 and not isinstance(messages[start], HumanMessage):
-        start -= 1
-    recent_msgs = messages[start:]
-    summary_message = SystemMessage(
-        content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}",
-        additional_kwargs={COMPACTED_SUMMARY_METADATA_KEY: True},
-    )
-    new_pruned_messages = [summary_message, *recent_msgs]
-
-    return CompactionResult(
-        compacted=True,
-        summary=summary_text,
-        structured_summary=structured_summary,
-        pruned_messages=new_pruned_messages,
-        validator_result=val_res,
-    )

@@ -127,6 +127,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.ticket_events: list[dict[str, Any]] = []
         self.money_guard: dict[str, Any] | None = None
         self.fast_path: dict[str, Any] | None = None
+        self.compaction: dict[str, Any] | None = None
 
     def _sanitize_error(self, error: BaseException | str) -> str:
         """Sanitize an exception or error message via the unified trace security hook."""
@@ -281,6 +282,19 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     def record_fast_path(self, info: dict[str, Any]) -> None:
         """Record that a read-only tool was selected deterministically, bypassing the LLM tool-choice step."""
         self.fast_path = mask_sensitive_data(dict(info))
+
+    def record_compaction(self, info: dict[str, Any]) -> None:
+        """Record conversation compaction telemetry (UC-06) with PII-sanitized payload."""
+        sanitized_raw = sanitize_trace_payload(dict(info), workspace_id=self.workspace_id)
+        sanitized: dict[str, Any] = dict(sanitized_raw) if isinstance(sanitized_raw, dict) else {"value": sanitized_raw}
+        for key in ("rejected", "error", "error_message"):
+            val = sanitized.get(key)
+            if isinstance(val, (str, BaseException)) and val:
+                sanitized[key] = self._sanitize_error(val)
+        if isinstance(sanitized.get("latency_ms"), (int, float)):
+            sanitized["latency_ms"] = round(float(sanitized["latency_ms"]), 2)
+        with self._lock:
+            self.compaction = sanitized
 
     def record_confirmation(self, event: str, info: dict[str, Any]) -> None:
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
@@ -777,6 +791,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 trace_record["money_guard"] = self.money_guard
             if self.fast_path is not None:
                 trace_record["fast_path"] = self.fast_path
+            if self.compaction is not None:
+                trace_record["compaction"] = self.compaction
 
             # Snapshot under lock so concurrent callbacks cannot mutate during deepcopy
             trace_snapshot = copy.deepcopy(trace_record)

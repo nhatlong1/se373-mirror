@@ -409,3 +409,228 @@ def test_recompaction_preserves_tickets_from_previous_summary_and_marks_summary_
     assert rejected.validator_result is not None
     assert rejected.validator_result.pending_preserved is False
     assert any("TK542665" in r for r in rejected.validator_result.reasons)
+
+
+def _install_fake_langfuse_client(monkeypatch):
+    from contextlib import contextmanager
+
+    started_spans: list[dict] = []
+    updated_spans: list[dict] = []
+
+    class FakeObservation:
+        def update(self, **kwargs):
+            updated_spans.append(kwargs)
+
+    class FakeLangfuseClient:
+        def get_current_trace_id(self):
+            return "trace-compaction-123"
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            started_spans.append(kwargs)
+            yield FakeObservation()
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: FakeLangfuseClient())
+    return started_spans, updated_spans
+
+
+def test_compact_conversation_emits_langfuse_span_and_latency_on_success(monkeypatch):
+    """compact_conversation emits a memory.compaction span with latency_ms, message counts, and DEFAULT level."""
+    started_spans, updated_spans = _install_fake_langfuse_client(monkeypatch)
+    msgs: list[BaseMessage] = [
+        HumanMessage(content="Đơn MM10131 của tôi sao rồi?"),
+        AIMessage(content="Đơn hàng MM10131 đang được giao ạ."),
+    ]
+
+    res = compact_conversation(
+        messages=msgs,
+        verified_info={"order_code": "MM10131"},
+        llm=None,
+    )
+
+    assert res.compacted is True
+    assert res.latency_ms is not None and res.latency_ms >= 0.0
+    assert len(started_spans) == 1
+    assert started_spans[0]["name"] == "memory.compaction"
+    assert started_spans[0]["as_type"] == "span"
+    assert len(updated_spans) == 1
+    update_kwargs = updated_spans[0]
+    assert update_kwargs["level"] == "DEFAULT"
+    assert update_kwargs["output"]["compacted"] is True
+    assert update_kwargs["output"]["messages_before"] == 2
+    assert update_kwargs["output"]["messages_after"] == len(res.pruned_messages)
+    assert update_kwargs["output"]["latency_ms"] == res.latency_ms
+
+
+def test_compact_conversation_langfuse_span_masks_phone_on_validation_rejection(monkeypatch):
+    """Validation rejection sets WARNING level, records latency_ms, and masks raw phone numbers in status_message."""
+    started_spans, updated_spans = _install_fake_langfuse_client(monkeypatch)
+    msgs: list[BaseMessage] = [
+        HumanMessage(content="SĐT của tôi là 0901234567"),
+        AIMessage(content="Dạ em đã ghi nhận số điện thoại ạ."),
+    ]
+
+    res = compact_conversation(
+        messages=msgs,
+        verified_info={"phone": "0901234567"},
+        force_invalid_test=True,
+    )
+
+    assert res.compacted is False
+    assert res.latency_ms is not None and res.latency_ms >= 0.0
+    assert len(res.pruned_messages) == len(msgs)
+    assert len(started_spans) == 1
+    assert started_spans[0]["name"] == "memory.compaction"
+    assert len(updated_spans) == 1
+    update_kwargs = updated_spans[0]
+    assert update_kwargs["level"] == "WARNING"
+    assert update_kwargs["output"]["compacted"] is False
+    assert update_kwargs["output"]["messages_before"] == 2
+    assert update_kwargs["output"]["messages_after"] == 2
+    assert update_kwargs["output"]["latency_ms"] == res.latency_ms
+    assert update_kwargs["status_message"]
+    assert "0901234567" not in update_kwargs["status_message"]
+
+
+def test_compact_conversation_langfuse_span_records_error_level_on_llm_exception(monkeypatch):
+    """LLM invocation failure sets ERROR level on memory.compaction span and masks PII in status_message."""
+    _, updated_spans = _install_fake_langfuse_client(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.invoke.side_effect = RuntimeError("LLM timeout for customer 0901234567")
+
+    msgs: list[BaseMessage] = [
+        HumanMessage(content="Kiểm tra giúp tôi đơn hàng"),
+        AIMessage(content="Dạ em đang kiểm tra ạ."),
+    ]
+    res = compact_conversation(
+        messages=msgs,
+        verified_info={"phone": "0901234567"},
+        llm=mock_llm,
+    )
+
+    assert res.compacted is False
+    assert res.latency_ms is not None and res.latency_ms >= 0.0
+    assert len(updated_spans) == 1
+    update_kwargs = updated_spans[0]
+    assert update_kwargs["level"] == "ERROR"
+    assert update_kwargs["output"]["compacted"] is False
+    assert update_kwargs["output"]["latency_ms"] == res.latency_ms
+    assert update_kwargs["status_message"]
+    assert "0901234567" not in update_kwargs["status_message"]
+
+
+def test_compact_conversation_fail_open_when_langfuse_raises(monkeypatch):
+    """Langfuse client outage must not break compaction or latency recording."""
+
+    class BrokenLangfuseClient:
+        def get_current_trace_id(self):
+            return "trace-broken"
+
+        def start_as_current_observation(self, **kwargs):
+            raise RuntimeError("langfuse unavailable")
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: BrokenLangfuseClient())
+
+    msgs: list[BaseMessage] = [
+        HumanMessage(content="Đơn hàng MM10131 tới đâu rồi?"),
+        AIMessage(content="Đang giao ạ."),
+    ]
+    res = compact_conversation(
+        messages=msgs,
+        verified_info={"order_code": "MM10131"},
+        llm=None,
+    )
+    assert res.compacted is True
+    assert res.latency_ms is not None and res.latency_ms >= 0.0
+
+
+def test_helpdesk_tracer_record_compaction_masks_pii_and_persists(tmp_path):
+    """HelpdeskTraceCallbackHandler.record_compaction masks raw phone numbers and persists compaction telemetry."""
+    from observability.tracer import HelpdeskTraceCallbackHandler
+
+    tracer = HelpdeskTraceCallbackHandler(
+        workspace_id="moc-mien-florist",
+        conversation_id="sess-tracer-compact",
+        run_id="run-tracer-compact",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    tracer.record_compaction(
+        {
+            "compacted": False,
+            "rejected": "Mất thông tin đã xác minh 'phone': '0901234567' không xuất hiện trong bản tóm tắt",
+            "messages_before": 12,
+            "latency_ms": 14.567,
+        }
+    )
+
+    trace = tracer._finalize_and_save(status="degraded")
+    assert trace["status"] == "degraded"
+    assert "compaction" in trace
+    assert trace["compaction"]["compacted"] is False
+    assert trace["compaction"]["messages_before"] == 12
+    assert trace["compaction"]["latency_ms"] == 14.57
+    assert "0901234567" not in trace["compaction"]["rejected"]
+
+
+def test_uc03_agent_compaction_records_latency_tracer_and_degraded_status_on_rejection(tmp_path, monkeypatch):
+    """UC03Agent records latency_ms, updates tracer.compaction with masked rejection, and marks trace degraded."""
+    from typing import Any, cast
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
+    close_all_checkpointers()
+    db_file = tmp_path / "compaction_rejected_test.db"
+    mem_mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+
+    store = Store("moc-mien-florist", ":memory:")
+    http = TestClient(create_app("moc-mien-florist", store))
+    api_client = BusinessApiClient("http://testserver", http_client=cast(Any, http), sleep=lambda _: None)
+    ws = load_workspace("moc-mien-florist", api=api_client)
+    gate = ConfirmationGate(PendingActionStore())
+    guard = IdentityGuard()
+    service = ToolService(ws, gate, guard)
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+    # Return an invalid summary that omits required sections and verified phone
+    mock_llm.invoke.return_value = AIMessage(content="Bản tóm tắt thiếu mục.")
+    mock_bound.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "c1",
+                }
+            ],
+        ),
+        AIMessage(
+            content="Dạ đơn hàng MM10131 của chị Quách Yến Thảo đang được giao ạ.",
+            tool_calls=[],
+        ),
+    ]
+
+    agent = UC03Agent(
+        workspace_id="moc-mien-florist",
+        llm=mock_llm,
+        service=service,
+        memory_manager=mem_mgr,
+        compaction_threshold=1,
+    )
+
+    res = agent.run("Kiểm tra đơn MM10131 sđt 0393826437", session_id="sess-compact-reject", turn_id=1)
+    assert res["compacted"] is False
+    assert res["compaction"]["rejected"]
+    assert res["compaction"]["latency_ms"] is not None and res["compaction"]["latency_ms"] >= 0.0
+    assert res["trace"] is not None
+    assert res["trace"]["status"] == "degraded"
+    assert res["trace"]["compaction"]["compacted"] is False
+    assert res["trace"]["compaction"]["latency_ms"] is not None
+    assert "0393826437" not in str(res["trace"]["compaction"])
+
+    from observability.trace_writer import flush_trace_writer
+
+    flush_trace_writer()
+    close_all_checkpointers()
