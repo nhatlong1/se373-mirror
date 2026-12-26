@@ -102,6 +102,7 @@ def test_readiness_endpoint_exposes_sanitized_worker_stats_snapshots():
 
     sse_worker = get_sse_delivery_worker()
     sse_worker.reset(drain=False)
+    sse_worker.reset(drain=True)
 
     queue = MessengerJobQueue(valkey_url=None, worker_concurrency=1)
     set_messenger_queue(queue)
