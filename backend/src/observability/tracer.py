@@ -1,5 +1,6 @@
 import copy
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -52,6 +53,22 @@ def _persist_run_trace(workspace_id: str, trace_data: dict[str, Any], base_dir: 
     save_run_trace(workspace_id=workspace_id, trace_data=trace_data, base_dir=base_dir)
 
 
+def _extract_response_metadata_model(response: LLMResult) -> str | None:
+    """Extract model name from generation message response_metadata (e.g., ChatGoogleGenerativeAI)."""
+    for gen_list in response.generations or ():
+        for gen in gen_list or ():
+            msg = getattr(gen, "message", None)
+            meta = getattr(msg, "response_metadata", None) if msg is not None else None
+            if isinstance(meta, dict):
+                for key in ("model_name", "model"):
+                    candidate = meta.get(key)
+                    if isinstance(candidate, str):
+                        candidate = candidate.strip()
+                    if candidate:
+                        return str(candidate)
+    return None
+
+
 class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     def __init__(
         self,
@@ -63,6 +80,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         phase: str = "turn",
     ):
         super().__init__()
+        self._lock = threading.Lock()
         self.workspace_id = workspace_id or "default"
         self.conversation_id = conversation_id or "default"
         self.run_id = run_id or str(uuid.uuid4())
@@ -91,6 +109,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.llm_errors: list[dict[str, Any]] = []
         self.embedding_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
+        self.rag_retrievals: list[dict[str, Any]] = []
         self.confirmations: list[dict[str, Any]] = []
         self._accumulated_cost_usd: float = 0.0
         self.token_usage: dict[str, Any] = {
@@ -155,17 +174,21 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     }
                 )
 
-        self.rag_retrieval = {
+        retrieval_entry: dict[str, Any] = {
             "query": mask_sensitive_data(query),
             "documents_count": len(extracted_docs),
             "documents": extracted_docs,
         }
         if latency_ms is not None:
-            self.rag_retrieval["latency_ms"] = round(latency_ms, 2)
+            retrieval_entry["latency_ms"] = round(latency_ms, 2)
         if status != "success":
-            self.rag_retrieval["status"] = status
+            retrieval_entry["status"] = status
         if error is not None:
-            self.rag_retrieval["error"] = self._sanitize_error(error)
+            retrieval_entry["error"] = self._sanitize_error(error)
+
+        with self._lock:
+            self.rag_retrieval = retrieval_entry
+            self.rag_retrievals.append(retrieval_entry)
 
     def record_embedding(
         self,
@@ -201,32 +224,38 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         if eff_prompt == 0 and eff_total > 0:
             eff_prompt = eff_total
 
+        resolved_cost: float = 0.0
+        resolved_unpriced: bool = False
+        resolved_model: str = ""
         if prompt_tokens is not None or total_tokens is not None or eff_total > 0:
-            resolved_cost = estimated_cost_usd
-            resolved_unpriced = unpriced_model
+            raw_cost = estimated_cost_usd
+            raw_unpriced = unpriced_model
             resolved_model = (model_name or "").lower().strip()
-            if resolved_cost is None or resolved_unpriced is None:
+            if raw_cost is None or raw_unpriced is None:
                 try:
                     calc = calculate_cost_details(
                         model_name=model_name or "",
                         prompt_tokens=eff_prompt,
                         completion_tokens=0,
                     )
-                    if resolved_cost is None:
-                        resolved_cost = calc.cost_usd
-                    if resolved_unpriced is None:
-                        resolved_unpriced = calc.unpriced_model
+                    if raw_cost is None:
+                        raw_cost = calc.cost_usd
+                    if raw_unpriced is None:
+                        raw_unpriced = calc.unpriced_model
                     resolved_model = calc.model_name
                 except Exception:  # noqa: BLE001 - fail open on telemetry pricing errors
-                    resolved_cost = float(resolved_cost or 0.0)
-                    resolved_unpriced = bool(resolved_unpriced)
+                    raw_cost = float(raw_cost or 0.0)
+                    raw_unpriced = bool(raw_unpriced)
 
+            resolved_cost = float(raw_cost)
+            resolved_unpriced = bool(raw_unpriced)
             event["prompt_tokens"] = eff_prompt
             event["total_tokens"] = eff_total
-            event["estimated_cost_usd"] = round(float(resolved_cost), 6)
+            event["estimated_cost_usd"] = round(resolved_cost, 6)
             if resolved_unpriced:
                 event["unpriced_model"] = True
 
+        with self._lock:
             if eff_total > 0:
                 self.token_usage["prompt_tokens"] += eff_prompt
                 self.token_usage["total_tokens"] += eff_total
@@ -235,10 +264,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 )
                 self.token_usage["embedding_tokens"] = int(self.token_usage.get("embedding_tokens") or 0) + eff_total
                 self.token_usage["embedding_cost_usd"] = round(
-                    float(self.token_usage.get("embedding_cost_usd") or 0.0) + float(resolved_cost),
+                    float(self.token_usage.get("embedding_cost_usd") or 0.0) + resolved_cost,
                     6,
                 )
-                self._accumulated_cost_usd += float(resolved_cost)
+                self._accumulated_cost_usd += resolved_cost
                 self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
                 self.token_usage["token_usage_available"] = True
                 if resolved_unpriced:
@@ -247,7 +276,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     if resolved_model and resolved_model not in unpriced_list:
                         unpriced_list.append(resolved_model)
 
-        self.embedding_calls.append(event)
+            self.embedding_calls.append(event)
 
     def record_fast_path(self, info: dict[str, Any]) -> None:
         """Record that a read-only tool was selected deterministically, bypassing the LLM tool-choice step."""
@@ -263,23 +292,38 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 sanitized[key] = self._sanitize_error(val)
         if isinstance(sanitized.get("latency_ms"), (int, float)):
             sanitized["latency_ms"] = round(float(sanitized["latency_ms"]), 2)
-        self.compaction = sanitized
+        with self._lock:
+            self.compaction = sanitized
 
     def record_confirmation(self, event: str, info: dict[str, Any]) -> None:
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
         self.confirmations.append(mask_sensitive_data({"event": event, **info}))
 
-    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], output: Any, latency_ms: float = 0.0) -> None:
-        """Record a tool the confirmation gate ran itself, so no callback fires for it."""
-        self.tool_calls.append(
-            {
-                "tool_name": tool_name,
-                "arguments": mask_sensitive_data(arguments),
-                "output": mask_sensitive_data(output),
-                "latency_ms": round(latency_ms, 2),
-                "status": "success",
-            }
-        )
+    def record_tool_call(
+        self,
+        tool_name: str,
+        arguments: Any,
+        output: Any,
+        latency_ms: float = 0.0,
+        *,
+        status: str = "success",
+        error: BaseException | str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a manually dispatched tool call (e.g. confirmation gate or UC-02 evidence tools)."""
+        entry: dict[str, Any] = {
+            "tool_name": tool_name,
+            "arguments": mask_sensitive_data(arguments),
+            "output": mask_sensitive_data(output),
+            "latency_ms": round(latency_ms, 2),
+            "status": status,
+        }
+        if error is not None:
+            entry["error"] = self._sanitize_error(error)
+        if metadata:
+            entry["metadata"] = mask_sensitive_data(metadata)
+        with self._lock:
+            self.tool_calls.append(entry)
 
     def on_chain_start(
         self,
@@ -519,7 +563,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             query = ret_info.get("query", "")
             latency_ms = round((time.perf_counter() - ret_info["start"]) * 1000, 2)
 
-        self.rag_retrieval = {
+        retrieval_entry: dict[str, Any] = {
             "query": mask_sensitive_data(query),
             "documents_count": 0,
             "documents": [],
@@ -527,6 +571,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "status": "error",
             "error": self._sanitize_error(error),
         }
+        with self._lock:
+            self.rag_retrieval = retrieval_entry
+            self.rag_retrievals.append(retrieval_entry)
 
     def _record_llm_start(
         self,
@@ -540,10 +587,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         model_name = (
             meta.get("ls_model_name") or meta.get("model_name") or params.get("model_name") or params.get("model")
         )
-        self.llm_timers[str(run_id)] = {
+        timer_entry = {
             "model_name": str(model_name) if model_name else None,
             "start": time.perf_counter(),
         }
+        with self._lock:
+            self.llm_timers[str(run_id)] = timer_entry
 
     def on_chat_model_start(
         self,
@@ -579,7 +628,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
-        llm_info = self.llm_timers.pop(str(run_id), None)
+        with self._lock:
+            llm_info = self.llm_timers.pop(str(run_id), None)
         latency_ms = round((time.perf_counter() - llm_info["start"]) * 1000, 2) if llm_info else 0.0
 
         # 1. Check llm_output token usage
@@ -602,7 +652,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         total_tokens += int(u.get("total_tokens") or (in_tok + out_tok))
 
         model_name = (
-            (llm_info or {}).get("model_name") or (response.llm_output or {}).get("model_name") or self.model_name
+            (llm_info or {}).get("model_name")
+            or (response.llm_output or {}).get("model_name")
+            or _extract_response_metadata_model(response)
+            or self.model_name
         )
         llm_call_entry: dict[str, Any] = {
             "model_name": str(model_name),
@@ -613,26 +666,33 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "status": "success",
         }
 
+        calc = None
         if total_tokens > 0:
             calc = calculate_cost_details(
                 model_name=str(model_name),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
             )
-            self.token_usage["prompt_tokens"] += prompt_tokens
-            self.token_usage["completion_tokens"] += completion_tokens
-            self.token_usage["total_tokens"] += total_tokens
-            self._accumulated_cost_usd += calc.cost_usd
-            self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
-            self.token_usage["token_usage_available"] = True
             if calc.unpriced_model:
                 llm_call_entry["unpriced_model"] = True
-                self.token_usage["has_unpriced_model"] = True
-                unpriced_list = self.token_usage.setdefault("unpriced_models", [])
-                if calc.model_name not in unpriced_list:
-                    unpriced_list.append(calc.model_name)
 
-        self.llm_calls.append(mask_sensitive_data(llm_call_entry))
+        masked_entry = mask_sensitive_data(llm_call_entry)
+
+        with self._lock:
+            if calc is not None:
+                self.token_usage["prompt_tokens"] += prompt_tokens
+                self.token_usage["completion_tokens"] += completion_tokens
+                self.token_usage["total_tokens"] += total_tokens
+                self._accumulated_cost_usd += calc.cost_usd
+                self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
+                self.token_usage["token_usage_available"] = True
+                if calc.unpriced_model:
+                    self.token_usage["has_unpriced_model"] = True
+                    unpriced_list = self.token_usage.setdefault("unpriced_models", [])
+                    if calc.model_name not in unpriced_list:
+                        unpriced_list.append(calc.model_name)
+
+            self.llm_calls.append(masked_entry)
 
     def on_llm_error(
         self,
@@ -642,20 +702,21 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
-        llm_info = self.llm_timers.pop(str(run_id), None)
+        with self._lock:
+            llm_info = self.llm_timers.pop(str(run_id), None)
         latency_ms = 0.0
         model_name = self.model_name
         if llm_info:
             latency_ms = round((time.perf_counter() - llm_info["start"]) * 1000, 2)
             model_name = llm_info.get("model_name") or self.model_name
-        self.llm_errors.append(
-            {
-                "model_name": model_name,
-                "latency_ms": latency_ms,
-                "status": "error",
-                "error": self._sanitize_error(error),
-            }
-        )
+        error_entry = {
+            "model_name": model_name,
+            "latency_ms": latency_ms,
+            "status": "error",
+            "error": self._sanitize_error(error),
+        }
+        with self._lock:
+            self.llm_errors.append(error_entry)
 
     def record_ticket_event(self, event: str, info: dict[str, Any]) -> None:
         """One step of the ticket branch: created / deduplicated / looked_up / status_changed / blocked."""
@@ -671,63 +732,73 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         error_message: str | None = None,
     ) -> dict[str, Any]:
         """Aggregate trace and persist to local JSONL."""
-        if self.has_finished:
-            return self.final_trace or {}
+        sanitized_error_message = self._sanitize_error(error_message) if error_message else None
 
-        self.end_time = time.perf_counter()
-        self.total_latency_ms = round((self.end_time - self.start_time) * 1000, 2)
+        with self._lock:
+            if self.has_finished:
+                return self.final_trace or {}
 
-        # Record actual intent classification without fabricating a default intent
-        intent_data = self.intent_classification
+            self.end_time = time.perf_counter()
+            self.total_latency_ms = round((self.end_time - self.start_time) * 1000, 2)
 
-        # Build comprehensive trace payload
-        trace_record: dict[str, Any] = {
-            "run_id": self.run_id,
-            "node": "callback",
-            "phase": self.phase,
-            "workspace_id": self.workspace_id,
-            "conversation_id": self.conversation_id,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "status": status,
-            "total_latency_ms": self.total_latency_ms,
-            "intent_classification": intent_data,
-            "nodes_executed": self.nodes_executed,
-            "tool_calls": self.tool_calls,
-            "token_usage": self.token_usage,
-        }
+            # Record actual intent classification without fabricating a default intent
+            intent_data = self.intent_classification
 
-        if self.llm_calls:
-            trace_record["llm_calls"] = self.llm_calls
+            # Build comprehensive trace payload
+            trace_record: dict[str, Any] = {
+                "run_id": self.run_id,
+                "node": "callback",
+                "phase": self.phase,
+                "workspace_id": self.workspace_id,
+                "conversation_id": self.conversation_id,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "status": status,
+                "total_latency_ms": self.total_latency_ms,
+                "intent_classification": intent_data,
+                "nodes_executed": self.nodes_executed,
+                "tool_calls": self.tool_calls,
+                "token_usage": self.token_usage,
+            }
 
-        if self.llm_errors:
-            trace_record["llm_errors"] = self.llm_errors
+            if self.llm_calls:
+                trace_record["llm_calls"] = self.llm_calls
 
-        if self.embedding_calls:
-            trace_record["embedding_calls"] = self.embedding_calls
+            if self.llm_errors:
+                trace_record["llm_errors"] = self.llm_errors
 
-        if self.rag_retrieval is not None:
-            trace_record["retrieval"] = self.rag_retrieval
+            if self.embedding_calls:
+                trace_record["embedding_calls"] = self.embedding_calls
 
-        if self.confirmations:
-            trace_record["confirmations"] = self.confirmations
+            if self.rag_retrieval is not None:
+                trace_record["retrieval"] = self.rag_retrieval
 
-        if self.user_input is not None:
-            trace_record["input_message"] = mask_sensitive_data(self.user_input)
+            if self.rag_retrievals:
+                trace_record["retrievals"] = self.rag_retrievals
 
-        if error_message:
-            trace_record["error"] = self._sanitize_error(error_message)
+            if self.confirmations:
+                trace_record["confirmations"] = self.confirmations
 
-        if self.ticket_events:
-            trace_record["ticket_branch"] = self.ticket_events
-        if self.money_guard is not None:
-            trace_record["money_guard"] = self.money_guard
-        if self.fast_path is not None:
-            trace_record["fast_path"] = self.fast_path
-        if self.compaction is not None:
-            trace_record["compaction"] = self.compaction
+            if self.user_input is not None:
+                trace_record["input_message"] = mask_sensitive_data(self.user_input)
 
-        # Persist to workspace-isolated storage via the managed background trace writer
-        trace_snapshot = copy.deepcopy(trace_record)
+            if sanitized_error_message:
+                trace_record["error"] = sanitized_error_message
+
+            if self.ticket_events:
+                trace_record["ticket_branch"] = self.ticket_events
+            if self.money_guard is not None:
+                trace_record["money_guard"] = self.money_guard
+            if self.fast_path is not None:
+                trace_record["fast_path"] = self.fast_path
+            if self.compaction is not None:
+                trace_record["compaction"] = self.compaction
+
+            # Snapshot under lock so concurrent callbacks cannot mutate during deepcopy
+            trace_snapshot = copy.deepcopy(trace_record)
+            self.has_finished = True
+            self.final_trace = trace_record
+
+        # Persist to workspace-isolated storage outside the lock to avoid I/O contention or deadlocks
         try:
             submitted = submit_trace_task(
                 _persist_run_trace,
@@ -751,8 +822,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 sanitized,
                 exc_info=True,
             )
-            trace_record["storage_error"] = sanitized
+            with self._lock:
+                trace_record["storage_error"] = sanitized
 
-        self.has_finished = True
-        self.final_trace = trace_record
         return trace_record

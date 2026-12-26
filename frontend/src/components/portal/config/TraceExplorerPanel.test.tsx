@@ -657,4 +657,57 @@ describe("TraceExplorerPanel", () => {
     await screen.findByText("Cho hỏi giờ mở cửa?");
     expect(screen.queryByRole("button", { name: /Trạng thái hệ thống:/i })).not.toBeInTheDocument();
   });
+
+  it("loads the matching trace run automatically when initialRunId is provided", async () => {
+    const getTrace = vi.fn().mockResolvedValue({
+      summary: {
+        run_id: "run-2",
+        conversation_id: "conv-2",
+        channel: "messenger",
+        timestamp: "2026-01-12T11:00:00Z",
+        handler: "uc02",
+        use_cases: [],
+        intent: "faq",
+        status: "success",
+        latency_ms: 510,
+        total_tokens: 210,
+        estimated_cost_usd: 0.0015,
+        tool_calls_count: 0,
+        uc08_verdict: null,
+        staff_review: null,
+        input_preview: "Có giao hàng hỏa tốc không?",
+        reply_preview: "Có giao hỏa tốc trong 2 giờ.",
+      },
+      workspace_id: "ws-1",
+      nodes: [],
+      classification: null,
+      retrieval: null,
+      tool_calls: [],
+      skills: [],
+      reviewer: null,
+      review: { uc08_verdict: null, staff_status: null, staff_reason: null, review_id: null },
+      tokens: { total_tokens: 210, prompt_tokens: 120, completion_tokens: 90, estimated_cost_usd: 0.0015, sources: [] },
+      memory: null,
+      compaction: null,
+      ticket_branch: [],
+      money_guard: null,
+      confirmations: [],
+      errors: [],
+      input_message: "Có giao hàng hỏa tốc không?",
+      final_response: "Có giao hỏa tốc trong 2 giờ.",
+      raw: [],
+    });
+    const deepLinkClient: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace,
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={deepLinkClient} initialRunId="run-2" />);
+
+    await waitFor(() => {
+      expect(getTrace).toHaveBeenCalledWith("ws-1", "run-2");
+    });
+    expect(await screen.findByText("Chi tiết lượt trả lời")).toBeInTheDocument();
+    expect(await screen.findByText("Có giao hỏa tốc trong 2 giờ.")).toBeInTheDocument();
+  });
 });
