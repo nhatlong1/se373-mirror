@@ -13,7 +13,9 @@ from security.constants import (
 )
 from security.hook import (
     get_security_hook,
+    mask_for_audit,
     mask_for_checkpoint,
+    mask_for_dlq,
     mask_for_log,
     mask_for_memory,
     mask_for_trace,
@@ -47,7 +49,20 @@ def test_security_hook_intercepts_and_sanitizes_across_targets():
     clean_lg = mask_for_log("Logging token sk-proj-1234567890abcdef")
     assert REDACTED_SECRET in clean_lg
 
-    assert hook.total_intercepts >= 4
+    # 5. Audit target
+    clean_audit = mask_for_audit(
+        {"workspace_id": "test-ws", "customer_id": "0901234567", "reason": "CCCD 079201012345"},
+        workspace_id="test-ws",
+    )
+    assert clean_audit["customer_id"] != "0901234567"
+    assert REDACTED_CCCD in clean_audit["reason"]
+
+    # 6. DLQ target
+    clean_dlq = mask_for_dlq({"text": "CCCD 079201012345 token sk-proj-1234567890abcdef"})
+    assert REDACTED_CCCD in clean_dlq["text"]
+    assert REDACTED_SECRET in clean_dlq["text"]
+
+    assert hook.total_intercepts >= 6
 
 
 def test_save_run_trace_invokes_centralized_hook(tmp_path):
