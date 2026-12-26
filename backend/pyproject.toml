@@ -28,7 +28,7 @@ dependencies = [
     "qdrant-client[fastembed]==1.21.0",
     "safetensors==0.8.0",
     "starlette==1.9.0",
-    "tokenizers==0.23.3",
+    "tokenizers==1.0.0",
     "tzdata==2026.6",
     "underthesea-core==3.3.3",
     "uvicorn==0.54.0",
