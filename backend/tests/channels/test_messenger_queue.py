@@ -633,13 +633,14 @@ def test_webhook_and_staff_review_endpoints_return_immediately_when_queue_runnin
     fanpage.save(MM, FanpageUpdate(page_id=MM_PAGE, page_access_token=PAGE_TOKEN))
     handled_webhooks: list[str] = []
     delivered_reviews: list[str] = []
+    release_workers = threading.Event()
 
     def slow_webhook_handler(_ws: str, event: InboundEvent, _orch_for: Any) -> None:
-        time.sleep(0.15)
+        assert release_workers.wait(timeout=5.0)
         handled_webhooks.append(event.psid)
 
     def slow_review_handler(_ws: str, session_id: str, _orch: Any) -> None:
-        time.sleep(0.15)
+        assert release_workers.wait(timeout=5.0)
         delivered_reviews.append(session_id)
 
     fake_valkey = FakeValkeyStreams()
@@ -655,13 +656,17 @@ def test_webhook_and_staff_review_endpoints_return_immediately_when_queue_runnin
 
     try:
         client = TestClient(app)
+        # Warm up TestClient/app cold-start (middleware stack & lazy imports) before timing.
+        client.get("/health/live")
+
         t0 = time.perf_counter()
         res = _signed_post(client, _batch_payload(10, same_psid=False, prefix="nb"))
         webhook_ms = (time.perf_counter() - t0) * 1000
         assert res.status_code == 200
         assert res.json() == {"status": "ok", "accepted": 10, "duplicates": 0, "unrouted": 0}
-        # Must not block on 10x150ms workers
-        assert webhook_ms < 120.0, f"Webhook blocked for {webhook_ms:.1f}ms"
+        # Must return before gated workers complete (never block on worker execution)
+        assert handled_webhooks == []
+        assert webhook_ms < 1000.0, f"Webhook blocked for {webhook_ms:.1f}ms"
 
         # Staff review decision on a Messenger session also returns immediately
         conv = messenger.conversation_id_for(PSID)
@@ -684,15 +689,18 @@ def test_webhook_and_staff_review_endpoints_return_immediately_when_queue_runnin
         )
         review_ms = (time.perf_counter() - t1) * 1000
         assert rev_res.status_code == 200
-        assert review_ms < 120.0, f"Review decision blocked for {review_ms:.1f}ms"
+        assert delivered_reviews == []
+        assert review_ms < 1000.0, f"Review decision blocked for {review_ms:.1f}ms"
 
-        # Wait for async workers to finish both
+        # Release gated workers and wait for async workers to finish both
+        release_workers.set()
         deadline = time.monotonic() + 3.0
         while (len(handled_webhooks) < 10 or len(delivered_reviews) < 1) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert len(handled_webhooks) == 10
         assert delivered_reviews == [conv]
     finally:
+        release_workers.set()
         queue.stop_sync()
         set_messenger_queue(None)
 
