@@ -138,14 +138,21 @@ class TicketNotifier:
                     "created_at": note.created_at.isoformat(),
                 },
             )
-        logger.info(
+        if note.status == NotificationStatus.FAILED:
+            log_level = logging.ERROR
+        elif note.status == NotificationStatus.SKIPPED:
+            log_level = logging.WARNING
+        else:
+            log_level = logging.INFO
+        logger.log(
+            log_level,
             "Ticket %s %s -> %s: customer notification %s via %s%s",
             ticket.ticket_id,
             from_status,
             to_status,
-            status,
+            note.status,
             ticket.channel,
-            f" ({reason})" if reason else "",
+            f" ({note.reason})" if note.reason else "",
         )
         return note
 

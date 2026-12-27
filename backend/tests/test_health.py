@@ -138,6 +138,7 @@ def test_readiness_endpoint_exposes_sanitized_worker_stats_snapshots():
             "dead_lettered": 0,
             "dropped": 0,
             "pending": 0,
+            "failed": 0,
         }
     finally:
         set_messenger_queue(None)
@@ -250,6 +251,52 @@ def test_readiness_recovers_after_consecutive_healthy_operations(monkeypatch):
         assert data_ok["telemetry"]["error_count"] == 2
         assert data_ok["telemetry"]["last_error"] == "trace_update: RuntimeError"
     finally:
+        reset_langfuse_client()
+
+
+def test_readiness_endpoint_reports_in_process_messenger_queue_failures():
+    """Verify /health/ready exposes incremented messenger_queue.failed after IN_PROCESS job failures."""
+    from services.messenger import EventKind, InboundEvent
+    from services.messenger_queue import MessengerJobQueue, QueueMode, set_messenger_queue
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    def failing_handler(_ws: str, _event: InboundEvent, _orch_for: object) -> None:
+        raise RuntimeError("in-process delivery crash")
+
+    queue = MessengerJobQueue(
+        valkey_url=None,
+        worker_concurrency=1,
+        webhook_handler=failing_handler,
+    )
+    queue.start_sync()
+    set_messenger_queue(queue)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    try:
+        assert queue.mode == QueueMode.IN_PROCESS
+        event = InboundEvent("page-1", "psid-1", EventKind.TEXT, "hello", "mid-ready-fail-1")
+        assert queue.enqueue_webhook_batch([("moc-mien-florist", event)]) == 1
+        assert queue.wait_idle(timeout=2.0)
+
+        resp = client.get("/health/ready")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "ok"
+        assert data["messenger_queue"]["mode"] == "in_process"
+        assert data["messenger_queue"]["enqueued"] == 1
+        assert data["messenger_queue"]["succeeded"] == 0
+        assert data["messenger_queue"]["failed"] == 1
+        assert data["messenger_queue"]["retried"] == 0
+        assert data["messenger_queue"]["dead_lettered"] == 0
+    finally:
+        queue.stop_sync()
+        set_messenger_queue(None)
         reset_langfuse_client()
 
 

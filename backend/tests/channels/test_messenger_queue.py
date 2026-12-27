@@ -1009,3 +1009,67 @@ def test_webhook_background_tasks_fallback_suppresses_errors(env, monkeypatch):
     res = _signed_post(client, _batch_payload(1, same_psid=True, prefix="bg-safe"))
     assert res.status_code == 200
     assert res.json()["accepted"] == 1
+
+
+def test_in_process_and_valkey_unhandled_failures_increment_failed_counter():
+    def always_boom(_ws: str, _event: InboundEvent, _orch_for: Any) -> None:
+        raise RuntimeError("unhandled in-process worker failure")
+
+    # 1. IN_PROCESS mode: work.entry_id is None, failed counter must still increment monotonically.
+    in_proc_queue = MessengerJobQueue(
+        valkey_url=None,
+        worker_concurrency=1,
+        webhook_handler=always_boom,
+    )
+    in_proc_queue.start_sync()
+    try:
+        assert in_proc_queue.mode == QueueMode.IN_PROCESS
+        items = [
+            (MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "fail-1", "mid-fail-1")),
+            (MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "fail-2", "mid-fail-2")),
+        ]
+        assert in_proc_queue.enqueue_webhook_batch(items) == 2
+        assert in_proc_queue.wait_idle(timeout=2.0)
+
+        stats = in_proc_queue.stats()
+        assert stats.mode == "in_process"
+        assert stats.enqueued == 2
+        assert stats.succeeded == 0
+        assert stats.failed == 2
+        assert stats.retried == 0
+        assert stats.dead_lettered == 0
+        assert stats.dropped == 0
+        assert stats.pending == 0
+    finally:
+        in_proc_queue.stop_sync()
+
+    # 2. VALKEY mode: failed counter increments on each unhandled execution failure alongside retry/DLQ counters.
+    fake_valkey = FakeValkeyStreams()
+    valkey_queue = MessengerJobQueue(
+        command_client=fake_valkey,
+        max_retries=2,
+        block_ms=40,
+        webhook_handler=always_boom,
+    )
+    valkey_queue.start_sync()
+    try:
+        assert valkey_queue.mode == QueueMode.VALKEY
+        assert (
+            valkey_queue.enqueue_webhook_batch(
+                [(MM, InboundEvent(MM_PAGE, PSID, EventKind.TEXT, "fail-vk", "mid-fail-vk"))]
+            )
+            == 1
+        )
+        deadline = time.monotonic() + 3.0
+        while len(fake_valkey.xrange(valkey_queue.dlq_stream_key)) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert valkey_queue.wait_idle(timeout=2.0)
+
+        vstats = valkey_queue.stats()
+        assert vstats.enqueued == 1
+        assert vstats.succeeded == 0
+        assert vstats.failed == 2
+        assert vstats.retried == 1
+        assert vstats.dead_lettered == 1
+    finally:
+        valkey_queue.stop_sync()

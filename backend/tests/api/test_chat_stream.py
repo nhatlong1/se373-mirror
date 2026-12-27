@@ -395,3 +395,101 @@ def test_chat_message_stream_emits_part_events_incrementally_before_done() -> No
     assert "MM10002" in part_events[1]["text"]
     assert len(done_events) == 1
     assert event_names.index("part") < event_names.index("done")
+
+
+def test_chat_message_stream_logs_app_exception_with_severity_and_metadata(caplog: Any) -> None:
+    import logging
+
+    from core.exceptions import AppException
+
+    cases = [
+        (422, "Invalid input payload", logging.WARNING),
+        (503, "Upstream LLM unavailable", logging.ERROR),
+    ]
+
+    for status_code, detail, expected_level in cases:
+
+        class AppErrorOrchestrator:
+            def __init__(self, code: int, msg: str) -> None:
+                self._code = code
+                self._msg = msg
+
+            def handle(self, **_kwargs: Any) -> TurnResult:
+                raise AppException(detail=self._msg, status_code=self._code)
+
+        caplog.clear()
+        with (
+            caplog.at_level(logging.WARNING, logger="api.v1.endpoints.chat"),
+            patch("api.v1.endpoints.chat.get_orchestrator", return_value=AppErrorOrchestrator(status_code, detail)),
+        ):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/chat/message/stream",
+                headers=widget_session_headers("moc-mien-florist", f"sess-app-exc-{status_code}"),
+                json={
+                    "workspace_id": "moc-mien-florist",
+                    "session_id": f"sess-app-exc-{status_code}",
+                    "message": "hello",
+                },
+            )
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        events = _parse_sse(resp.text)
+        assert events == [("error", {"detail": detail, "status_code": status_code})]
+
+        app_records = [r for r in caplog.records if getattr(r, "status_code", None) == status_code]
+        assert len(app_records) == 1
+        rec = app_records[0]
+        assert rec.levelno == expected_level
+        assert getattr(rec, "workspace_id", None) == "moc-mien-florist"
+        assert getattr(rec, "run_id", None)
+        assert getattr(rec, "detail", None) == detail
+
+
+def test_chat_message_stream_app_exception_log_passes_through_filters() -> None:
+    import logging
+
+    from core.exceptions import AppException
+    from core.logging import CorrelationFilter, PiiRedactionFilter
+
+    raw_phone = "0901234567"
+
+    class PiiAppErrorOrchestrator:
+        def handle(self, **_kwargs: Any) -> TurnResult:
+            raise AppException(detail=f"Cannot reach phone {raw_phone}", status_code=400)
+
+    captured: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    chat_logger = logging.getLogger("api.v1.endpoints.chat")
+    handler = _ListHandler(level=logging.WARNING)
+    handler.addFilter(CorrelationFilter())
+    handler.addFilter(PiiRedactionFilter())
+    chat_logger.addHandler(handler)
+    try:
+        with patch("api.v1.endpoints.chat.get_orchestrator", return_value=PiiAppErrorOrchestrator()):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/chat/message/stream",
+                headers=widget_session_headers("moc-mien-florist", "sess-app-exc-pii"),
+                json={
+                    "workspace_id": "moc-mien-florist",
+                    "session_id": "sess-app-exc-pii",
+                    "message": "hello",
+                },
+            )
+    finally:
+        chat_logger.removeHandler(handler)
+
+    assert resp.status_code == 200
+    app_records = [r for r in captured if getattr(r, "status_code", None) == 400]
+    assert len(app_records) == 1
+    rec = app_records[0]
+    assert raw_phone not in rec.getMessage()
+    assert raw_phone not in str(getattr(rec, "detail", ""))
+    assert getattr(rec, "workspace_id", None) == "moc-mien-florist"
+    assert getattr(rec, "trace_id", None) == getattr(rec, "run_id", None)

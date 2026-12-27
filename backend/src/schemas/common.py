@@ -54,6 +54,7 @@ class MessengerQueueStatus(BaseSchema):
     dead_lettered: int = Field(default=0, ge=0, description="Total jobs routed to the dead-letter stream.")
     dropped: int = Field(default=0, ge=0, description="Total jobs dropped due to bounded in-process capacity.")
     pending: int = Field(default=0, ge=0, description="Current queued and in-flight local jobs.")
+    failed: int = Field(default=0, ge=0, description="Total jobs that raised an unhandled execution error.")
 
 
 class DependencyHealth(BaseSchema):

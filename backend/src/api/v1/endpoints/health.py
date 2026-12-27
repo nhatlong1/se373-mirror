@@ -84,6 +84,7 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
         dead_lettered=mq_stats.dead_lettered,
         dropped=mq_stats.dropped,
         pending=mq_stats.pending,
+        failed=mq_stats.failed,
     )
 
     dependencies: dict[str, DependencyHealth] = {}
