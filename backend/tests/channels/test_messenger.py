@@ -591,3 +591,147 @@ def test_record_includes_latency_ms_in_delivery_log(connected, caplog):
     info_recs = [r for r in caplog.records if r.levelno == logging.INFO]
     assert any("latency_ms=42.5" in r.getMessage() for r in info_recs)
     assert any(getattr(r, "latency_ms", None) == 42.5 for r in info_recs)
+
+
+def test_pre_reply_overlaps_orchestrator_preserves_greeting_order_and_reads_last_inbound_once(connected, monkeypatch):
+    import threading
+
+    orch_started = threading.Event()
+    release_greeting = threading.Event()
+    greeting_started = threading.Event()
+    sent_bodies: list[dict[str, Any]] = []
+    bodies_lock = threading.Lock()
+
+    def slow_greeting_transport(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if "message" in body and has_ai_notice(body["message"]["text"]):
+            greeting_started.set()
+            assert release_greeting.wait(timeout=3.0), "orchestrator did not start while greeting was in flight"
+        with bodies_lock:
+            sent_bodies.append(body)
+        if "sender_action" in body:
+            return httpx.Response(200, json={"recipient_id": body["recipient"]["id"]})
+        return httpx.Response(
+            200,
+            json={"recipient_id": body["recipient"]["id"], "message_id": f"m_{len(sent_bodies)}"},
+        )
+
+    monkeypatch.setattr(
+        fanpage,
+        "graph_client",
+        lambda: httpx.Client(
+            base_url="https://graph.test/v24.0",
+            transport=httpx.MockTransport(slow_greeting_transport),
+        ),
+    )
+
+    store = default_ticket_service().store
+    real_last_inbound = store.last_inbound
+    last_inbound_calls = {"n": 0}
+
+    def counted_last_inbound(ws: str, conv: str) -> datetime | None:
+        last_inbound_calls["n"] += 1
+        return real_last_inbound(ws, conv)
+
+    monkeypatch.setattr(store, "last_inbound", counted_last_inbound)
+
+    def handle_turn(message: str, session_id: str, run_id: str | None = None) -> Any:
+        orch_started.set()
+        # Greeting is still blocked on release_greeting; release it now that orchestrator has started.
+        assert greeting_started.wait(timeout=3.0)
+        release_greeting.set()
+        return SimpleNamespace(reply="Dạ, em hỗ trợ ngay ạ.", run_id=run_id or "run-overlap-1")
+
+    fake_orch = SimpleNamespace(handle=handle_turn)
+    event = messenger.InboundEvent(MM_PAGE, PSID, messenger.EventKind.TEXT, "Chào shop", "mid-overlap-1")
+    outcome = messenger.handle_event(MM, event, lambda _ws: fake_orch)
+
+    assert outcome is not None and outcome.sent
+    assert orch_started.is_set()
+    assert last_inbound_calls["n"] == 1
+    message_texts = [b["message"]["text"] for b in sent_bodies if "message" in b]
+    assert len(message_texts) == 2
+    assert has_ai_notice(message_texts[0])
+    assert message_texts[1] == "Dạ, em hỗ trợ ngay ạ."
+    assert any(b.get("sender_action") == "typing_on" for b in sent_bodies)
+
+
+def test_open_conversation_stalled_typing_on_does_not_delay_reply_and_reads_last_inbound_once(connected, monkeypatch):
+    import threading
+
+    _backdate(MM, PSID, hours=1)
+
+    typing_started = threading.Event()
+    release_typing = threading.Event()
+    sent_texts: list[str] = []
+
+    def stalled_typing_transport(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if body.get("sender_action") == "typing_on":
+            typing_started.set()
+            release_typing.wait(timeout=5.0)
+            return httpx.Response(200, json={"recipient_id": body["recipient"]["id"]})
+        sent_texts.append(body["message"]["text"])
+        return httpx.Response(200, json={"recipient_id": body["recipient"]["id"], "message_id": "m_reply_1"})
+
+    monkeypatch.setattr(
+        fanpage,
+        "graph_client",
+        lambda: httpx.Client(
+            base_url="https://graph.test/v24.0",
+            transport=httpx.MockTransport(stalled_typing_transport),
+        ),
+    )
+
+    store = default_ticket_service().store
+    real_last_inbound = store.last_inbound
+    last_inbound_calls = {"n": 0}
+
+    def counted_last_inbound(ws: str, conv: str) -> datetime | None:
+        last_inbound_calls["n"] += 1
+        return real_last_inbound(ws, conv)
+
+    monkeypatch.setattr(store, "last_inbound", counted_last_inbound)
+
+    fake_orch = SimpleNamespace(
+        handle=lambda message, session_id, run_id=None: SimpleNamespace(
+            reply="Trả lời nhanh ạ.",
+            run_id=run_id or "run-open-1",
+        )
+    )
+    event = messenger.InboundEvent(MM_PAGE, PSID, messenger.EventKind.TEXT, "Hỏi thêm", "mid-open-1")
+    try:
+        outcome = messenger.handle_event(MM, event, lambda _ws: fake_orch)
+        assert outcome is not None and outcome.sent
+        assert sent_texts == ["Trả lời nhanh ạ."]
+        assert last_inbound_calls["n"] == 1
+        assert not release_typing.is_set()
+    finally:
+        release_typing.set()
+        typing_started.wait(timeout=1.0)
+
+
+def test_record_inbound_unavailable_falls_back_to_last_inbound_window_check(connected, graph, monkeypatch):
+    from tools.ticket_store import TicketStoreUnavailable
+
+    _backdate(MM, PSID, hours=25)
+    svc = default_ticket_service()
+
+    def broken_record_inbound(*_args: Any, **_kwargs: Any) -> None:
+        raise TicketStoreUnavailable("sqlite readonly")
+
+    monkeypatch.setattr(svc.store, "record_inbound", broken_record_inbound)
+    assert svc.record_inbound(MM, messenger.conversation_id_for(PSID), Channel.MESSENGER) is None
+
+    fake_orch = SimpleNamespace(
+        handle=lambda message, session_id, run_id=None: SimpleNamespace(
+            reply="Không nên gửi ngoài 24h",
+            run_id=run_id or "run-fallback-1",
+        )
+    )
+    event = messenger.InboundEvent(MM_PAGE, PSID, messenger.EventKind.TEXT, "Xin chào", "mid-fallback-1")
+    outcome = messenger.handle_event(MM, event, lambda _ws: fake_orch)
+    assert outcome is not None
+    assert outcome.status == SendStatus.BLOCKED
+    assert outcome.reason == SendReason.OUTSIDE_24H_WINDOW
+    assert graph.messages == []
