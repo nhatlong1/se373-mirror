@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+from collections import Counter
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, Request, Response
@@ -23,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from api.v1.endpoints.chat import get_orchestrator
 from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError
+from core.logging import bind_workspace_context
 from services import messenger
 from services.fanpage import SELF_TEST_CHALLENGE_PREFIX, record_webhook_verified
 from services.messenger_queue import get_messenger_queue
@@ -107,32 +109,72 @@ async def receive_messenger_webhook(
         raise BadRequestError(detail="Webhook payload must be a JSON object")
 
     batch = await run_in_threadpool(messenger.intake, payload)
+    tenant_counts = dict(Counter(workspace_id for workspace_id, _ in batch.accepted))
+    single_workspace_id = next(iter(tenant_counts)) if len(tenant_counts) == 1 else None
+
     if batch.accepted:
         queue = get_messenger_queue()
         if queue.is_running:
-            await run_in_threadpool(
-                queue.enqueue_webhook_batch,
-                batch.accepted,
-                orchestrator_for=get_orchestrator,
-            )
+            if single_workspace_id is not None:
+                with bind_workspace_context(single_workspace_id, request=request):
+                    await run_in_threadpool(
+                        queue.enqueue_webhook_batch,
+                        batch.accepted,
+                        orchestrator_for=get_orchestrator,
+                    )
+            else:
+                for workspace_id, event in batch.accepted:
+                    with bind_workspace_context(workspace_id):
+                        logger.info(
+                            "Queueing Messenger webhook event page_id=%s kind=%s",
+                            event.page_id,
+                            event.kind.value,
+                        )
+                await run_in_threadpool(
+                    queue.enqueue_webhook_batch,
+                    batch.accepted,
+                    orchestrator_for=get_orchestrator,
+                )
         else:
             for workspace_id, event in batch.accepted:
-                # Fallback when lifespan has not started the async queue (e.g. TestClient without context manager).
-                background_tasks.add_task(
-                    messenger.handle_event,
-                    workspace_id,
-                    event,
-                    get_orchestrator,
-                    suppress_errors=True,
-                )
+                event_request = request if single_workspace_id is not None else None
+                with bind_workspace_context(workspace_id, request=event_request):
+                    if single_workspace_id is None:
+                        logger.info(
+                            "Scheduling Messenger webhook background task page_id=%s kind=%s",
+                            event.page_id,
+                            event.kind.value,
+                        )
+                    # Fallback when lifespan has not started the async queue (e.g. TestClient without context manager).
+                    background_tasks.add_task(
+                        messenger.handle_event,
+                        workspace_id,
+                        event,
+                        get_orchestrator,
+                        suppress_errors=True,
+                    )
 
-    logger.info(
-        "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d",
-        payload.get("object"),
-        len(batch.accepted),
-        batch.duplicates,
-        batch.unrouted,
-    )
+    if single_workspace_id is not None:
+        with bind_workspace_context(single_workspace_id, request=request):
+            logger.info(
+                "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d tenants=%d",
+                payload.get("object"),
+                len(batch.accepted),
+                batch.duplicates,
+                batch.unrouted,
+                len(tenant_counts),
+                extra={"tenant_counts": tenant_counts},
+            )
+    else:
+        logger.info(
+            "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d tenants=%d",
+            payload.get("object"),
+            len(batch.accepted),
+            batch.duplicates,
+            batch.unrouted,
+            len(tenant_counts),
+            extra={"tenant_counts": tenant_counts},
+        )
     return {
         "status": "ok",
         "accepted": len(batch.accepted),
