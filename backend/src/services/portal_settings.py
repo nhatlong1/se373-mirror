@@ -63,6 +63,7 @@ from schemas.portal_config import (
     has_ai_notice,
     ordered_triggers,
 )
+from services.widget_security import invalidate_widget_security_cache
 from tools.api_client import BusinessApiClient
 from tools.langchain_tools import UC03_TOOLS
 from tools.schemas import build_arg_models
@@ -108,6 +109,7 @@ def write_widget_file(workspace_id: str, data: dict[str, Any]) -> None:
         _path(workspace_id, WIDGET_FILE),
         json.dumps(data, ensure_ascii=False, indent=2) + "\n",
     )
+    invalidate_widget_security_cache(workspace_id)
     logger.info("Updated %s for workspace_id=%s", WIDGET_FILE, workspace_id)
 
 

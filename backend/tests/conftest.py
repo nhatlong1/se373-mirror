@@ -81,6 +81,16 @@ def reset_langfuse_telemetry_status():
 
 
 @pytest.fixture(autouse=True)
+def reset_widget_security_caches():
+    """Start every test with empty widget security config and signing key caches."""
+    from services.widget_security import clear_widget_security_caches
+
+    clear_widget_security_caches()
+    yield
+    clear_widget_security_caches()
+
+
+@pytest.fixture(autouse=True)
 def bypass_staff_auth(request):
     """Keep older endpoint tests focused on tickets, not login.
 

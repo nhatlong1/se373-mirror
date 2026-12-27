@@ -12,12 +12,17 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from core.config import (
+    DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS,
     DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS,
     DEFAULT_WIDGET_SESSION_TTL_SECONDS,
     WIDGET_FILE,
@@ -29,6 +34,7 @@ from core.config import (
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from memory.config import get_checkpoint_base_dir
 from schemas.ticket import Channel, conversation_channel
+from tools.workspace import register_workspace_invalidation_hook
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +42,36 @@ WIDGET_SESSION_TOKEN_VERSION = 1
 WIDGET_SESSION_TOKEN_TYPE = "widget_session"
 WIDGET_SESSION_ID_PREFIX = "wsess-"
 WIDGET_SESSION_TTL_ENV = "WIDGET_SESSION_TTL_SECONDS"
+WIDGET_SECURITY_CACHE_TTL_ENV = "WIDGET_SECURITY_CACHE_TTL_SECONDS"
 _PUBLIC_KEY_HASH_HEX_LEN = 32
+_MAX_CONFIG_CACHE_ENTRIES = 1024
+
+_DEFAULT_GET_CHECKPOINT_BASE_DIR = get_checkpoint_base_dir
+
+_ENV_CACHE_TTL_BYTES = WIDGET_SECURITY_CACHE_TTL_ENV.encode("ascii")
+_ENV_WORKSPACE_CONFIG_DIR_STR = "WORKSPACE_CONFIG_DIR"
+_ENV_WORKSPACE_CONFIG_DIR_BYTES = b"WORKSPACE_CONFIG_DIR"
+_ENV_SESSION_SECRET_BYTES = WIDGET_SESSION_SECRET_ENV.encode("ascii")
+_ENV_CHECKPOINT_DIR_STR = "CHECKPOINT_DIR"
+_ENV_CHECKPOINT_DIR_BYTES = b"CHECKPOINT_DIR"
+
+_ENVIRON_DATA: dict[Any, Any] | None = getattr(os.environ, "_data", None)
+_ENVIRON_KEY_IS_BYTES: bool = (
+    isinstance(_ENVIRON_DATA, dict)
+    and callable(getattr(os.environ, "encodekey", None))
+    and isinstance(os.environ.encodekey("A"), bytes)
+)
+
+_cache_lock = threading.Lock()
+_signing_key_lock = threading.Lock()
+_cache_generation = 0
+_workspace_config_cache: dict[str, tuple[float, str | bytes | None, WorkspaceSecurityConfig | None]] = {}
+_signing_key_cache: dict[tuple[str, str | bytes | None], tuple[float, bytes]] = {}
+_warned_signing_key_paths: set[str] = set()
+_last_ttl_raw: str | bytes | None = None
+_last_ttl_value: float = DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
+_last_env_secret_raw: str | bytes | None = None
+_last_env_secret_bytes: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -102,27 +137,113 @@ def is_domain_allowed(host_domain: str, allowed_domains: list[str]) -> bool:
     return False
 
 
-def get_workspace_security_config(workspace_id: str) -> WorkspaceSecurityConfig | None:
-    """Retrieve workspace security configuration from `<workspace>/widget.json`."""
+def _env_raw(str_key: str, bytes_key: bytes) -> str | bytes | None:
+    if _ENVIRON_KEY_IS_BYTES and _ENVIRON_DATA is not None:
+        return _ENVIRON_DATA.get(bytes_key)
+    return os.getenv(str_key)
+
+
+def _widget_security_cache_ttl_seconds() -> float:
+    global _last_ttl_raw, _last_ttl_value
+    raw = _env_raw(WIDGET_SECURITY_CACHE_TTL_ENV, _ENV_CACHE_TTL_BYTES)
+    if raw is None:
+        return DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
+    if raw == _last_ttl_raw:
+        return _last_ttl_value
+    text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, bytes) else raw.strip()
+    value = DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
+    if text:
+        try:
+            parsed = float(text)
+            if math.isfinite(parsed) and parsed >= 0.0:
+                value = parsed
+        except ValueError:
+            pass
+    _last_ttl_raw = raw
+    _last_ttl_value = value
+    return value
+
+
+def invalidate_widget_security_cache(workspace_id: str) -> None:
+    """Evict cached widget security configuration for a single workspace."""
+    global _cache_generation
     clean_ws = workspace_id.strip()
-    if not clean_ws:
-        return None
+    with _cache_lock:
+        _cache_generation += 1
+        if clean_ws:
+            _workspace_config_cache.pop(clean_ws, None)
+
+
+def clear_widget_security_caches() -> None:
+    """Clear all cached widget security configs, local signing keys, and warning state."""
+    global _cache_generation
+    with _cache_lock:
+        _cache_generation += 1
+        _workspace_config_cache.clear()
+        _signing_key_cache.clear()
+        _warned_signing_key_paths.clear()
+
+
+register_workspace_invalidation_hook(invalidate_widget_security_cache)
+
+
+def _load_workspace_security_config_from_disk(clean_ws: str) -> tuple[bool, WorkspaceSecurityConfig | None]:
+    """Read `<workspace>/widget.json` from disk. Returns `(cacheable, config)`."""
     try:
         path = workspace_file(clean_ws, WIDGET_FILE)
     except ConfigError:
-        return None
+        return False, None
     if not path.is_file():
-        return None
+        return True, None
     data = json.loads(path.read_text(encoding="utf-8"))
     public_key = str(data.get("public_key") or "").strip()
     # No key = widget not activated yet: the owner gets one on the portal (S8)
     if not public_key:
-        return None
-    return WorkspaceSecurityConfig(
+        return True, None
+    return True, WorkspaceSecurityConfig(
         workspace_id=str(data.get("workspace_id") or clean_ws),
         public_key=public_key,
         allowed_domains=[str(d) for d in data.get("allowed_domains", [])],
     )
+
+
+def get_workspace_security_config(workspace_id: str) -> WorkspaceSecurityConfig | None:
+    """Retrieve workspace security configuration from `<workspace>/widget.json` with a short TTL cache."""
+    clean_ws = workspace_id.strip()
+    if not clean_ws:
+        return None
+
+    ttl = _widget_security_cache_ttl_seconds()
+    config_dir_env = _env_raw(_ENV_WORKSPACE_CONFIG_DIR_STR, _ENV_WORKSPACE_CONFIG_DIR_BYTES)
+    if ttl > 0.0:
+        entry = _workspace_config_cache.get(clean_ws)
+        if entry is not None:
+            expires_at, cached_env_dir, cached_cfg = entry
+            if cached_env_dir == config_dir_env and time.monotonic() < expires_at:
+                return cached_cfg
+        with _cache_lock:
+            gen = _cache_generation
+    else:
+        gen = -1
+
+    cacheable, config = _load_workspace_security_config_from_disk(clean_ws)
+
+    if ttl > 0.0 and cacheable:
+        expires_at = time.monotonic() + ttl
+        with _cache_lock:
+            if _cache_generation == gen:
+                if (
+                    len(_workspace_config_cache) >= _MAX_CONFIG_CACHE_ENTRIES
+                    and clean_ws not in _workspace_config_cache
+                ):
+                    now = time.monotonic()
+                    expired_keys = [k for k, (exp, _, _) in _workspace_config_cache.items() if now >= exp]
+                    for k in expired_keys:
+                        _workspace_config_cache.pop(k, None)
+                if len(_workspace_config_cache) < _MAX_CONFIG_CACHE_ENTRIES or clean_ws in _workspace_config_cache:
+                    _workspace_config_cache[clean_ws] = (expires_at, config_dir_env, config)
+
+    return config
 
 
 def _extract_header_domain(origin_header: str | None, referer_header: str | None) -> str:
@@ -231,35 +352,105 @@ def _widget_session_ttl_seconds() -> int:
     return DEFAULT_WIDGET_SESSION_TTL_SECONDS
 
 
-def _get_widget_signing_key() -> bytes:
-    """Return the HMAC-SHA256 signing secret for widget session tokens.
+def _signing_key_cache_key() -> tuple[str, str | bytes | None]:
+    if get_checkpoint_base_dir is _DEFAULT_GET_CHECKPOINT_BASE_DIR:
+        return ("env", _env_raw(_ENV_CHECKPOINT_DIR_STR, _ENV_CHECKPOINT_DIR_BYTES))
+    return ("custom", str(get_checkpoint_base_dir() / WIDGET_SESSION_KEY_FILE))
 
-    Reads `WIDGET_SESSION_SECRET` when configured; otherwise lazily creates a local
-    0o600 key file inside the checkpoint directory so dev/test runs work out of the box.
-    """
-    env_secret = (os.getenv(WIDGET_SESSION_SECRET_ENV) or "").strip()
-    if env_secret:
-        return env_secret.encode("utf-8")
 
+def _load_or_create_local_signing_key() -> bytes:
     base = get_checkpoint_base_dir()
-    base.mkdir(parents=True, exist_ok=True)
     path = base / WIDGET_SESSION_KEY_FILE
+    resolved_path = str(path.resolve())
+    try:
+        key = path.read_bytes().strip()
+        should_warn = False
+        with _cache_lock:
+            if resolved_path not in _warned_signing_key_paths:
+                _warned_signing_key_paths.add(resolved_path)
+                should_warn = True
+        if should_warn:
+            logger.warning(
+                "%s is unset; using existing local widget signing key file at %s",
+                WIDGET_SESSION_SECRET_ENV,
+                path,
+            )
+        return key
+    except FileNotFoundError:
+        pass
+
+    base.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        generated = secrets.token_hex(32).encode("ascii")
         with os.fdopen(fd, "wb") as file:
-            file.write(secrets.token_hex(32).encode("ascii"))
+            file.write(generated)
+        with _cache_lock:
+            _warned_signing_key_paths.add(resolved_path)
         logger.warning(
             "%s is unset; generated local widget signing key file at %s",
             WIDGET_SESSION_SECRET_ENV,
             path,
         )
+        return generated
     except FileExistsError:
-        logger.warning(
-            "%s is unset; using existing local widget signing key file at %s",
-            WIDGET_SESSION_SECRET_ENV,
-            path,
-        )
-    return path.read_bytes().strip()
+        key = path.read_bytes().strip()
+        should_warn = False
+        with _cache_lock:
+            if resolved_path not in _warned_signing_key_paths:
+                _warned_signing_key_paths.add(resolved_path)
+                should_warn = True
+        if should_warn:
+            logger.warning(
+                "%s is unset; using existing local widget signing key file at %s",
+                WIDGET_SESSION_SECRET_ENV,
+                path,
+            )
+        return key
+
+
+def _get_widget_signing_key() -> bytes:
+    """Return the HMAC-SHA256 signing secret for widget session tokens.
+
+    Reads `WIDGET_SESSION_SECRET` when configured; otherwise lazily creates a local
+    0o600 key file inside the checkpoint directory and caches it in memory for a short TTL.
+    """
+    global _last_env_secret_raw, _last_env_secret_bytes
+    raw_secret = _env_raw(WIDGET_SESSION_SECRET_ENV, _ENV_SESSION_SECRET_BYTES)
+    if raw_secret:
+        if raw_secret == _last_env_secret_raw:
+            if _last_env_secret_bytes:
+                return _last_env_secret_bytes
+        else:
+            stripped = raw_secret.strip() if isinstance(raw_secret, bytes) else raw_secret.strip().encode("utf-8")
+            _last_env_secret_raw = raw_secret
+            _last_env_secret_bytes = stripped
+            if stripped:
+                return stripped
+
+    ttl = _widget_security_cache_ttl_seconds()
+    if ttl <= 0.0:
+        return _load_or_create_local_signing_key()
+
+    cache_key = _signing_key_cache_key()
+    entry = _signing_key_cache.get(cache_key)
+    if entry is not None and time.monotonic() < entry[0]:
+        return entry[1]
+
+    with _signing_key_lock:
+        now = time.monotonic()
+        with _cache_lock:
+            entry = _signing_key_cache.get(cache_key)
+            if entry is not None and now < entry[0]:
+                return entry[1]
+            gen = _cache_generation
+
+        key = _load_or_create_local_signing_key()
+        expires_at = time.monotonic() + ttl
+        with _cache_lock:
+            if _cache_generation == gen:
+                _signing_key_cache[cache_key] = (expires_at, key)
+        return key
 
 
 def public_key_fingerprint(public_key: str) -> str:
@@ -335,6 +526,7 @@ def verify_widget_session_token(
     *,
     allow_expired_within_seconds: int = 0,
     now_ts: int | None = None,
+    workspace_config: WorkspaceSecurityConfig | None = None,
 ) -> WidgetSessionClaims:
     """Verify a signed widget session token and check workspace active public-key state.
 
@@ -382,7 +574,10 @@ def verify_widget_session_token(
     if current_ts >= raw_exp + grace:
         raise UnauthorizedError(detail="Phiên widget đã hết hạn. Vui lòng khởi tạo lại phiên.")
 
-    config = get_workspace_security_config(workspace_id)
+    if workspace_config is not None and workspace_config.workspace_id == workspace_id:
+        config: WorkspaceSecurityConfig | None = workspace_config
+    else:
+        config = get_workspace_security_config(workspace_id)
     if config is None:
         raise UnauthorizedError(detail="Workspace không tồn tại hoặc widget đã bị tắt.")
 
@@ -402,6 +597,8 @@ def verify_widget_session_token(
 def resolve_refreshable_session_id(
     previous_token: str | None,
     workspace_id: str,
+    *,
+    workspace_config: WorkspaceSecurityConfig | None = None,
 ) -> str | None:
     """Return the verified session_id from a prior widget token if it belongs to this workspace and key."""
     if not previous_token or not previous_token.strip():
@@ -410,6 +607,7 @@ def resolve_refreshable_session_id(
         claims = verify_widget_session_token(
             previous_token,
             allow_expired_within_seconds=DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS,
+            workspace_config=workspace_config,
         )
     except UnauthorizedError:
         return None

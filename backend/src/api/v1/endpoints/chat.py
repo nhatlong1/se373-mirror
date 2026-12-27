@@ -531,7 +531,7 @@ def get_widget_config(
     )
     with bind_workspace_context(cfg.workspace_id, request=request):
         prior_token = request.headers.get(HEADER_WIDGET_SESSION_TOKEN)
-        refresh_sid = resolve_refreshable_session_id(prior_token, cfg.workspace_id)
+        refresh_sid = resolve_refreshable_session_id(prior_token, cfg.workspace_id, workspace_config=cfg)
         issued = issue_widget_session_token(
             workspace_id=cfg.workspace_id,
             public_key=cfg.public_key,
