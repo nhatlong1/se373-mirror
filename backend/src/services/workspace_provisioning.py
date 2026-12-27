@@ -130,17 +130,40 @@ class WorkspaceProvisioner:
             shutil.rmtree(ws_dir, ignore_errors=True)
         # Clean up local LangGraph checkpoints for this workspace if present.
         try:
-            from core.config import get_settings
+            from memory.config import get_checkpoint_base_dir
 
-            ckpt_dir = Path(get_settings().checkpoint_db_dir) / ws_id
+            ckpt_dir = get_checkpoint_base_dir() / ws_id
             if ckpt_dir.is_dir():
                 shutil.rmtree(ckpt_dir, ignore_errors=True)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Skipping checkpoint cleanup for %s: %s", ws_id, exc)
+        except Exception as exc:
+            logger.warning("Checkpoint cleanup failed for %s: %s", ws_id, exc, exc_info=True)
         # Best-effort Qdrant collection cleanup (never blocks workspace deletion if Qdrant is offline).
+        vector_store = None
         try:
-            from services.knowledge.vector_store import QdrantVectorStore
+            from services.knowledge.vector_store import VectorStore
 
-            QdrantVectorStore().delete_collection(ws_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Skipping Qdrant cleanup for %s: %s", ws_id, exc)
+            vector_store = VectorStore()
+        except ValueError as exc:
+            logger.debug("Skipping Qdrant cleanup for %s (Qdrant not configured): %s", ws_id, exc)
+        except Exception as exc:
+            logger.warning(
+                "Qdrant client initialization failed during cleanup for %s: %s",
+                ws_id,
+                exc,
+                exc_info=True,
+            )
+        if vector_store is not None:
+            try:
+                vector_store.delete_collection(ws_id)
+            except Exception as exc:
+                logger.warning("Qdrant cleanup failed for %s: %s", ws_id, exc, exc_info=True)
+            finally:
+                try:
+                    vector_store.close()
+                except Exception as close_exc:
+                    logger.warning(
+                        "Failed to close Qdrant client after cleanup for %s: %s",
+                        ws_id,
+                        close_exc,
+                        exc_info=True,
+                    )
