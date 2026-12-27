@@ -3,12 +3,22 @@
 import React, { useCallback, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { LiveBanner } from "@/components/ui/LiveBanner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { getApiToolStateLabel } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
-import { ErrorRetryState, Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import {
+  ConnectionCheckBanner,
+  ErrorRetryState,
+  Field,
+  FieldGroup,
+  Notice,
+  Panel,
+  StatusPill,
+  formatDateTime,
+  inputClass,
+  usePanelAction,
+} from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
@@ -36,22 +46,6 @@ export function baseUrlError(value: string): string | undefined {
   if (!url.hostname) return "Cần tên máy chủ, ví dụ api.example.com";
   if (url.username || url.password) return "Không được nhúng tài khoản/mật khẩu vào địa chỉ";
   return undefined;
-}
-
-function CheckList({ checks }: { checks: ConnectionCheck[] }) {
-  return (
-    <ul className="space-y-2">
-      {checks.map((c) => (
-        <li key={c.key} className="flex items-start gap-3 text-sm">
-          <StatusPill state={c.ok ? "ok" : "fail"} />
-          <div className="min-w-0">
-            <div className="font-medium">{c.label}</div>
-            {c.detail && <div className="break-all text-xs text-ink-mute">{c.detail}</div>}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 /**
@@ -201,29 +195,14 @@ export function BusinessApiCard({
   }
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
+  const { busy, notice, setNotice, run } = usePanelAction();
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
 
   const tokenSaved = view?.token_saved === true;
   const savedUrl = view?.business_api_url ?? "";
   const urlErr = baseUrlError(url);
   const dirty = url !== savedUrl || token.length > 0 || clearToken;
-
-  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
-    setBusy(name);
-    setNotice(null);
-    try {
-      await fn();
-      return true;
-    } catch (e: unknown) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }, []);
 
   const save = useCallback(async (): Promise<boolean> => {
     if (urlErr) return false;
@@ -246,14 +225,14 @@ export function BusinessApiCard({
           : "Đã xoá địa chỉ Business API — trợ lý quay lại dùng FAQ & Ticket.",
       });
     });
-  }, [clearToken, onViewChange, run, token, url, urlErr, workspaceId]);
+  }, [clearToken, onViewChange, run, setNotice, token, url, urlErr, workspaceId]);
 
   const reset = useCallback(() => {
     setUrl(savedUrl);
     setToken("");
     setClearToken(false);
     setNotice(null);
-  }, [savedUrl]);
+  }, [savedUrl, setNotice]);
 
   useUnsavedChangesGuard("business-api", {
     dirty,
@@ -418,19 +397,12 @@ export function BusinessApiCard({
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_320px]">
         <div className="min-w-0 space-y-4">
           {checks ? (
-            <LiveBanner
-              tone={checks.ok ? "success" : "error"}
-              unstyled
-              className={`rounded-lg border p-4 ${
-                checks.ok ? "border-accent/25 bg-accent-soft" : "border-status-urgent/25 bg-status-urgent/[0.06]"
-              }`}
-            >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-ink">
-                <span>{checks.ok ? "✓ Kết nối hợp lệ: danh mục nghiệp vụ đã được cập nhật" : "✕ Chưa đồng bộ được cấu hình API"}</span>
-                <span className="text-xs font-normal text-ink-mute">Lúc {formatDateTime(checks.at)}</span>
-              </div>
-              <CheckList checks={checks.list} />
-            </LiveBanner>
+            <ConnectionCheckBanner
+              ok={checks.ok}
+              heading={checks.ok ? "✓ Kết nối hợp lệ: danh mục nghiệp vụ đã được cập nhật" : "✕ Chưa đồng bộ được cấu hình API"}
+              meta={<span className="text-xs font-normal text-ink-mute">Lúc {formatDateTime(checks.at)}</span>}
+              checks={checks.list}
+            />
           ) : (
             <p className="text-xs text-ink-mute">
               Bấm “Kiểm tra &amp; Đồng bộ” sau khi lưu để xác minh kết nối, khoá API và cập nhật danh sách tính năng nghiệp vụ.
