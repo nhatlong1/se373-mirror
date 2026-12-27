@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Copy, ExternalLink } from "lucide-react";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { TRACE_FLAG_LABELS } from "@/config/labels";
 import {
@@ -370,9 +371,51 @@ type Round = {
   review?: { verdict?: string; findings?: { rule?: string; severity?: string; span?: string; message?: string; suggestion?: string }[] };
 };
 
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function TraceRunDetail({ detail }: { detail: Detail }) {
   const s = detail.summary;
   const [showRaw, setShowRaw] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const langfuseTraceId = detail.langfuse_trace_id ?? s.langfuse_trace_id ?? null;
+  const rawLangfuseUrl = detail.langfuse_url ?? s.langfuse_url ?? null;
+  const langfuseUrl = isSafeHttpUrl(rawLangfuseUrl) ? rawLangfuseUrl : null;
+  const copiedLangfuseId = copiedId !== null && copiedId === langfuseTraceId;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopyLangfuseId = async () => {
+    if (!langfuseTraceId) return;
+    try {
+      await navigator.clipboard?.writeText(langfuseTraceId);
+      setCopiedId(langfuseTraceId);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId(null);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts.
+    }
+  };
   const maxNode = Math.max(1, ...detail.nodes.map((n) => n.latency_ms ?? 0));
   const rounds = (detail.reviewer?.rounds ?? []) as Round[];
   const retrieval = detail.retrieval;
@@ -432,6 +475,43 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
           <span>Lượng xử lý: {formatNumber(detail.tokens.total_tokens)}</span>
           <span>Chi phí ước tính: {formatUsd(detail.tokens.estimated_cost_usd)}</span>
         </div>
+        {langfuseTraceId && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+            <span className="text-ink-mute">Langfuse Trace ID:</span>
+            <code className="rounded border border-edgeHair bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink break-all">
+              {langfuseTraceId}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyLangfuseId}
+              aria-label="Sao chép Langfuse Trace ID"
+              className="inline-flex items-center gap-1 rounded border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-soft transition-colors hover:bg-surface-hover hover:text-ink"
+            >
+              {copiedLangfuseId ? (
+                <>
+                  <Check className="h-3 w-3 text-status-success" strokeWidth={2} aria-hidden="true" />
+                  <span>Đã sao chép</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" />
+                  <span>Sao chép</span>
+                </>
+              )}
+            </button>
+            {langfuseUrl && (
+              <a
+                href={langfuseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:underline"
+              >
+                <span>Mở trên Langfuse</span>
+                <ExternalLink className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        )}
         {flags.length > 0 && (
           <div
             role="note"

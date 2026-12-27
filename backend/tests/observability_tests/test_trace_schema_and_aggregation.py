@@ -114,6 +114,37 @@ def test_tracer_no_llm_call_records_zero_tokens_and_no_fabricated_intent(tmp_pat
     assert record["token_usage"]["total_tokens"] == 0
     assert record["token_usage"]["estimated_cost_usd"] is None
     assert record["token_usage"]["token_usage_available"] is False
+    from observability.middleware import run_id_to_langfuse_trace_id
+
+    assert record["langfuse_trace_id"] == run_id_to_langfuse_trace_id("run-zero")
+    saved = get_workspace_traces("ws-1", "ws-1", base_dir=str(tmp_path))
+    assert len(saved) == 1
+    assert saved[0]["langfuse_trace_id"] == run_id_to_langfuse_trace_id("run-zero")
+
+
+def test_create_traced_config_passes_langfuse_trace_id_to_local_handler(tmp_path):
+    from observability.middleware import create_traced_config, get_trace_handler, run_id_to_langfuse_trace_id
+
+    run_id = "run-non-uuid-abc123"
+    expected_lf_id = run_id_to_langfuse_trace_id(run_id)
+    cfg = create_traced_config(
+        workspace_id="ws-lf",
+        conversation_id="conv-lf",
+        run_id=run_id,
+        base_dir=str(tmp_path),
+    )
+    assert cfg["metadata"]["langfuse_trace_id"] == expected_lf_id
+    handler = get_trace_handler(cfg)
+    assert handler is not None
+    assert handler.langfuse_trace_id == expected_lf_id
+
+    with sync_trace_writes():
+        handler.async_save = False
+        record = handler._finalize_and_save(status=TraceStatus.SUCCESS.value)
+    assert record["langfuse_trace_id"] == expected_lf_id
+    saved = get_workspace_traces("ws-lf", "ws-lf", base_dir=str(tmp_path))
+    assert len(saved) == 1
+    assert saved[0]["langfuse_trace_id"] == expected_lf_id
 
 
 def test_trace_explorer_deduplicates_paired_v1_and_v2_tokens(tmp_path, monkeypatch):

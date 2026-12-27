@@ -126,3 +126,66 @@ def test_owner_bound_only_as_staff_cannot_open_that_portal(env):
     res = client.get("/api/v1/portal/traces", headers=owner_iv)
     assert res.status_code == 403
     assert "chỉ là 'staff'" in res.json()["error"]["detail"]
+
+
+def test_portal_traces_expose_langfuse_trace_id_and_safe_langfuse_url(env, monkeypatch: pytest.MonkeyPatch):
+    from observability.middleware import run_id_to_langfuse_trace_id
+
+    client, _ = env
+    owner = _headers(client, "owner_mocmien")
+    expected_lf_id = run_id_to_langfuse_trace_id(RUN)
+
+    # 1. Langfuse disabled -> langfuse_trace_id present, langfuse_url is null
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-secret-test")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-secret-test")  # pragma: allowlist secret
+
+    runs_disabled = client.get("/api/v1/portal/traces", headers=owner)
+    assert runs_disabled.status_code == 200
+    assert runs_disabled.json()["runs"][0]["langfuse_trace_id"] == expected_lf_id
+    assert runs_disabled.json()["runs"][0]["langfuse_url"] is None
+    assert "pk-lf-secret-test" not in runs_disabled.text
+    assert "sk-lf-secret-test" not in runs_disabled.text
+
+    detail_disabled = client.get(f"/api/v1/portal/traces/{RUN}", headers=owner)
+    assert detail_disabled.status_code == 200
+    body_disabled = detail_disabled.json()
+    assert body_disabled["langfuse_trace_id"] == expected_lf_id
+    assert body_disabled["langfuse_url"] is None
+    assert body_disabled["summary"]["langfuse_trace_id"] == expected_lf_id
+    assert body_disabled["summary"]["langfuse_url"] is None
+    assert "pk-lf-secret-test" not in detail_disabled.text
+    assert "sk-lf-secret-test" not in detail_disabled.text
+
+    # 2. Search via GET /traces?q=<langfuse_trace_id>
+    search_res = client.get(f"/api/v1/portal/traces?q={expected_lf_id}", headers=owner)
+    assert search_res.status_code == 200
+    assert [r["run_id"] for r in search_res.json()["runs"]] == [RUN]
+
+    # 3. Langfuse enabled without project ID -> <host>/trace/<id>
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com/")
+    runs_enabled = client.get("/api/v1/portal/traces", headers=owner)
+    assert runs_enabled.status_code == 200
+    assert runs_enabled.json()["runs"][0]["langfuse_url"] == f"https://langfuse.example.com/trace/{expected_lf_id}"
+
+    detail_enabled = client.get(f"/api/v1/portal/traces/{RUN}", headers=owner)
+    assert detail_enabled.status_code == 200
+    assert detail_enabled.json()["langfuse_url"] == f"https://langfuse.example.com/trace/{expected_lf_id}"
+    assert detail_enabled.json()["summary"]["langfuse_url"] == f"https://langfuse.example.com/trace/{expected_lf_id}"
+
+    # 4. Langfuse enabled with project ID -> <host>/project/<project_id>/traces/<id>
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "proj_abc123")
+    detail_project = client.get(f"/api/v1/portal/traces/{RUN}", headers=owner)
+    assert detail_project.status_code == 200
+    expected_project_url = f"https://langfuse.example.com/project/proj_abc123/traces/{expected_lf_id}"
+    assert detail_project.json()["langfuse_url"] == expected_project_url
+    assert detail_project.json()["summary"]["langfuse_url"] == expected_project_url
+
+    # 5. Unsafe non-http(s) host scheme -> langfuse_url is null
+    monkeypatch.setenv("LANGFUSE_HOST", "javascript:alert(1)")
+    detail_unsafe = client.get(f"/api/v1/portal/traces/{RUN}", headers=owner)
+    assert detail_unsafe.status_code == 200
+    assert detail_unsafe.json()["langfuse_url"] is None
+    assert detail_unsafe.json()["summary"]["langfuse_url"] is None

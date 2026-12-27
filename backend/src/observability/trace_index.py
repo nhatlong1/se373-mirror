@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 INDEX_FILE = "trace_index.db"
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 BUSY_TIMEOUT_MS = 5000
 HEAD_HASH_BYTES = 256
 _WRITE_RETRIES = 12
@@ -63,6 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_trace_records_run_id_seq
 
 CREATE TABLE IF NOT EXISTS trace_runs (
     run_id TEXT PRIMARY KEY,
+    langfuse_trace_id TEXT,
     first_seq INTEGER NOT NULL,
     conversation_id TEXT NOT NULL,
     channel TEXT NOT NULL,
@@ -113,6 +114,7 @@ CREATE INDEX IF NOT EXISTS idx_trace_runs_dashboard
 _UPSERT_RUN_SQL = """
 INSERT OR REPLACE INTO trace_runs (
     run_id,
+    langfuse_trace_id,
     first_seq,
     conversation_id,
     channel,
@@ -133,7 +135,7 @@ INSERT OR REPLACE INTO trace_runs (
     reply_preview,
     api_unavailable_tool_calls,
     search_text
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -330,6 +332,15 @@ def _ensure_record_metadata_columns(conn: sqlite3.Connection, *, force_backfill:
     return added
 
 
+def _ensure_run_summary_columns(conn: sqlite3.Connection) -> bool:
+    """Idempotently add v5 ``langfuse_trace_id`` column to ``trace_runs``."""
+    cols = {str(col["name"]) for col in conn.execute("PRAGMA table_info(trace_runs)").fetchall()}
+    if "langfuse_trace_id" not in cols:
+        conn.execute("ALTER TABLE trace_runs ADD COLUMN langfuse_trace_id TEXT")
+        return True
+    return False
+
+
 def _init_schema(conn: sqlite3.Connection) -> None:
     # Enable incremental auto-vacuum (on new DBs) and WAL mode outside an explicit transaction.
     _set_pragmas_with_retry(conn, enable_incremental_vacuum=True)
@@ -343,7 +354,8 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         migrated_table = _ensure_nullable_byte_offset(conn)
         schema_upgraded = row is not None and row["value"] != SCHEMA_VERSION
         _ensure_record_metadata_columns(conn, force_backfill=migrated_table or schema_upgraded)
-        if schema_upgraded or migrated_table:
+        added_summary_columns = _ensure_run_summary_columns(conn)
+        if schema_upgraded or migrated_table or added_summary_columns:
             # Preserve canonical SQLite records across schema upgrades and rebuild derived summaries.
             _rebuild_all_run_summaries(conn)
         conn.execute(
@@ -413,9 +425,11 @@ def _run_row_params(run_id: str, first_seq: int, records: list[dict[str, Any]]) 
 
     summary = summarize(run_id, records)
     api_unavailable = sum(1 for call in _tool_calls(records) if _tool_result_status(call) == "api_unavailable")
+    langfuse_trace_id = str(summary.get("langfuse_trace_id") or "")
     search_text = "\x00".join(
         (
             summary["run_id"].lower(),
+            langfuse_trace_id.lower(),
             summary["conversation_id"].lower(),
             (summary["input_preview"] or "").lower(),
             (summary["intent"] or "").lower(),
@@ -423,6 +437,7 @@ def _run_row_params(run_id: str, first_seq: int, records: list[dict[str, Any]]) 
     )
     return (
         summary["run_id"],
+        langfuse_trace_id,
         first_seq,
         summary["conversation_id"],
         summary["channel"],
@@ -916,9 +931,16 @@ def iter_workspace_records_jsonl(
         conn.close()
 
 
-def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_summary(
+    row: sqlite3.Row,
+    *,
+    langfuse_trace_id: str,
+    langfuse_url: str | None = None,
+) -> dict[str, Any]:
     return {
         "run_id": row["run_id"],
+        "langfuse_trace_id": langfuse_trace_id,
+        "langfuse_url": langfuse_url,
         "conversation_id": row["conversation_id"],
         "channel": row["channel"],
         "delivery": row["delivery"],
@@ -949,6 +971,9 @@ def query_runs(
     limit: int = 300,
 ) -> dict[str, Any]:
     """Indexed SQLite implementation of ``trace_explorer.list_runs``."""
+    from observability.tracer import run_id_to_langfuse_trace_id
+    from services.trace_explorer import _load_langfuse_config, build_langfuse_trace_url
+
     conn = _open_synced(workspace_id, ws_dir)
     if conn is None:
         return {"workspace_id": workspace_id, "total": 0, "runs": []}
@@ -979,6 +1004,7 @@ def query_runs(
             f"""
             SELECT
                 run_id,
+                langfuse_trace_id,
                 conversation_id,
                 channel,
                 delivery,
@@ -1004,10 +1030,22 @@ def query_runs(
             [*params, safe_limit],
         ).fetchall()
 
+        lf_cfg = _load_langfuse_config(workspace_id)
+        runs: list[dict[str, Any]] = []
+        for row in rows:
+            raw_lf = row["langfuse_trace_id"]
+            lf_trace_id = (
+                raw_lf.strip()
+                if isinstance(raw_lf, str) and raw_lf.strip()
+                else run_id_to_langfuse_trace_id(str(row["run_id"]))
+            )
+            lf_url = build_langfuse_trace_url(lf_trace_id, config=lf_cfg)
+            runs.append(_row_to_summary(row, langfuse_trace_id=lf_trace_id, langfuse_url=lf_url))
+
         return {
             "workspace_id": workspace_id,
             "total": total,
-            "runs": [_row_to_summary(row) for row in rows],
+            "runs": runs,
         }
 
 

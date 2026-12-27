@@ -53,11 +53,12 @@ _STANDARD_RECORD_ATTRS: frozenset[str] = frozenset(logging.LogRecord("", 0, "", 
     "request_id",
     "workspace_id",
     "trace_id",
+    "langfuse_trace_id",
 }
 
 
 class CorrelationFilter(logging.Filter):
-    """Attach ambient contextvars (request_id, workspace_id, trace_id) to every LogRecord."""
+    """Attach ambient contextvars (request_id, workspace_id, trace_id, langfuse_trace_id) to every LogRecord."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not getattr(record, "request_id", None):
@@ -66,6 +67,8 @@ class CorrelationFilter(logging.Filter):
             record.workspace_id = workspace_id_var.get()
         if not getattr(record, "trace_id", None):
             record.trace_id = trace_id_var.get()
+        if not getattr(record, "langfuse_trace_id", None):
+            record.langfuse_trace_id = langfuse_trace_id_var.get()
         return True
 
 
@@ -143,6 +146,7 @@ class JsonFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", None),
             "workspace_id": getattr(record, "workspace_id", None),
             "trace_id": getattr(record, "trace_id", None),
+            "langfuse_trace_id": getattr(record, "langfuse_trace_id", None),
         }
 
         if record.exc_text:
@@ -168,7 +172,7 @@ class TextFormatter(logging.Formatter):
         message = record.getMessage()
 
         ctx_parts: list[str] = []
-        for field in ("request_id", "workspace_id", "trace_id"):
+        for field in ("request_id", "workspace_id", "trace_id", "langfuse_trace_id"):
             val = getattr(record, field, None)
             if val:
                 ctx_parts.append(f"{field}={val}")

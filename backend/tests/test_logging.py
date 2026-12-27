@@ -21,6 +21,7 @@ from core.logging import (
     JsonFormatter,
     PiiRedactionFilter,
     TextFormatter,
+    langfuse_trace_id_var,
     request_id_var,
     setup_logging,
     trace_id_var,
@@ -182,8 +183,55 @@ def test_json_formatter_emits_single_line_json_with_correlation_fields(restore_l
     assert payload["request_id"] == "req-json-01"
     assert payload["workspace_id"] == "ws-alpha"
     assert payload["trace_id"] == "trace-xyz"
+    assert payload["langfuse_trace_id"] is None
     assert payload["custom_field"] == "ok"
     assert payload["timestamp"].endswith("Z")
+
+
+def test_json_and_text_formatters_emit_langfuse_trace_id_when_set_and_handle_unset(restore_logging):
+    """JsonFormatter and TextFormatter emit langfuse_trace_id when bound and omit/null it when unset."""
+    lf_id = "0123456789abcdef0123456789abcdef"
+
+    # JSON formatter: set and unset
+    buf_json = io.StringIO()
+    with patch("sys.stdout", buf_json):
+        setup_logging(level="INFO", log_format="json")
+        test_logger = logging.getLogger("bizcare.test.langfuse.json")
+        tr_tok = trace_id_var.set("run-raw-123")
+        lf_tok = langfuse_trace_id_var.set(lf_id)
+        try:
+            test_logger.info("with langfuse id")
+        finally:
+            langfuse_trace_id_var.reset(lf_tok)
+            trace_id_var.reset(tr_tok)
+        test_logger.info("without langfuse id")
+
+    json_lines = [json.loads(line) for line in buf_json.getvalue().splitlines() if line.strip()]
+    assert len(json_lines) == 2
+    assert json_lines[0]["trace_id"] == "run-raw-123"
+    assert json_lines[0]["langfuse_trace_id"] == lf_id
+    assert json_lines[1]["trace_id"] is None
+    assert json_lines[1]["langfuse_trace_id"] is None
+
+    # Text formatter: set and unset
+    buf_text = io.StringIO()
+    with patch("sys.stdout", buf_text):
+        setup_logging(level="INFO", log_format="text")
+        test_logger = logging.getLogger("bizcare.test.langfuse.text")
+        tr_tok = trace_id_var.set("run-raw-456")
+        lf_tok = langfuse_trace_id_var.set(lf_id)
+        try:
+            test_logger.info("text with langfuse id")
+        finally:
+            langfuse_trace_id_var.reset(lf_tok)
+            trace_id_var.reset(tr_tok)
+        test_logger.info("text without langfuse id")
+
+    text_lines = [line for line in buf_text.getvalue().splitlines() if line.strip()]
+    assert len(text_lines) == 2
+    assert "trace_id=run-raw-456" in text_lines[0]
+    assert f"langfuse_trace_id={lf_id}" in text_lines[0]
+    assert "langfuse_trace_id=" not in text_lines[1]
 
 
 def test_text_formatter_respects_log_level_independent_of_debug(restore_logging):

@@ -22,6 +22,19 @@ from security.hook import mask_for_trace
 logger = logging.getLogger(__name__)
 
 
+def _to_run_uuid(run_id: str) -> uuid.UUID:
+    """Convert any string run_id to a deterministic UUID for LangChain RunnableConfig."""
+    try:
+        return uuid.UUID(run_id)
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"bizcare:{run_id}")
+
+
+def run_id_to_langfuse_trace_id(run_id: str) -> str:
+    """Convert any string run_id to a deterministic 32-character hex Langfuse trace ID."""
+    return _to_run_uuid(run_id).hex
+
+
 def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> Any:
     """Sanitize trace payloads through the unified security hook with a safe regex fallback.
 
@@ -78,12 +91,17 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         base_dir: str | None = None,
         async_save: bool = True,
         phase: str = "turn",
+        langfuse_trace_id: str | None = None,
     ):
         super().__init__()
         self._lock = threading.Lock()
         self.workspace_id = workspace_id or "default"
         self.conversation_id = conversation_id or "default"
         self.run_id = run_id or str(uuid.uuid4())
+        resolved_lf_trace_id = (
+            langfuse_trace_id.strip() if isinstance(langfuse_trace_id, str) and langfuse_trace_id.strip() else None
+        )
+        self.langfuse_trace_id = resolved_lf_trace_id or run_id_to_langfuse_trace_id(self.run_id)
         self.base_dir = base_dir
         self.async_save = async_save
         self.phase = phase
@@ -748,6 +766,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             # Build comprehensive trace payload
             trace_record: dict[str, Any] = {
                 "run_id": self.run_id,
+                "langfuse_trace_id": self.langfuse_trace_id,
                 "node": "callback",
                 "phase": self.phase,
                 "workspace_id": self.workspace_id,

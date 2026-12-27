@@ -7,22 +7,19 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 from observability.langfuse_client import create_langfuse_handler, record_langfuse_error
-from observability.tracer import HelpdeskTraceCallbackHandler
+from observability.tracer import HelpdeskTraceCallbackHandler, _to_run_uuid, run_id_to_langfuse_trace_id
 
 logger = logging.getLogger(__name__)
 
-
-def _to_run_uuid(run_id: str) -> uuid.UUID:
-    """Convert any string run_id to a deterministic UUID for LangChain RunnableConfig."""
-    try:
-        return uuid.UUID(run_id)
-    except ValueError:
-        return uuid.uuid5(uuid.NAMESPACE_URL, f"bizcare:{run_id}")
-
-
-def run_id_to_langfuse_trace_id(run_id: str) -> str:
-    """Convert any string run_id to a deterministic 32-character hex Langfuse trace ID."""
-    return _to_run_uuid(run_id).hex
+__all__ = [
+    "_to_run_uuid",
+    "create_traced_config",
+    "extract_callbacks",
+    "get_trace_handler",
+    "propagate_config",
+    "run_id_to_langfuse_trace_id",
+    "supports_kwarg",
+]
 
 
 def extract_callbacks(config: Mapping[str, Any] | Any | None) -> list[Any]:
@@ -120,6 +117,7 @@ def create_traced_config(
         run_id=resolved_run_id,
         base_dir=base_dir,
         phase=phase,
+        langfuse_trace_id=langfuse_trace_id,
     )
 
     callbacks: list[Any] = [local_handler]
