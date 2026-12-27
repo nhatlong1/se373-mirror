@@ -31,8 +31,6 @@ export function Panel({
   children,
 }: {
   title: string;
-  /** Kept for call-site compatibility; internal spec codes are no longer rendered. */
-  code?: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
   tone?: "default" | "danger";
