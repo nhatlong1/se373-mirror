@@ -1074,6 +1074,19 @@ def test_orchestrator_decide_opens_root_span_and_resets_langfuse_trace_id_var(mo
     from observability.middleware import run_id_to_langfuse_trace_id
 
     started_spans: list[dict[str, Any]] = []
+    span_observations: list[Any] = []
+
+    class _FakeObs:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.updates: list[dict[str, Any]] = []
+            self.trace_updates: list[dict[str, Any]] = []
+
+        def update(self, **kwargs: Any) -> None:
+            self.updates.append(kwargs)
+
+        def update_trace(self, **kwargs: Any) -> None:
+            self.trace_updates.append(kwargs)
 
     class _FakeLangfuseClient:
         def get_current_trace_id(self) -> None:
@@ -1082,7 +1095,9 @@ def test_orchestrator_decide_opens_root_span_and_resets_langfuse_trace_id_var(mo
         @contextmanager
         def start_as_current_observation(self, **kwargs: Any):
             started_spans.append(kwargs)
-            yield SimpleNamespace(update=lambda **kw: None, update_trace=lambda **kw: None)
+            obs = _FakeObs(str(kwargs.get("name") or ""))
+            span_observations.append(obs)
+            yield obs
 
     monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda config=None: _FakeLangfuseClient())
 
@@ -1115,7 +1130,17 @@ def test_orchestrator_decide_opens_root_span_and_resets_langfuse_trace_id_var(mo
     assert turn.review_id is not None
     assert langfuse_trace_id_var.get() is None
 
+    # Original bizcare.turn finalized trace output/status before closing
+    turn_obs = next(o for o in span_observations if o.name == "bizcare.turn")
+    assert any(u.get("name") == "bizcare.turn" and "input" in u for u in turn_obs.trace_updates)
+    final_turn_trace = turn_obs.trace_updates[-1]
+    assert final_turn_trace["output"]["status"] == "flagged"
+    assert final_turn_trace["output"]["review_status"] == "pending"
+    assert final_turn_trace["output"]["reply"]
+    assert turn_obs.updates[-1]["level"] == "WARNING"
+
     started_spans.clear()
+    span_observations.clear()
     settled = orch.decide(turn.review_id, "approve")
     assert settled.status == "approved"
     assert langfuse_trace_id_var.get() is None
@@ -1126,6 +1151,167 @@ def test_orchestrator_decide_opens_root_span_and_resets_langfuse_trace_id_var(mo
     assert resume_spans[0]["trace_context"] == {"trace_id": expected_lf_trace_id}
     assert resume_spans[0]["metadata"]["review_id"] == turn.review_id
     assert resume_spans[0]["metadata"]["decision"] == "approve"
+
+    # bizcare.review_resume must NOT overwrite the parent bizcare.turn trace name, input, or metadata
+    resume_obs = next(o for o in span_observations if o.name == "bizcare.review_resume")
+    assert resume_obs.trace_updates == []
+    assert len(resume_obs.updates) >= 1
+    assert resume_obs.updates[-1]["output"]["decision"] == "approve"
+    assert resume_obs.updates[-1]["output"]["review_id"] == turn.review_id
+    assert resume_obs.updates[-1]["output"]["status"] == "success"
+    assert isinstance(resume_obs.updates[-1]["output"]["latency_ms"], int)
+
+
+def test_orchestrator_handle_finalizes_langfuse_trace_output_and_level_for_all_outcomes(monkeypatch):
+    from contextlib import contextmanager
+
+    import pytest
+
+    from agents.uc01_intent_extraction.schemas import Sentiment
+    from observability.status import TraceStatus
+
+    observations: list[Any] = []
+
+    class _FakeObs:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.closed = False
+            self.updates: list[tuple[bool, dict[str, Any]]] = []
+            self.trace_updates: list[tuple[bool, dict[str, Any]]] = []
+
+        def update(self, **kwargs: Any) -> None:
+            self.updates.append((self.closed, kwargs))
+
+        def update_trace(self, **kwargs: Any) -> None:
+            self.trace_updates.append((self.closed, kwargs))
+
+    class _FakeLangfuseClient:
+        def get_current_trace_id(self) -> None:
+            return None
+
+        @contextmanager
+        def start_as_current_observation(self, **kwargs: Any):
+            obs = _FakeObs(str(kwargs.get("name") or ""))
+            observations.append(obs)
+            try:
+                yield obs
+            finally:
+                obs.closed = True
+
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda config=None: _FakeLangfuseClient())
+
+    profile = _make_sample_profile()
+
+    # 1. Error turn via UC-02 agent crash -> status="error", level="ERROR", non-empty masked output
+    class _CrashingFaq:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, question: str, history: Any = None, *, config: Any = None) -> dict[str, Any]:
+            raise RuntimeError("kb failure for 0901234567")
+
+    wf_faq = UC01Workflow(
+        classifier=IntentClassifier(client=_SpyLLM(structured_result=_make_sample_intent(Intent.FAQ))),
+        profile_loader=lambda _ws: profile,
+    )
+    orch_err = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf_faq,
+        faq=FaqAnswerer(factory=_CrashingFaq),
+        enable_reviewer=False,
+    )
+    orch_err.handle("Shop mở cửa mấy giờ?", "sess-lf-err", run_id="run-lf-err")
+    err_obs = next(o for o in observations if o.name == "bizcare.turn")
+    assert all(not closed for closed, _ in err_obs.updates)
+    assert all(not closed for closed, _ in err_obs.trace_updates)
+    assert err_obs.updates[-1][1]["level"] == "ERROR"
+    assert err_obs.trace_updates[-1][1]["output"]["status"] == TraceStatus.ERROR.value
+    assert "agent_error" in (err_obs.trace_updates[-1][1]["output"]["error"] or "")
+    assert err_obs.trace_updates[-1][1]["output"]["reply"]
+
+    # 2. Pending review turn (clean complaint) -> status="pending_review", review_status="pending"
+    observations.clear()
+    complaint_intent = _make_sample_intent(Intent.COMPLAINT)
+    complaint_intent = complaint_intent.model_copy(
+        update={
+            "sentiment": Sentiment.ANGRY,
+            "entities": complaint_intent.entities.model_copy(update={"phone": "0393826437"}),
+        }
+    )
+    wf_pending = UC01Workflow(
+        classifier=IntentClassifier(client=_SpyLLM(structured_result=complaint_intent)),
+        profile_loader=lambda _ws: profile,
+    )
+
+    class _CleanComplaintUC03:
+        def run(self, message: str, **kwargs: Any) -> dict[str, Any]:
+            return {"reply": "Dạ shop đã tiếp nhận phản hồi của anh/chị ạ.", "tool_calls_count": 0, "tool_outputs": []}
+
+    orch_pending = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf_pending,
+        uc03_factory=lambda _ws: cast(Any, _CleanComplaintUC03()),
+        enable_reviewer=False,
+    )
+    monkeypatch.setattr(orch_pending, "_review_triggers", lambda: None)
+    pending_turn = orch_pending.handle(
+        "Tôi không hài lòng với dịch vụ, sđt 0393826437!", "sess-lf-pending", run_id="run-lf-pending"
+    )
+    assert pending_turn.review_status == "pending"
+    pending_obs = next(o for o in observations if o.name == "bizcare.turn")
+    assert all(not closed for closed, _ in pending_obs.trace_updates)
+    assert pending_obs.trace_updates[-1][1]["output"]["status"] == TraceStatus.PENDING_REVIEW.value
+    assert pending_obs.trace_updates[-1][1]["output"]["review_status"] == "pending"
+    assert pending_obs.trace_updates[-1][1]["output"]["reply"]
+
+    # 3. Degraded turn via WorkspaceUnavailable -> status="degraded", level="WARNING", non-empty masked output
+    observations.clear()
+    from tools.workspace import WorkspaceUnavailable
+
+    degraded_intent = _make_sample_intent(Intent.COMPLAINT)
+    degraded_intent = degraded_intent.model_copy(
+        update={"entities": degraded_intent.entities.model_copy(update={"phone": "0393826437"})}
+    )
+    wf_degraded = UC01Workflow(
+        classifier=IntentClassifier(client=_SpyLLM(structured_result=degraded_intent)),
+        profile_loader=lambda _ws: profile,
+    )
+
+    class _UnavailableUC03:
+        def run(self, message: str, **kwargs: Any) -> dict[str, Any]:
+            raise WorkspaceUnavailable("shop API down for 0901234567")
+
+    orch_degraded = BizCareOrchestrator(
+        "moc-mien-florist",
+        uc01=wf_degraded,
+        uc03_factory=lambda _ws: cast(Any, _UnavailableUC03()),
+        enable_reviewer=False,
+    )
+    monkeypatch.setattr(orch_degraded, "_review_triggers", lambda: frozenset())
+    orch_degraded.handle("Tôi cần hỗ trợ đơn hàng, sđt 0393826437", "sess-lf-degraded", run_id="run-lf-degraded")
+    degraded_obs = next(o for o in observations if o.name == "bizcare.turn")
+    assert all(not closed for closed, _ in degraded_obs.updates)
+    assert all(not closed for closed, _ in degraded_obs.trace_updates)
+    assert degraded_obs.updates[-1][1]["level"] == "WARNING"
+    assert degraded_obs.trace_updates[-1][1]["output"]["status"] == TraceStatus.DEGRADED.value
+    assert degraded_obs.trace_updates[-1][1]["output"]["reply"]
+    assert "0901234567" not in str(degraded_obs.trace_updates[-1][1]["output"])
+
+    # 4. Invoke exception -> status="error", level="ERROR", masked error written before bizcare.turn closes
+    observations.clear()
+
+    def _boom(*args: Any, **kwargs: Any):
+        raise RuntimeError("boom for 0901234567")
+
+    orch_degraded.graph.invoke = _boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="boom"):
+        orch_degraded.handle("Test crash", "sess-lf-boom", run_id="run-lf-boom")
+    boom_obs = next(o for o in observations if o.name == "bizcare.turn")
+    assert all(not closed for closed, _ in boom_obs.updates)
+    assert all(not closed for closed, _ in boom_obs.trace_updates)
+    assert boom_obs.updates[-1][1]["level"] == "ERROR"
+    assert boom_obs.trace_updates[-1][1]["output"]["status"] == TraceStatus.ERROR.value
+    assert "0901234567" not in str(boom_obs.trace_updates[-1][1]["output"]["error"])
 
 
 def test_standalone_uc03_agent_binds_and_resets_langfuse_trace_id_var(tmp_path: Path):

@@ -998,14 +998,16 @@ class KnowledgeService:
             "top_k": top_k,
             "task": task,
         }
+        obs_input = {"query": masked_query, "workspace_id": workspace_id, "method": method, "top_k": top_k}
         with langfuse_observation(
             "kb.query",
             as_type="span",
-            input={"query": masked_query, "workspace_id": workspace_id, "method": method, "top_k": top_k},
+            input=obs_input,
             metadata=base_meta,
             trace_name="kb.query",
             trace_tags=[f"ws:{workspace_id}", "op:kb_query"],
             trace_metadata=base_meta,
+            trace_input=obs_input,
             only_if_no_active_trace=True,
         ) as lf_obs:
             query_call = run_with_otel_context(

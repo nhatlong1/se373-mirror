@@ -466,6 +466,8 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
 def create_langfuse_handler(
     config: AgentConfig | None = None,
     trace_id: str | None = None,
+    *,
+    update_trace: bool = True,
 ) -> Any | None:
     """Create a Langfuse SDK v3 LangChain ``CallbackHandler`` backed by the singleton client.
 
@@ -484,11 +486,11 @@ def create_langfuse_handler(
         if normalized_trace_id is not None:
             handler = CallbackHandler(
                 public_key=public_key,
-                update_trace=True,
+                update_trace=update_trace,
                 trace_context={"trace_id": normalized_trace_id},
             )
         else:
-            handler = CallbackHandler(public_key=public_key, update_trace=True)
+            handler = CallbackHandler(public_key=public_key, update_trace=update_trace)
         return handler
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
@@ -775,6 +777,7 @@ def langfuse_observation(
     trace_user_id: str | None = None,
     trace_session_id: str | None = None,
     trace_metadata: dict[str, Any] | None = None,
+    trace_input: Any = None,
     only_if_no_active_trace: bool = False,
 ) -> Generator[Any | None, None, None]:
     """Open a fail-open Langfuse SDK v3 observation bound to the current OpenTelemetry context.
@@ -839,9 +842,11 @@ def langfuse_observation(
         observation = None
 
     if observation is not None and any(
-        val is not None for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata)
+        val is not None
+        for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata, trace_input)
     ):
         reuse_masked_metadata = not sdk_masks and trace_metadata is not None and trace_metadata is metadata
+        reuse_masked_input = not sdk_masks and trace_input is not None and trace_input is input
         update_langfuse_trace(
             observation,
             name=trace_name,
@@ -849,8 +854,8 @@ def langfuse_observation(
             session_id=trace_session_id,
             tags=trace_tags,
             metadata=prepared_metadata if reuse_masked_metadata else trace_metadata,
-            input=prepared_input,
-            _input_already_masked=not sdk_masks and input is not None,
+            input=prepared_input if reuse_masked_input else trace_input,
+            _input_already_masked=reuse_masked_input,
             _metadata_already_masked=reuse_masked_metadata,
         )
 

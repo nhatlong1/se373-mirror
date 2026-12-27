@@ -2097,6 +2097,7 @@ def test_langfuse_observation_delegates_to_sdk_mask_hook_without_double_masking(
             trace_name="kb.query",
             trace_user_id="user-0901234567",
             trace_metadata={"trace_note": "email khach@example.com"},
+            trace_input={"query": "Phí ship cho 0901234567?"},
         ) as obs:
             update_langfuse_observation(
                 obs,
@@ -2145,6 +2146,7 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
         mask_calls.append(payload)
         return orig_mask_for_trace(payload, workspace_id=workspace_id)
 
+    shared_input = {"query": "Phí ship cho 0901234567?"}
     shared_meta = {"workspace_id": "moc-mien-florist", "note": "0901234567"}
 
     with (
@@ -2155,10 +2157,11 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
         with langfuse_observation(
             "kb.query",
             as_type="span",
-            input={"query": "Phí ship cho 0901234567?"},
+            input=shared_input,
             metadata=shared_meta,
             trace_name="kb.query",
             trace_metadata=shared_meta,
+            trace_input=shared_input,
         ) as obs:
             update_langfuse_observation(obs, output={"summary": "OK 0901234567"})
 
@@ -2172,6 +2175,53 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
     assert "0901234567" not in str(obs_rec["trace_updates"][0]["input"])
     assert "0901234567" not in str(obs_rec["output"])
     clear_pii_caches()
+
+
+def test_langfuse_observation_does_not_copy_observation_input_to_trace_unless_trace_input_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.langfuse_client import langfuse_observation
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        with langfuse_observation(
+            "child.span",
+            as_type="span",
+            input={"child_key": "child_value"},
+            trace_name="parent.trace",
+        ):
+            pass
+
+    assert len(lf_client.observations) == 1
+    obs_rec = lf_client.observations[0]
+    assert obs_rec["input"] == {"child_key": "child_value"}
+    assert len(obs_rec["trace_updates"]) == 1
+    assert obs_rec["trace_updates"][0]["name"] == "parent.trace"
+    assert "input" not in obs_rec["trace_updates"][0]
+
+
+def test_create_traced_config_disables_langfuse_update_trace_on_review_resume(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.middleware import create_traced_config, extract_callbacks
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
+    ):
+        turn_cfg = create_traced_config("moc-mien-florist", "conv-1", run_id="run-1", phase="turn")
+        resume_cfg = create_traced_config("moc-mien-florist", "conv-1", run_id="run-1", phase="review_resume")
+
+    turn_lf_cb = next(cb for cb in extract_callbacks(turn_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    resume_lf_cb = next(cb for cb in extract_callbacks(resume_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    assert turn_lf_cb.update_trace is True
+    assert resume_lf_cb.update_trace is False
+    assert turn_lf_cb.trace_context == resume_lf_cb.trace_context
 
 
 def test_langfuse_local_operations_do_not_clear_degradation_until_network_auth_or_window_expiry(
