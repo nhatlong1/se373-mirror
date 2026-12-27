@@ -56,12 +56,33 @@ class MessengerQueueStatus(BaseSchema):
     pending: int = Field(default=0, ge=0, description="Current queued and in-flight local jobs.")
 
 
+class DependencyHealth(BaseSchema):
+    """Sanitized health probe result for a single dependency (never contains secrets, URLs, PII, or stack traces)."""
+
+    status: Literal["ok", "degraded", "unhealthy"] = Field(
+        ...,
+        description="Probe status for this dependency ('ok', 'degraded', or 'unhealthy').",
+    )
+    latency_ms: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Observed probe latency in milliseconds, or None if not measured.",
+    )
+    error: str | None = Field(
+        default=None,
+        description="Sanitized error category (category and exception type only; never raw messages or secrets).",
+    )
+
+
 class ReadinessResponse(BaseSchema):
     """Payload schema for the /health/ready readiness probe."""
 
-    status: Literal["ok", "degraded"] = Field(
+    status: Literal["ok", "degraded", "unhealthy"] = Field(
         default="ok",
-        description="Readiness status ('ok' when healthy, 'degraded' when telemetry exports are failing).",
+        description=(
+            "Readiness status ('ok' when healthy, 'degraded' when optional telemetry exports are failing, "
+            "'unhealthy' when a required datastore or background worker is unavailable)."
+        ),
     )
     version: str = Field(..., description="Application version.")
     timestamp: datetime = Field(..., description="Timestamp in UTC.")
@@ -76,6 +97,10 @@ class ReadinessResponse(BaseSchema):
     messenger_queue: MessengerQueueStatus | None = Field(
         default=None,
         description="Sanitized runtime counter snapshot for the Messenger job queue.",
+    )
+    dependencies: dict[str, DependencyHealth] = Field(
+        default_factory=dict,
+        description="Sanitized health probe results for core datastores and runtime dependencies.",
     )
 
 

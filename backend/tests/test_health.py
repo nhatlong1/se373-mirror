@@ -251,3 +251,278 @@ def test_readiness_recovers_after_consecutive_healthy_operations(monkeypatch):
         assert data_ok["telemetry"]["last_error"] == "trace_update: RuntimeError"
     finally:
         reset_langfuse_client()
+
+
+def test_readiness_returns_503_on_datastore_outage_and_sanitizes_errors():
+    """Verify /health/ready returns HTTP 503 with sanitized dependency diagnostics and never leaks secrets."""
+    from observability.readiness import ReadinessProbeRegistry
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    secret_token = "valkey-super-secret-password-999"  # pragma: allowlist secret
+    pii_phone = "0909876543"
+
+    def _failing_qdrant() -> None:
+        raise ConnectionError(f"Qdrant failed auth with api_key={secret_token} for {pii_phone}")
+
+    def _failing_valkey() -> None:
+        raise RuntimeError(f"Connection refused to valkey://default:{secret_token}@10.0.0.5:6379/0")
+
+    registry = ReadinessProbeRegistry(cache_ttl_seconds=5.0, probe_timeout_seconds=1.0)
+    registry.register("qdrant", _failing_qdrant, critical=True)
+    registry.register("s3", lambda: None, critical=True)
+    registry.register("sqlite", lambda: None, critical=True)
+    registry.register("valkey", _failing_valkey, critical=True)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    app.state.readiness_registry = registry
+    client = TestClient(app)
+
+    try:
+        # Liveness /health remains HTTP 200 without invoking datastore probes
+        liveness_resp = client.get("/health")
+        assert liveness_resp.status_code == 200
+        assert liveness_resp.json()["status"] == "ok"
+
+        resp = client.get("/health/ready")
+        assert resp.status_code == 503
+        data = resp.json()
+        assert data["status"] == "unhealthy"
+        assert data["dependencies"]["qdrant"]["status"] == "unhealthy"
+        assert data["dependencies"]["qdrant"]["error"] == "probe_failed: ConnectionError"
+        assert data["dependencies"]["qdrant"]["latency_ms"] >= 0.0
+        assert data["dependencies"]["s3"]["status"] == "ok"
+        assert data["dependencies"]["s3"]["error"] is None
+        assert data["dependencies"]["sqlite"]["status"] == "ok"
+        assert data["dependencies"]["valkey"]["status"] == "unhealthy"
+        assert data["dependencies"]["valkey"]["error"] == "probe_failed: RuntimeError"
+
+        raw_body = resp.text
+        assert secret_token not in raw_body
+        assert pii_phone not in raw_body
+        assert "10.0.0.5" not in raw_body
+        assert "Traceback" not in raw_body
+    finally:
+        reset_langfuse_client()
+
+
+def test_readiness_returns_503_when_lifespan_workers_stop():
+    """Verify /health/ready returns HTTP 503 when sse_delivery_worker or messenger_queue stops after startup."""
+    from services.messenger_queue import MessengerJobQueue, set_messenger_queue
+    from services.sse_delivery_worker import get_sse_delivery_worker
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    sse_worker = get_sse_delivery_worker()
+    sse_worker.reset(drain=False)
+    queue = MessengerJobQueue(valkey_url=None, worker_concurrency=1)
+    set_messenger_queue(queue)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    app.state.workers_started = True
+    client = TestClient(app)
+
+    try:
+        # Both workers stopped while workers_started=True -> HTTP 503 unhealthy
+        resp_down = client.get("/health/ready")
+        assert resp_down.status_code == 503
+        data_down = resp_down.json()
+        assert data_down["status"] == "unhealthy"
+        assert data_down["dependencies"]["sse_delivery_worker"]["status"] == "unhealthy"
+        assert data_down["dependencies"]["sse_delivery_worker"]["error"] == "worker_not_running"
+        assert data_down["dependencies"]["messenger_queue"]["status"] == "unhealthy"
+        assert data_down["dependencies"]["messenger_queue"]["error"] == "worker_not_running"
+
+        # Start only sse_delivery_worker -> still 503 because messenger_queue is stopped
+        sse_worker.start()
+        resp_partial = client.get("/health/ready")
+        assert resp_partial.status_code == 503
+        data_partial = resp_partial.json()
+        assert data_partial["status"] == "unhealthy"
+        assert data_partial["dependencies"]["sse_delivery_worker"]["status"] == "ok"
+        assert data_partial["dependencies"]["messenger_queue"]["status"] == "unhealthy"
+    finally:
+        sse_worker.stop()
+        sse_worker.reset(drain=False)
+        set_messenger_queue(None)
+        reset_langfuse_client()
+
+
+def test_readiness_default_probes_detect_sqlite_and_valkey_failures(tmp_path, monkeypatch):
+    """Verify build_default_readiness_registry checks SQLite corruption and configured Valkey failures."""
+    from unittest.mock import MagicMock, patch
+
+    from core.config import get_settings
+    from observability.readiness import build_default_readiness_registry
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    corrupted_db = tmp_path / "corrupted_auth.db"
+    corrupted_db.write_bytes(b"not-a-valid-sqlite-database-header")
+    monkeypatch.setenv("AUTH_DB_PATH", str(corrupted_db))
+    monkeypatch.setenv("VALKEY_URL", "valkey://:secret-valkey-pass@127.0.0.1:6399/0")  # pragma: allowlist secret
+    get_settings.cache_clear()
+
+    fake_kb = MagicMock()
+    settings = get_settings()
+    registry = build_default_readiness_registry(settings, knowledge_service=fake_kb)
+    assert set(registry.registered_names()) == {"qdrant", "s3", "sqlite", "valkey"}
+
+    app = FastAPI()
+    app.include_router(health_router)
+    app.state.readiness_registry = registry
+    client = TestClient(app)
+
+    try:
+        with patch("observability.readiness.valkey.Valkey.from_url", side_effect=ConnectionError("valkey down")):
+            resp = client.get("/health/ready")
+        assert resp.status_code == 503
+        data = resp.json()
+        assert data["status"] == "unhealthy"
+        assert data["dependencies"]["qdrant"]["status"] == "ok"
+        assert data["dependencies"]["s3"]["status"] == "ok"
+        assert data["dependencies"]["sqlite"]["status"] == "unhealthy"
+        assert data["dependencies"]["sqlite"]["error"] == "probe_failed: DatabaseError"
+        assert data["dependencies"]["valkey"]["status"] == "unhealthy"
+        assert data["dependencies"]["valkey"]["error"] == "probe_failed: ConnectionError"
+        assert "secret-valkey-pass" not in resp.text
+    finally:
+        get_settings.cache_clear()
+        reset_langfuse_client()
+
+
+def test_readiness_probe_timeout_and_cache_single_flight_deduplication():
+    """Verify concurrent /health/ready polls deduplicate probes within TTL and enforce per-probe timeouts."""
+    import asyncio
+    import threading
+    import time
+
+    from observability.readiness import ProbeResult, ReadinessProbeRegistry
+
+    clock = [100.0]
+    probe_calls = {"qdrant": 0}
+    release_probe = threading.Event()
+
+    def _slow_shared_qdrant() -> None:
+        probe_calls["qdrant"] += 1
+        release_probe.wait(timeout=2.0)
+
+    def _hanging_s3() -> None:
+        time.sleep(0.5)
+
+    registry = ReadinessProbeRegistry(
+        cache_ttl_seconds=5.0,
+        probe_timeout_seconds=0.1,
+        clock=lambda: clock[0],
+    )
+    registry.register("qdrant", _slow_shared_qdrant, critical=True, timeout_seconds=1.0)
+    registry.register("s3", _hanging_s3, critical=True, timeout_seconds=0.08)
+
+    async def _run_concurrent() -> list[dict[str, ProbeResult]]:
+        tasks = [asyncio.create_task(registry.check_all()) for _ in range(5)]
+        await asyncio.sleep(0.02)
+        release_probe.set()
+        return await asyncio.gather(*tasks)
+
+    results = asyncio.run(_run_concurrent())
+    assert len(results) == 5
+    # Single-flight deduplication: 5 concurrent callers triggered exactly 1 underlying qdrant probe
+    assert probe_calls["qdrant"] == 1
+    for res in results:
+        assert res["qdrant"].status == "ok"
+        assert res["s3"].status == "unhealthy"
+        assert res["s3"].error == "probe_timeout: TimeoutError"
+
+    # Subsequent calls within TTL hit cache without invoking qdrant probe again
+    clock[0] += 4.9
+    cached_res = asyncio.run(registry.check_one("qdrant"))
+    assert cached_res.status == "ok"
+    assert probe_calls["qdrant"] == 1
+
+    # Advancing past TTL triggers a fresh probe
+    clock[0] += 0.2
+    fresh_res = asyncio.run(registry.check_one("qdrant"))
+    assert fresh_res.status == "ok"
+    assert probe_calls["qdrant"] == 2
+
+
+def test_langfuse_startup_failure_recovers_automatically_via_background_loop(monkeypatch):
+    """Verify simulated startup Langfuse failure degrades readiness (HTTP 200) and auto-recovers once auth succeeds."""
+    import threading
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import main as main_mod
+    from core.config import get_settings
+
+    reset_langfuse_client()
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-recover-123456")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-recover-654321")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_RECOVERY_INITIAL_BACKOFF_SECONDS", "0.02")
+    monkeypatch.setenv("LANGFUSE_RECOVERY_MAX_BACKOFF_SECONDS", "0.05")
+    get_settings.cache_clear()
+
+    attempts = {"count": 0}
+    allow_recovery = threading.Event()
+
+    class _RecoveringLangfuse:
+        def __init__(self, **kwargs):
+            pass
+
+        def auth_check(self) -> bool:
+            attempts["count"] += 1
+            if not allow_recovery.is_set():
+                raise ConnectionError("Langfuse temporarily unreachable")
+            return True
+
+        def flush(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+    fake_kb = MagicMock()
+    fake_kb.startup = AsyncMock()
+    fake_kb.close = AsyncMock()
+
+    app = main_mod.create_app()
+    app.state.knowledge_service = fake_kb
+
+    try:
+        with patch("langfuse.Langfuse", _RecoveringLangfuse):
+            with TestClient(app) as client:
+                # Startup auth failed -> HTTP 200 degraded with auth_verified=False
+                resp_deg = client.get("/health/ready")
+                assert resp_deg.status_code == 200
+                data_deg = resp_deg.json()
+                assert data_deg["status"] == "degraded"
+                assert data_deg["telemetry"]["enabled"] is True
+                assert data_deg["telemetry"]["auth_verified"] is False
+                assert data_deg["telemetry"]["error_count"] >= 1
+
+                # Allow Langfuse to become reachable; background retry loop should recover automatically
+                allow_recovery.set()
+                wait_ev = threading.Event()
+                recovered_data = None
+                for _ in range(100):
+                    resp_now = client.get("/health/ready")
+                    body_now = resp_now.json()
+                    if body_now["status"] == "ok" and body_now["telemetry"]["auth_verified"] is True:
+                        recovered_data = body_now
+                        break
+                    wait_ev.wait(0.02)
+
+                assert recovered_data is not None, "Langfuse background recovery loop did not restore readiness to ok"
+                assert recovered_data["status"] == "ok"
+                assert recovered_data["telemetry"]["auth_verified"] is True
+                assert attempts["count"] >= 2
+    finally:
+        get_settings.cache_clear()
+        reset_langfuse_client()

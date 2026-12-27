@@ -281,7 +281,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def record_fast_path(self, info: dict[str, Any]) -> None:
         """Record that a read-only tool was selected deterministically, bypassing the LLM tool-choice step."""
-        self.fast_path = mask_sensitive_data(dict(info))
+        masked_info = mask_sensitive_data(dict(info))
+        with self._lock:
+            self.fast_path = masked_info
 
     def record_compaction(self, info: dict[str, Any]) -> None:
         """Record conversation compaction telemetry (UC-06) with PII-sanitized payload."""
@@ -298,7 +300,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def record_confirmation(self, event: str, info: dict[str, Any]) -> None:
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
-        self.confirmations.append(mask_sensitive_data({"event": event, **info}))
+        masked_entry = mask_sensitive_data({"event": event, **info})
+        with self._lock:
+            self.confirmations.append(masked_entry)
 
     def record_tool_call(
         self,
@@ -338,20 +342,21 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        if parent_run_id is None and self.root_run_id is None:
-            self.root_run_id = run_id_str
-            # Capture initial user input from graph inputs
-            if isinstance(inputs, dict):
-                if "message" in inputs:
-                    self.user_input = inputs["message"]
-                elif inputs.get("messages"):
-                    last_msg = inputs["messages"][-1]
-                    if isinstance(last_msg, tuple):
-                        self.user_input = last_msg[1]
-                    elif hasattr(last_msg, "content"):
-                        self.user_input = last_msg.content
-                    else:
-                        self.user_input = str(last_msg)
+        has_user_input = False
+        extracted_user_input: Any = None
+        if parent_run_id is None and isinstance(inputs, dict):
+            if "message" in inputs:
+                has_user_input = True
+                extracted_user_input = inputs["message"]
+            elif inputs.get("messages"):
+                has_user_input = True
+                last_msg = inputs["messages"][-1]
+                if isinstance(last_msg, tuple):
+                    extracted_user_input = last_msg[1]
+                elif hasattr(last_msg, "content"):
+                    extracted_user_input = last_msg.content
+                else:
+                    extracted_user_input = str(last_msg)
 
         # Node name determination
         node_name = None
@@ -368,10 +373,16 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         if not node_name:
             node_name = (metadata or {}).get("node", "graph_node")
 
-        self.node_timers[run_id_str] = {
+        timer_entry = {
             "node": node_name,
             "start": time.perf_counter(),
         }
+        with self._lock:
+            if parent_run_id is None and self.root_run_id is None:
+                self.root_run_id = run_id_str
+                if has_user_input:
+                    self.user_input = extracted_user_input
+            self.node_timers[run_id_str] = timer_entry
 
     def on_chain_end(
         self,
@@ -382,7 +393,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        node_info = self.node_timers.pop(run_id_str, None)
+        with self._lock:
+            node_info = self.node_timers.pop(run_id_str, None)
+
+        node_entry: dict[str, Any] | None = None
+        has_intent = False
+        intent_classification: dict[str, Any] | None = None
         if node_info:
             latency_ms = round((time.perf_counter() - node_info["start"]) * 1000, 2)
             node_name = node_info["node"]
@@ -393,30 +409,37 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 "RunnableSequence",
                 "StateGraph",
             ):
-                self.nodes_executed.append(
-                    {
-                        "node": node_name,
-                        "latency_ms": latency_ms,
-                        "status": "success",
-                    }
-                )
+                node_entry = {
+                    "node": node_name,
+                    "latency_ms": latency_ms,
+                    "status": "success",
+                }
 
             # Extract intent classification if emitted by classifier node
             if isinstance(outputs, dict):
                 if "primary_intent" in outputs:
-                    self.intent_classification = {
+                    has_intent = True
+                    intent_classification = {
                         "primary_intent": outputs.get("primary_intent"),
                         "confidence": outputs.get("confidence", 0.95),
                         "route": outputs.get("route", "lookup"),
                         "entities": mask_sensitive_data(outputs.get("entities", {})),
                     }
                 elif "intent_result" in outputs and isinstance(outputs["intent_result"], dict):
-                    self.intent_classification = mask_sensitive_data(outputs["intent_result"])
+                    has_intent = True
+                    intent_classification = mask_sensitive_data(outputs["intent_result"])
+
+        with self._lock:
+            if node_entry is not None:
+                self.nodes_executed.append(node_entry)
+            if has_intent:
+                self.intent_classification = intent_classification
+            should_finalize = (self.root_run_id is not None and run_id_str == self.root_run_id) or (
+                self.root_run_id is None and parent_run_id is None
+            )
 
         # Finalize trace when root graph concludes
-        if (self.root_run_id is not None and run_id_str == self.root_run_id) or (
-            self.root_run_id is None and parent_run_id is None
-        ):
+        if should_finalize:
             self._finalize_and_save(status="success")
 
     def on_chain_error(
@@ -428,22 +451,27 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        node_info = self.node_timers.pop(run_id_str, None)
+        with self._lock:
+            node_info = self.node_timers.pop(run_id_str, None)
         masked_error = self._sanitize_error(error)
+        node_entry: dict[str, Any] | None = None
         if node_info:
             latency_ms = round((time.perf_counter() - node_info["start"]) * 1000, 2)
-            self.nodes_executed.append(
-                {
-                    "node": node_info["node"],
-                    "latency_ms": latency_ms,
-                    "status": "error",
-                    "error": masked_error,
-                }
+            node_entry = {
+                "node": node_info["node"],
+                "latency_ms": latency_ms,
+                "status": "error",
+                "error": masked_error,
+            }
+
+        with self._lock:
+            if node_entry is not None:
+                self.nodes_executed.append(node_entry)
+            should_finalize = (self.root_run_id is not None and run_id_str == self.root_run_id) or (
+                self.root_run_id is None and parent_run_id is None
             )
 
-        if (self.root_run_id is not None and run_id_str == self.root_run_id) or (
-            self.root_run_id is None and parent_run_id is None
-        ):
+        if should_finalize:
             self._finalize_and_save(status="error", error_message=masked_error)
 
     def on_tool_start(
@@ -460,12 +488,13 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         tool_name = (serialized or {}).get("name") or "unnamed_tool"
         args_payload = inputs if inputs is not None else input_str
-
-        self.tool_timers[str(run_id)] = {
+        timer_entry = {
             "tool_name": tool_name,
             "start": time.perf_counter(),
             "arguments": mask_sensitive_data(args_payload),
         }
+        with self._lock:
+            self.tool_timers[str(run_id)] = timer_entry
 
     def on_tool_end(
         self,
@@ -476,18 +505,19 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        tool_info = self.tool_timers.pop(run_id_str, None)
+        with self._lock:
+            tool_info = self.tool_timers.pop(run_id_str, None)
         if tool_info:
             latency_ms = round((time.perf_counter() - tool_info["start"]) * 1000, 2)
-            self.tool_calls.append(
-                {
-                    "tool_name": tool_info["tool_name"],
-                    "arguments": tool_info["arguments"],
-                    "output": mask_sensitive_data(output),
-                    "latency_ms": latency_ms,
-                    "status": "success",
-                }
-            )
+            tool_entry = {
+                "tool_name": tool_info["tool_name"],
+                "arguments": tool_info["arguments"],
+                "output": mask_sensitive_data(output),
+                "latency_ms": latency_ms,
+                "status": "success",
+            }
+            with self._lock:
+                self.tool_calls.append(tool_entry)
 
     def on_tool_error(
         self,
@@ -498,19 +528,20 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        tool_info = self.tool_timers.pop(run_id_str, None)
+        with self._lock:
+            tool_info = self.tool_timers.pop(run_id_str, None)
         if tool_info:
             latency_ms = round((time.perf_counter() - tool_info["start"]) * 1000, 2)
-            self.tool_calls.append(
-                {
-                    "tool_name": tool_info["tool_name"],
-                    "arguments": tool_info["arguments"],
-                    "output": None,
-                    "latency_ms": latency_ms,
-                    "status": "error",
-                    "error": self._sanitize_error(error),
-                }
-            )
+            tool_entry = {
+                "tool_name": tool_info["tool_name"],
+                "arguments": tool_info["arguments"],
+                "output": None,
+                "latency_ms": latency_ms,
+                "status": "error",
+                "error": self._sanitize_error(error),
+            }
+            with self._lock:
+                self.tool_calls.append(tool_entry)
 
     def on_retriever_start(
         self,
@@ -524,10 +555,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Capture start time and query for vector store retriever (UC-02 / K3)."""
-        self.retriever_timers[str(run_id)] = {
+        timer_entry = {
             "query": query,
             "start": time.perf_counter(),
         }
+        with self._lock:
+            self.retriever_timers[str(run_id)] = timer_entry
 
     def on_retriever_end(
         self,
@@ -539,7 +572,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Capture retrieved citations with exact metadata schema (UC-02 / K3)."""
         run_id_str = str(run_id)
-        ret_info = self.retriever_timers.pop(run_id_str, None)
+        with self._lock:
+            ret_info = self.retriever_timers.pop(run_id_str, None)
         latency_ms = None
         query = ""
         if ret_info:
@@ -557,7 +591,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        ret_info = self.retriever_timers.pop(run_id_str, None)
+        with self._lock:
+            ret_info = self.retriever_timers.pop(run_id_str, None)
         latency_ms = 0.0
         query = ""
         if ret_info:
@@ -721,11 +756,15 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def record_ticket_event(self, event: str, info: dict[str, Any]) -> None:
         """One step of the ticket branch: created / deduplicated / looked_up / status_changed / blocked."""
-        self.ticket_events.append(mask_sensitive_data({"branch": "ticket", "event": event, **info}))
+        masked_entry = mask_sensitive_data({"branch": "ticket", "event": event, **info})
+        with self._lock:
+            self.ticket_events.append(masked_entry)
 
     def record_money_guard(self, findings: list[dict[str, Any]], replaced: bool) -> None:
         """The reply promised money or a perk (BizCare §6) and was replaced before sending."""
-        self.money_guard = mask_sensitive_data({"findings": findings, "reply_replaced": replaced})
+        masked_guard = mask_sensitive_data({"findings": findings, "reply_replaced": replaced})
+        with self._lock:
+            self.money_guard = masked_guard
 
     def _finalize_and_save(
         self,
@@ -734,6 +773,13 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     ) -> dict[str, Any]:
         """Aggregate trace and persist to local JSONL."""
         sanitized_error_message = self._sanitize_error(error_message) if error_message else None
+
+        with self._lock:
+            if self.has_finished:
+                return self.final_trace or {}
+            raw_user_input = self.user_input
+
+        masked_user_input = mask_sensitive_data(raw_user_input) if raw_user_input is not None else None
 
         with self._lock:
             if self.has_finished:
@@ -779,8 +825,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             if self.confirmations:
                 trace_record["confirmations"] = self.confirmations
 
-            if self.user_input is not None:
-                trace_record["input_message"] = mask_sensitive_data(self.user_input)
+            if masked_user_input is not None:
+                trace_record["input_message"] = masked_user_input
 
             if sanitized_error_message:
                 trace_record["error"] = sanitized_error_message
@@ -794,10 +840,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             if self.compaction is not None:
                 trace_record["compaction"] = self.compaction
 
-            # Snapshot under lock so concurrent callbacks cannot mutate during deepcopy
+            # Snapshot under lock so concurrent callbacks cannot mutate during deepcopy or after finalization
             trace_snapshot = copy.deepcopy(trace_record)
             self.has_finished = True
-            self.final_trace = trace_record
+            self.final_trace = trace_snapshot
 
         # Persist to workspace-isolated storage outside the lock to avoid I/O contention or deadlocks
         try:
@@ -824,6 +870,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 exc_info=True,
             )
             with self._lock:
-                trace_record["storage_error"] = sanitized
+                trace_snapshot["storage_error"] = sanitized
 
-        return trace_record
+        return trace_snapshot

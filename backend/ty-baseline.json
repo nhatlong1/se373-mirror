@@ -201,20 +201,6 @@
         "lineCount": 1
       }
     ],
-    "src/services/workspace_provisioning.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 28,
-        "endColumn": 60,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-module-member",
-        "startColumn": 56,
-        "endColumn": 73,
-        "lineCount": 1
-      }
-    ],
     "src/tools/service.py": [
       {
         "rule": "missing-attribute",
