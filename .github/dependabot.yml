@@ -78,3 +78,16 @@ updates:
           - "patch"
     ignore:
       - dependency-name: "pyvi"
+      # Langfuse SDK v3 API (update_trace=True in langfuse_client.py) breaks on v5+.
+      - dependency-name: "langfuse"
+        update-types:
+          - "version-update:semver-major"
+      # qdrant-client[fastembed]==1.21.0 requires fastembed>=0.10, which constrains tokenizers>=0.20,<1.0.
+      - dependency-name: "tokenizers"
+        update-types:
+          - "version-update:semver-major"
+      # langchain-qdrant>=1.2.0 conflicts with qdrant-client[fastembed]==1.21.0.
+      - dependency-name: "langchain-qdrant"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

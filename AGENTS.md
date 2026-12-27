@@ -22,6 +22,7 @@ uv sync
 ```
 
 Notes:
+- `backend/pyproject.toml` bounds `requires-python` to `>=3.12,<3.13` to match the Python 3.12 runtime across CI, `deploy/Dockerfile.backend`, and `deploy/validate_portainer_gitops.py` (preventing `uv sync` from resolving unsupported Python 3.15+ splits).
 - `backend/uv.lock` is intentionally ignored in `backend/.gitignore` and must **not** be committed to Git.
 - Do not pass `--frozen` to `uv sync` (either locally, in CI, or in `deploy/Dockerfile.backend`).
 - For production-only installs, run `uv sync --no-dev` (`deploy/Dockerfile.backend` uses `uv sync --no-dev --no-install-project` to cache the third-party dependency layer separately from `backend/src`).
