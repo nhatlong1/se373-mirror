@@ -4,11 +4,13 @@ import logging
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response, status
 
 from core.config import get_settings
 from observability.langfuse_client import get_langfuse_status
+from observability.readiness import ReadinessProbeRegistry
 from schemas.common import (
+    DependencyHealth,
     HealthResponse,
     LangfuseTelemetryStatus,
     MessengerQueueStatus,
@@ -43,11 +45,18 @@ def health_check() -> HealthResponse:
     summary="Readiness Check Probe",
     description=(
         "Readiness probe returning application version, timestamp, Langfuse telemetry status, "
-        "and in-memory background worker counter snapshots."
+        "background worker snapshots, and cached datastore dependency probe results. "
+        "Returns HTTP 200 for 'ok' or 'degraded' and HTTP 503 for 'unhealthy'."
     ),
+    responses={
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ReadinessResponse,
+            "description": "One or more critical datastores or background workers are unhealthy.",
+        },
+    },
 )
-def readiness_check() -> ReadinessResponse:
-    """Return service readiness status, version, UTC timestamp, telemetry, and worker snapshots."""
+async def readiness_check(request: Request, response: Response) -> ReadinessResponse:
+    """Return service readiness status, version, UTC timestamp, telemetry, workers, and dependencies."""
     snapshot = get_langfuse_status()
     telemetry = LangfuseTelemetryStatus(
         enabled=bool(snapshot["enabled"]),
@@ -77,13 +86,56 @@ def readiness_check() -> ReadinessResponse:
         pending=mq_stats.pending,
         failed=mq_stats.failed,
     )
-    is_degraded = bool(snapshot.get("degraded", False)) or (telemetry.enabled and telemetry.auth_verified is False)
-    status: Literal["ok", "degraded"] = "degraded" if is_degraded else "ok"
+
+    dependencies: dict[str, DependencyHealth] = {}
+    registry: ReadinessProbeRegistry | None = getattr(request.app.state, "readiness_registry", None)
+    if registry is not None:
+        probe_results = await registry.check_all()
+        for dep_name, probe_result in probe_results.items():
+            dependencies[dep_name] = DependencyHealth(
+                status=probe_result.status,
+                latency_ms=probe_result.latency_ms,
+                error=probe_result.error,
+            )
+
+    workers_required = bool(getattr(request.app.state, "workers_started", False))
+    worker_unhealthy = False
+    if workers_required:
+        dependencies["sse_delivery_worker"] = DependencyHealth(
+            status="ok" if sse_worker_status.running else "unhealthy",
+            latency_ms=0.0,
+            error=None if sse_worker_status.running else "worker_not_running",
+        )
+        dependencies["messenger_queue"] = DependencyHealth(
+            status="ok" if messenger_queue_status.running else "unhealthy",
+            latency_ms=0.0,
+            error=None if messenger_queue_status.running else "worker_not_running",
+        )
+        worker_unhealthy = (not sse_worker_status.running) or (not messenger_queue_status.running)
+
+    any_unhealthy = worker_unhealthy or any(dep.status == "unhealthy" for dep in dependencies.values())
+    telemetry_degraded = bool(snapshot.get("degraded", False)) or (
+        telemetry.enabled and telemetry.auth_verified is False
+    )
+    any_degraded = telemetry_degraded or any(dep.status == "degraded" for dep in dependencies.values())
+
+    readiness_status: Literal["ok", "degraded", "unhealthy"]
+    if any_unhealthy:
+        readiness_status = "unhealthy"
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    elif any_degraded:
+        readiness_status = "degraded"
+        response.status_code = status.HTTP_200_OK
+    else:
+        readiness_status = "ok"
+        response.status_code = status.HTTP_200_OK
+
     return ReadinessResponse(
-        status=status,
+        status=readiness_status,
         version=get_settings().app_version,
         timestamp=datetime.now(UTC),
         telemetry=telemetry,
         sse_delivery_worker=sse_worker_status,
         messenger_queue=messenger_queue_status,
+        dependencies=dependencies,
     )

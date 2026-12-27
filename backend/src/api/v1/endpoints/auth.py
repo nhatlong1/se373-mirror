@@ -9,9 +9,10 @@ import asyncio
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from api.deps import get_auth_service_dep, get_current_user, require_bearer_token
+from core.logging import bind_workspace_context
 from schemas.auth import (
     AuthResponse,
     LoginRequest,
@@ -248,6 +249,7 @@ async def create_workspace(
 )
 async def delete_workspace(
     workspace_id: str,
+    request: Request,
     current_user: Annotated[User, Depends(get_current_user)],
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> dict[str, str | bool]:
@@ -257,6 +259,8 @@ async def delete_workspace(
         user=current_user,
         workspace_id=workspace_id,
     )
-    provisioner = WorkspaceProvisioner()
-    await provisioner.deprovision(deleted_id)
+    with bind_workspace_context(deleted_id, request=request):
+        provisioner = WorkspaceProvisioner()
+        await provisioner.deprovision(deleted_id)
+        logger.info("Deleted workspace workspace_id=%s user_id=%s", deleted_id, current_user.user_id)
     return {"deleted": True, "workspace_id": deleted_id}

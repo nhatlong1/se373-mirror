@@ -27,6 +27,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import ValidationError
@@ -417,12 +418,33 @@ def _safe_unreachable_detail(error_code: str | None, status_code: int | None) ->
     return "Không gọi được /meta"
 
 
+def _safe_url_for_log(raw_url: str) -> str:
+    """Return scheme://host[:port]/path with credentials, query string, and fragment stripped (no regex)."""
+    parts = urlsplit(raw_url.strip())
+    if not parts.scheme or not parts.hostname:
+        return "<invalid-url>"
+    try:
+        port_segment = f":{parts.port}" if parts.port is not None else ""
+    except ValueError:
+        return "<invalid-url>"
+    return f"{parts.scheme}://{parts.hostname}{port_segment}{parts.path or ''}"
+
+
 def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
     """Call the business's GET /meta; on full success save it as meta.json so the agent works from it offline."""
     checked_at = datetime.now(UTC).isoformat()
     url = resolve_workspace_url(workspace_id)
     meta = _saved_meta(workspace_id)
     if not url:
+        logger.info(
+            "Business API check skipped: url not configured (workspace_id=%s)",
+            workspace_id,
+            extra={
+                "workspace_id": workspace_id,
+                "event": "business_api_check",
+                "outcome": "url_not_configured",
+            },
+        )
         return BusinessApiCheckResult(
             ok=False,
             checked_at=checked_at,
@@ -453,7 +475,20 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
 
     try:
         validated_url = validate_outbound_url(url, resolve_dns=False)
-    except UnsafeUrlError:
+    except UnsafeUrlError as exc:
+        safe_target = _safe_url_for_log(url)
+        logger.warning(
+            "Business API check blocked by SSRF guard (workspace_id=%s, target=%s, reason=%s)",
+            workspace_id,
+            safe_target,
+            type(exc).__name__,
+            extra={
+                "workspace_id": workspace_id,
+                "event": "business_api_check",
+                "outcome": "ssrf_blocked",
+                "target": safe_target,
+            },
+        )
         return BusinessApiCheckResult(
             ok=False,
             checked_at=checked_at,
@@ -484,6 +519,7 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
 
     # Never log or return the key: only the base address (without any query string) is reported.
     base = (validated_url or url).split("?", 1)[0]
+    safe_target = _safe_url_for_log(base)
     cfg = load_agent_config(workspace_id)
     client = _business_api_client(validated_url or url, timeout=cfg.tool_timeout_seconds, token=cfg.business_api_token)
     try:
@@ -508,15 +544,57 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
     checked_meta: BusinessMeta | None = None
     contract_detail = ""
     if not reachable:
+        logger.warning(
+            "Business API /meta unreachable (workspace_id=%s, target=%s, status_code=%s, error_code=%s)",
+            workspace_id,
+            safe_target,
+            resp.status_code,
+            resp.error_code,
+            extra={
+                "workspace_id": workspace_id,
+                "event": "business_api_check",
+                "outcome": "unreachable",
+                "target": safe_target,
+                "status_code": resp.status_code,
+                "error_code": resp.error_code,
+            },
+        )
         contract_detail = "Chưa gọi được /meta nên chưa kiểm tra"
     else:
         try:
             candidate = BusinessMeta.model_validate(resp.data)
         except ValidationError as exc:
+            logger.warning(
+                "Business API /meta schema validation failed (workspace_id=%s, target=%s, error_count=%d)",
+                workspace_id,
+                safe_target,
+                exc.error_count(),
+                extra={
+                    "workspace_id": workspace_id,
+                    "event": "business_api_check",
+                    "outcome": "validation_error",
+                    "target": safe_target,
+                    "error_count": exc.error_count(),
+                },
+            )
             contract_detail = f"/meta sai chuẩn: {str(exc).splitlines()[0]}"
         else:
             if candidate.workspace_id != workspace_id:
                 # Another tenant's API: never overwrite this workspace's meta.json with it.
+                logger.warning(
+                    "Business API /meta cross-tenant workspace mismatch "
+                    "(workspace_id=%s, returned_workspace_id=%s, target=%s)",
+                    workspace_id,
+                    candidate.workspace_id,
+                    safe_target,
+                    extra={
+                        "workspace_id": workspace_id,
+                        "event": "business_api_check",
+                        "outcome": "workspace_mismatch",
+                        "returned_workspace_id": candidate.workspace_id,
+                        "target": safe_target,
+                    },
+                )
                 contract_detail = f"/meta trả về workspace '{candidate.workspace_id}' không khớp '{workspace_id}'"
             else:
                 checked_meta = candidate
@@ -536,6 +614,30 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
         )
         invalidate_workspace(workspace_id)
         meta = checked_meta
+        enabled_capabilities = [
+            name
+            for name, active in (
+                ("order", checked_meta.order is not None),
+                ("booking", checked_meta.booking is not None),
+                ("stock", checked_meta.stock is not None),
+                ("product", checked_meta.product is not None),
+                ("request", bool(checked_meta.request_types)),
+            )
+            if active
+        ]
+        logger.info(
+            "Business API /meta synced successfully (workspace_id=%s, target=%s, capabilities=%d)",
+            workspace_id,
+            safe_target,
+            len(enabled_capabilities),
+            extra={
+                "workspace_id": workspace_id,
+                "event": "business_api_check",
+                "outcome": "synced",
+                "target": safe_target,
+                "capability_count": len(enabled_capabilities),
+            },
+        )
 
     return BusinessApiCheckResult(
         ok=all(c.ok for c in checks),

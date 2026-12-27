@@ -459,6 +459,108 @@ def test_create_traced_config_without_langfuse_emits_no_warnings():
     assert isinstance(get_trace_handler(cfg), HelpdeskTraceCallbackHandler)
 
 
+@pytest.mark.parametrize(
+    ("raw_user_id", "raw_pii", "expected_tag"),
+    [
+        ("0901234567", "0901234567", REDACTED_PHONE),
+        ("user-0901234567", "0901234567", REDACTED_PHONE),
+        ("khach@example.com", "khach@example.com", REDACTED_EMAIL),
+        ("sk-lf-secret-12345678", "sk-lf-secret-12345678", REDACTED_SECRET),  # pragma: allowlist secret
+    ],
+)
+def test_create_traced_config_masks_pii_in_user_id(
+    raw_user_id: str,
+    raw_pii: str,
+    expected_tag: str,
+):
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-user",
+            run_id="run-pii-user",
+            user_id=raw_user_id,
+        )
+
+    assert raw_pii not in cfg["metadata"]["user_id"]
+    assert raw_pii not in cfg["metadata"]["langfuse_user_id"]
+    assert expected_tag in cfg["metadata"]["user_id"]
+    assert cfg["metadata"]["langfuse_user_id"] == cfg["metadata"]["user_id"]
+    clear_pii_caches()
+
+
+def test_create_traced_config_masks_extra_metadata_user_id_overrides():
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-extra",
+            run_id="run-pii-extra",
+            user_id="user-42",
+            extra_metadata={
+                "user_id": "0901234567",
+                "langfuse_user_id": "khach@example.com",
+                "custom_key": "keep-me",
+            },
+        )
+        cfg_secret = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-extra-secret",
+            run_id="run-pii-extra-secret",
+            extra_metadata={
+                "langfuse_user_id": "sk-lf-override-87654321",  # pragma: allowlist secret
+            },
+        )
+
+    assert "0901234567" not in cfg["metadata"]["user_id"]
+    assert REDACTED_PHONE in cfg["metadata"]["user_id"]
+    assert "khach@example.com" not in cfg["metadata"]["langfuse_user_id"]
+    assert REDACTED_EMAIL in cfg["metadata"]["langfuse_user_id"]
+    assert cfg["metadata"]["custom_key"] == "keep-me"
+
+    assert "user_id" not in cfg_secret["metadata"]
+    assert "sk-lf-override-87654321" not in cfg_secret["metadata"]["langfuse_user_id"]  # pragma: allowlist secret
+    assert REDACTED_SECRET in cfg_secret["metadata"]["langfuse_user_id"]
+    clear_pii_caches()
+
+
+def test_create_traced_config_preserves_opaque_and_falsy_user_id_and_falls_back_on_hook_error():
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg_opaque = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-opaque",
+            user_id="user-42",
+        )
+        cfg_none = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-none",
+            user_id=None,
+        )
+        cfg_empty = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-empty",
+            user_id="",
+        )
+
+    assert cfg_opaque["metadata"]["user_id"] == "user-42"
+    assert cfg_opaque["metadata"]["langfuse_user_id"] == "user-42"
+    assert "user_id" not in cfg_none["metadata"]
+    assert "langfuse_user_id" not in cfg_none["metadata"]
+    assert "user_id" not in cfg_empty["metadata"]
+    assert "langfuse_user_id" not in cfg_empty["metadata"]
+
+    # If security.hook.mask_for_trace raises, sanitize_trace_payload falls back to regex masking.
+    with patch("observability.tracer.mask_for_trace", side_effect=RuntimeError("hook failure")):
+        cfg_fallback = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-fallback",
+            user_id="0901234567",
+            extra_metadata={"langfuse_user_id": "khach@example.com"},
+        )
+
+    assert "0901234567" not in cfg_fallback["metadata"]["user_id"]
+    assert "khach@example.com" not in cfg_fallback["metadata"]["langfuse_user_id"]
+    clear_pii_caches()
+
+
 # ---------------------------------------------------------------------------
 # 4. BizCareOrchestrator.handle & BizCareOrchestrator.decide with Langfuse
 # ---------------------------------------------------------------------------
@@ -2072,7 +2174,7 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
     clear_pii_caches()
 
 
-def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_expiry(
+def test_langfuse_local_operations_do_not_clear_degradation_until_network_auth_or_window_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ):
     import observability.langfuse_client as lf_mod
@@ -2084,15 +2186,17 @@ def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_e
         set_langfuse_health_policy,
         update_langfuse_observation,
         update_langfuse_trace,
+        verify_langfuse_auth,
     )
 
     _enable_langfuse_env(monkeypatch)
     clock = [2000.0]
     monkeypatch.setattr(lf_mod.time, "monotonic", lambda: clock[0])
     set_langfuse_auth_verified(True)
-    set_langfuse_health_policy(error_window_seconds=120.0, recovery_success_streak=4)
+    set_langfuse_health_policy(error_window_seconds=120.0, recovery_success_streak=2)
 
     lf_client = _RecordingLangfuseClient()
+    monkeypatch.setattr(lf_client, "auth_check", lambda: True, raising=False)
     with (
         patch("langfuse.Langfuse", return_value=lf_client),
         patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
@@ -2106,24 +2210,25 @@ def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_e
         assert get_langfuse_status()["degraded"] is True
         assert get_langfuse_status()["error_count"] == 1
 
-        # 2. Four consecutive healthy operations across all instrumented paths recover readiness:
-        #    handler creation -> trace update -> observation update -> clean observation exit
-        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is not None
+        # 2. Repeated local in-memory SDK wrappers must NOT clear degradation during a real outage
+        for _ in range(3):
+            assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is not None
+            with langfuse_observation("test.recovery") as obs:
+                assert obs is not None
+                update_langfuse_trace(obs, name="test.recovery")
+                update_langfuse_observation(obs, output={"ok": True})
+
         assert get_langfuse_status()["degraded"] is True
+        assert get_langfuse_status()["error_count"] == 1
 
-        with langfuse_observation("test.recovery") as obs:
-            assert obs is not None
-            update_langfuse_trace(obs, name="test.recovery")
-            assert get_langfuse_status()["degraded"] is True
-            update_langfuse_observation(obs, output={"ok": True})
-            assert get_langfuse_status()["degraded"] is True
-
-        # Clean observation exit completes the 4th consecutive healthy operation
+        # 3. A verified network auth_check() restores telemetry to healthy while preserving lifetime error_count
+        assert verify_langfuse_auth() is True
         status_recovered = get_langfuse_status()
         assert status_recovered["degraded"] is False
+        assert status_recovered["auth_verified"] is True
         assert status_recovered["error_count"] == 1
 
-        # 3. Another error expires cleanly after sliding window even with zero traffic
+        # 4. Another error expires cleanly after sliding window even with zero traffic
         record_langfuse_error(
             "trace_update",
             RuntimeError("second outage"),
@@ -2253,3 +2358,543 @@ def test_stale_startup_auth_worker_cannot_clobber_newer_generation(
     status = get_langfuse_status()
     assert status["auth_verified"] is False
     assert status["degraded"] is True
+
+
+# ---------------------------------------------------------------------------
+# 9. Explicit Langfuse spans across UC-08, ConfirmationGate, and UC-03
+# ---------------------------------------------------------------------------
+
+
+def test_deterministic_uc08_review_emits_guardrail_and_round_spans_with_masked_pii(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from agents.uc08_reviewer.agent import ReviewerAgent
+
+    _enable_langfuse_env(monkeypatch)
+    monkeypatch.setenv("UC08_LLM_REVIEW", "false")
+    lf_client = _RecordingLangfuseClient()
+
+    orch = _build_review_orchestrator(tmp_path)
+    orch.reviewer = ReviewerAgent(workspace_id="moc-mien-florist", llm=None)
+    orch.enable_reviewer = True
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+    ):
+        # 1. Clean draft -> approve path (deterministic mode, zero LLM calls)
+        run_id_ok = "run-uc08-det-ok"
+        orch._inputs[run_id_ok] = {"message": "Kiểm tra đơn MM10131 cho 0901234567", "history": []}
+        state_ok: dict[str, Any] = {
+            "session_id": "sess-uc08-ok",
+            "run_id": run_id_ok,
+            "draft": "Dạ shop đã ghi nhận yêu cầu hỗ trợ của anh/chị ạ.",
+            "details": {},
+        }
+        traced_cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="sess-uc08-ok",
+            run_id=run_id_ok,
+            base_dir=str(tmp_path),
+        )
+        res_ok = orch._uc08_review(cast(Any, state_ok), config=traced_cfg)
+        assert res_ok["review_verdict"] == "approve"
+        assert res_ok["send_permitted"] is True
+
+        # 2. Draft leaking customer phone/CCCD -> deterministic block/halt path + confirmation disarm
+        run_id_halt = "run-uc08-det-halt"
+        orch._inputs[run_id_halt] = {"message": "Số CCCD 079206001234 và SĐT 0901234567", "history": []}
+        state_halt: dict[str, Any] = {
+            "session_id": "sess-uc08-halt",
+            "run_id": run_id_halt,
+            "draft": "Dạ em xác nhận số CCCD 079206001234 và SĐT 0901234567 của anh/chị ạ.",
+            "details": {},
+        }
+        traced_cfg_halt = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="sess-uc08-halt",
+            run_id=run_id_halt,
+            base_dir=str(tmp_path),
+        )
+        with patch.object(orch, "_disarm_pending_confirmation", return_value=True):
+            res_halt = orch._uc08_review(cast(Any, state_halt), config=traced_cfg_halt)
+        assert res_halt["agent_halted"] is True
+        assert res_halt["review_verdict"] == "block"
+
+    review_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc08.review"]
+    round_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc08.round"]
+    assert len(review_spans) == 2
+    assert len(round_spans) >= 2
+
+    # Approve guardrail span
+    ok_span = review_spans[0]
+    assert ok_span["as_type"] == "guardrail"
+    assert ok_span["metadata"]["review_mode"] == "deterministic"
+    assert ok_span["metadata"]["final_verdict"] == "approve"
+    assert ok_span["metadata"]["agent_halted"] is False
+    assert ok_span["metadata"]["integrity_failed"] is False
+    assert ok_span["metadata"]["confirmation_disarmed"] is False
+    ok_rounds = [r for r in round_spans if r["parent_id"] == ok_span["id"]]
+    assert len(ok_rounds) == 1
+    assert ok_rounds[0]["as_type"] == "evaluator"
+    assert ok_rounds[0]["metadata"]["verdict"] == "approve"
+    assert ok_rounds[0]["metadata"]["halted"] is False
+
+    # Block/halt guardrail span with masked PII
+    halt_span = review_spans[1]
+    assert halt_span["as_type"] == "guardrail"
+    assert halt_span["metadata"]["review_mode"] == "deterministic"
+    assert halt_span["metadata"]["final_verdict"] == "block"
+    assert halt_span["metadata"]["agent_halted"] is True
+    assert halt_span["metadata"]["confirmation_disarmed"] is True
+    assert halt_span["level"] == "WARNING"
+    assert "0901234567" not in str(halt_span["input"])
+    assert "079206001234" not in str(halt_span["input"])
+    halt_rounds = [r for r in round_spans if r["parent_id"] == halt_span["id"]]
+    assert len(halt_rounds) >= 1
+    assert all(r["as_type"] == "evaluator" for r in halt_rounds)
+    assert all("0901234567" not in str(r["input"]) for r in halt_rounds)
+    assert all("079206001234" not in str(r["input"]) for r in halt_rounds)
+
+
+def test_uc08_llm_revision_propagates_otel_context_under_round_span(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from langchain_core.messages import AIMessage
+
+    from agents.uc08_reviewer.agent import ReviewerAgent, run_review_loop
+    from observability.langfuse_client import langfuse_observation
+    from schemas.reply_review import ReplyReview, ReviewContext, ReviewFinding
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    class _FakeReviserLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def invoke(self, messages: Any, config: Any = None) -> AIMessage:
+            self.calls += 1
+            # Emit a child observation inside the worker thread to prove OTel context propagated
+            with langfuse_observation("test.uc08.llm_reviser_call", as_type="generation"):
+                return AIMessage(content="Dạ em xin hỗ trợ kiểm tra đơn hàng cho anh/chị ạ.")
+
+    fake_llm = _FakeReviserLLM()
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist", llm=cast(Any, fake_llm))
+    review_responses = iter(
+        [
+            ReplyReview(
+                verdict="revise",
+                findings=[
+                    ReviewFinding(
+                        rule="brand_voice",
+                        severity="medium",
+                        span="Đang kiểm tra đơn.",
+                        message="Thiếu kính ngữ khi trả lời khách hàng",
+                        suggestion="Thêm 'Dạ' và 'anh/chị' vào câu trả lời",
+                    )
+                ],
+            ),
+            ReplyReview(verdict="approve", findings=[]),
+        ]
+    )
+    monkeypatch.setattr(reviewer, "review_context", lambda _ctx: next(review_responses))
+
+    ctx = ReviewContext(
+        workspace_id="moc-mien-florist",
+        session_id="sess-uc08-llm",
+        customer_message="Kiểm tra đơn giúp mình",
+        draft="Đang kiểm tra đơn.",
+    )
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        trace = run_review_loop(reviewer, ctx, max_rounds=2, llm=cast(Any, fake_llm))
+
+    assert trace.final_verdict == "approve"
+    assert trace.rounds_used == 1
+    assert fake_llm.calls == 1
+
+    round_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc08.round"]
+    llm_spans = [o for o in lf_client.observations if o["name"] == "test.uc08.llm_reviser_call"]
+    assert len(round_spans) == 2
+    assert len(llm_spans) == 1
+    assert llm_spans[0]["parent_id"] == round_spans[0]["id"]
+    assert llm_spans[0]["trace_id"] == round_spans[0]["trace_id"]
+    assert round_spans[0]["metadata"]["review_mode"] == "llm"
+    assert round_spans[0]["metadata"]["verdict"] == "revise"
+    assert round_spans[1]["metadata"]["verdict"] == "approve"
+
+
+def test_confirmation_gate_emits_spans_for_propose_answer_disarm_expire_and_resume(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import UTC, datetime, timedelta
+
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from observability.langfuse_client import langfuse_observation
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+    now = [datetime(2026, 5, 1, 10, 0, 0, tzinfo=UTC)]
+
+    gate = ConfirmationGate(
+        store=PendingActionStore(),
+        checkpointer=InMemorySaver(),
+        ttl=timedelta(minutes=5),
+        clock=lambda: now[0],
+    )
+    gate.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "Đã tạo lịch thành công"))
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+    ):
+        # 1. Propose -> Unclear -> Confirm (with PII in args/message)
+        with langfuse_observation("bizcare.turn", as_type="span") as turn_obs:
+            assert turn_obs is not None
+            ctx1 = TurnContext(
+                workspace_id="iron-viet-fitness",
+                conversation_id="conv-cg-1",
+                turn_id=1,
+                customer_message="Đặt lịch PT cho SĐT 0901234567",
+                run_id="run-cg-1",
+            )
+            pw = gate.propose(
+                ctx1,
+                "create_booking",
+                {"phone": "0901234567", "slot": "10:00"},
+                "Đặt lịch PT lúc 10:00 cho 0901234567",
+                {"ok": True},
+            )
+            ctx_unclear = TurnContext(
+                workspace_id="iron-viet-fitness",
+                conversation_id="conv-cg-1",
+                turn_id=2,
+                customer_message="Bên bạn có gọi lại số 0901234567 không?",
+                run_id="run-cg-2",
+            )
+            unclear = gate.answer(ctx_unclear)
+            assert unclear is not None and unclear.verdict == "unclear"
+
+            ctx_confirm = TurnContext(
+                workspace_id="iron-viet-fitness",
+                conversation_id="conv-cg-1",
+                turn_id=3,
+                customer_message="Ok đồng ý nhé",
+                run_id="run-cg-3",
+            )
+            confirmed = gate.answer(ctx_confirm)
+            assert confirmed is not None and confirmed.verdict == "confirm"
+
+        # 2. Propose -> Disarm
+        with langfuse_observation("bizcare.turn", as_type="span"):
+            ctx_d1 = TurnContext(
+                workspace_id="iron-viet-fitness",
+                conversation_id="conv-cg-2",
+                turn_id=1,
+                customer_message="Đặt lịch",
+                run_id="run-cg-d1",
+            )
+            pw_d = gate.propose(ctx_d1, "create_booking", {"slot": "11:00"}, "Đặt lịch 11:00", {"ok": True})
+            disarmed = gate.disarm(ctx_d1, reason="[system_disarmed:uc08_halt]")
+            assert disarmed is not None and disarmed.status == "superseded"
+
+        # 3. Propose -> Pending expiration
+        with langfuse_observation("bizcare.turn", as_type="span"):
+            ctx_e1 = TurnContext(
+                workspace_id="iron-viet-fitness",
+                conversation_id="conv-cg-3",
+                turn_id=1,
+                customer_message="Hủy lịch",
+                run_id="run-cg-e1",
+            )
+            pw_e = gate.propose(ctx_e1, "cancel_booking", {"booking_id": "BK-1"}, "Hủy lịch BK-1", {"ok": True})
+            now[0] = now[0] + timedelta(minutes=10)
+            expired_check = gate.pending(ctx_e1)
+            assert expired_check is None
+
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for obs in lf_client.observations:
+        by_name.setdefault(obs["name"], []).append(obs)
+
+    assert len(by_name["bizcare.confirmation.propose"]) == 3
+    assert len(by_name["bizcare.confirmation.answer"]) == 2
+    assert len(by_name["bizcare.confirmation.disarm"]) == 1
+    assert len(by_name["bizcare.confirmation.expire"]) == 1
+    assert len(by_name["bizcare.confirmation.resume"]) == 3
+
+    # Verify propose span metadata & PII masking
+    propose_0 = by_name["bizcare.confirmation.propose"][0]
+    assert propose_0["metadata"]["action_id"] == pw.action.action_id
+    assert propose_0["metadata"]["tool_name"] == "create_booking"
+    assert propose_0["metadata"]["verdict"] == "proposed"
+    assert propose_0["metadata"]["closed"] is False
+    assert "0901234567" not in str(propose_0["input"])
+
+    # Verify unclear vs confirm answer spans and resume nesting
+    ans_unclear, ans_confirm = by_name["bizcare.confirmation.answer"]
+    assert ans_unclear["metadata"]["verdict"] == "unclear"
+    assert ans_unclear["metadata"]["closed"] is False
+    assert "0901234567" not in str(ans_unclear["input"])
+    assert ans_confirm["metadata"]["verdict"] == "confirm"
+    assert ans_confirm["metadata"]["closed"] is True
+    assert ans_confirm["metadata"]["status"] == "executed"
+
+    resumes = by_name["bizcare.confirmation.resume"]
+    confirm_resume = [r for r in resumes if r["parent_id"] == ans_confirm["id"]]
+    assert len(confirm_resume) == 1
+    assert confirm_resume[0]["metadata"]["action_id"] == pw.action.action_id
+    assert confirm_resume[0]["metadata"]["verdict"] == "confirm"
+    assert confirm_resume[0]["metadata"]["closed"] is True
+
+    # Verify disarm + nested resume
+    disarm_span = by_name["bizcare.confirmation.disarm"][0]
+    assert disarm_span["metadata"]["action_id"] == pw_d.action.action_id
+    assert disarm_span["metadata"]["verdict"] == "superseded"
+    assert disarm_span["metadata"]["closed"] is True
+    disarm_resume = [r for r in resumes if r["parent_id"] == disarm_span["id"]]
+    assert len(disarm_resume) == 1
+    assert disarm_resume[0]["metadata"]["verdict"] == "superseded"
+
+    # Verify pending expiration + nested resume
+    expire_span = by_name["bizcare.confirmation.expire"][0]
+    assert expire_span["metadata"]["action_id"] == pw_e.action.action_id
+    assert expire_span["metadata"]["verdict"] == "expired"
+    assert expire_span["metadata"]["closed"] is True
+    assert expire_span["level"] == "WARNING"
+    expire_resume = [r for r in resumes if r["parent_id"] == expire_span["id"]]
+    assert len(expire_resume) == 1
+    assert expire_resume[0]["metadata"]["verdict"] == "expired"
+
+
+def test_standalone_uc03_run_attaches_langfuse_callback_and_emits_root_and_child_spans(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from langchain_core.messages import AIMessage
+
+    from agents.uc03_agent.agent import UC03Agent
+    from business_api.contract import BusinessMeta, OrderCapability
+    from memory.customer_profile import CustomerProfileStore
+    from observability.trace_writer import flush_trace_writer
+    from tools.api_client import ApiResponse
+    from tools.confirmation import ConfirmationGate, PendingActionStore
+    from tools.identity import IdentityGuard
+    from tools.service import ToolService
+    from tools.ticket_service import TicketService, TicketStore
+    from tools.workspace import Workspace
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+    fake_cb = _FakeLangfuseCallbackHandler(public_key="pk-lf-uc03-standalone")
+
+    class _FakeOrderToolLLM:
+        def __init__(self) -> None:
+            self.seen_configs: list[Any] = []
+            self.step = 0
+
+        def bind_tools(self, tools: Any) -> _FakeOrderToolLLM:
+            return self
+
+        def invoke(self, messages: Any, config: Any = None) -> AIMessage:
+            self.seen_configs.append(config)
+            self.step += 1
+            if self.step == 1:
+                # Emit a ticket creation tool call after fast-path read completes
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "create_ticket",
+                            "args": {
+                                "category": "complaint",
+                                "summary": "Khiếu nại đơn MM10131 từ 0901234567",
+                                "customer_name": "Nguyễn An",
+                                "customer_phone": "0901234567",
+                            },
+                            "id": "call_ticket_1",
+                        }
+                    ],
+                )
+            # Final reply deliberately promises a refund to trigger money_guard
+            return AIMessage(content="Dạ shop sẽ hoàn tiền 100% đơn MM10131 cho anh/chị 0901234567 ạ.")
+
+    class _StubApiClient:
+        def post(self, path: str, payload: dict[str, Any], **kwargs: Any) -> ApiResponse:
+            return ApiResponse(
+                ok=True,
+                status_code=200,
+                data={
+                    "order_code": payload.get("order_code", "MM10131"),
+                    "status": "delivering",
+                    "status_label": "Đang giao",
+                    "customer": {"full_name": "Nguyễn An", "phone": "0901234567"},
+                },
+            )
+
+    stub_api = _StubApiClient()
+    ws = Workspace(
+        workspace_id="moc-mien-florist",
+        api=cast(Any, stub_api),
+        meta=BusinessMeta(
+            workspace_id="moc-mien-florist",
+            name="Mộc Miên Florist",
+            industry="Tiệm hoa",
+            order=OrderCapability(label="đơn hoa", code_example="MM10131"),
+        ),
+    )
+    gate = ConfirmationGate(store=PendingActionStore(), checkpointer=MemorySaver())
+    service = ToolService(
+        workspace=ws,
+        gate=gate,
+        guard=IdentityGuard(),
+    )
+    tickets = TicketService(TicketStore(tmp_path / "tickets.db"))
+    profiles = CustomerProfileStore(db_path=str(tmp_path / "profiles.db"))
+    fake_llm = _FakeOrderToolLLM()
+
+    agent = UC03Agent(
+        workspace_id="moc-mien-florist",
+        llm=cast(Any, fake_llm),
+        service=service,
+        ticket_service=tickets,
+        checkpointer=MemorySaver(),
+        profile_store=profiles,
+    )
+    monkeypatch.setattr(agent, "_refresh_workspace", lambda: None)
+
+    intent_result = {
+        "primary_intent": "order_status",
+        "intents": ["order_status"],
+        "confidence": 0.95,
+        "entities": {"order_id": "MM10131", "phone": "0901234567"},
+    }
+
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("agents.uc03_agent.agent.create_langfuse_handler", return_value=fake_cb),
+        patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")),
+    ):
+        result = agent.run(
+            "Kiểm tra đơn MM10131 số 0901234567",
+            session_id="sess-uc03-standalone",
+            run_id="run-uc03-standalone",
+            intent_result=intent_result,
+        )
+    flush_trace_writer()
+
+    # 1. Langfuse CallbackHandler was attached to standalone LLM invocations
+    assert len(fake_llm.seen_configs) >= 1
+    assert fake_cb in extract_callbacks(fake_llm.seen_configs[0])
+
+    # 2. Root bizcare.uc03.turn trace with session_id, tags, and masked input
+    turn_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc03.turn"]
+    assert len(turn_spans) == 1
+    root = turn_spans[0]
+    assert root["parent_id"] is None
+    assert root["trace_updates"][0]["session_id"] == "sess-uc03-standalone"
+    assert "uc03:standalone" in root["trace_updates"][0]["tags"]
+    assert "0901234567" not in str(root["input"])
+
+    # 3. Child spans: fast_path, ticket event, and money_guard nested under root
+    fast_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc03.fast_path"]
+    ticket_spans = [o for o in lf_client.observations if o["name"].startswith("bizcare.uc03.ticket.")]
+    guard_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc03.money_guard"]
+
+    assert len(fast_spans) == 1
+    assert fast_spans[0]["parent_id"] == root["id"]
+    assert fast_spans[0]["metadata"]["tool"] == "get_order"
+    assert "0901234567" not in str(fast_spans[0]["input"])
+
+    assert len(ticket_spans) == 1
+    assert ticket_spans[0]["parent_id"] == root["id"]
+    assert ticket_spans[0]["metadata"]["branch"] == "ticket"
+    assert "0901234567" not in str(ticket_spans[0]["input"])
+
+    assert len(guard_spans) == 1
+    assert guard_spans[0]["parent_id"] == root["id"]
+    assert guard_spans[0]["as_type"] == "guardrail"
+    assert guard_spans[0]["metadata"]["replaced"] is True
+    assert guard_spans[0]["level"] == "WARNING"
+    assert "0901234567" not in str(guard_spans[0]["input"])
+
+    # 4. Local JSONL trace schema preserved without duplication
+    assert result["trace"]["run_id"] == "run-uc03-standalone"
+    assert result["fast_path"]["used"] is True
+    assert result["trace"]["money_guard"]["reply_replaced"] is True
+    assert len(result["trace"]["ticket_branch"]) == 1
+
+
+def test_uc08_confirmation_and_uc03_fail_open_when_langfuse_disabled_or_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
+    from agents.uc08_reviewer.agent import ReviewerAgent, run_review_loop
+    from schemas.reply_review import ReviewContext
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    # 1. Langfuse completely disabled
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    reset_langfuse_client()
+
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist", llm=None)
+    ctx = ReviewContext(
+        workspace_id="moc-mien-florist",
+        session_id="sess-failopen",
+        customer_message="Hỏi giờ mở cửa",
+        draft="Dạ shop mở cửa từ 8h đến 21h hàng ngày ạ.",
+    )
+    trace = run_review_loop(reviewer, ctx, max_rounds=1)
+    assert trace.final_verdict == "approve"
+
+    gate = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+    gate.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+    tctx = TurnContext("moc-mien-florist", "conv-fo", 1, "Đồng ý", "run-fo")
+    gate.propose(tctx, "create_booking", {"slot": "10:00"}, "Đặt lịch 10:00", {"ok": True})
+    ans = gate.answer(tctx)
+    assert ans is not None and ans.verdict == "confirm"
+
+    tracer = HelpdeskTraceCallbackHandler(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-fo",
+        run_id="run-fo",
+        base_dir=str(tmp_path),
+    )
+    turn_tools = TurnTools(tracer)
+    turn_tools.add(
+        "create_ticket", {"category": "complaint"}, {"status": "done", "data": {"ticket": {"ticket_id": "TK-1"}}}
+    )
+    guarded = guard_reply("Shop sẽ hoàn tiền 100% cho anh/chị ạ.", turn_tools)
+    assert guarded
+
+    # 2. Langfuse enabled but failing on start/update/exit
+    reset_langfuse_client()
+    _enable_langfuse_env(monkeypatch)
+    broken_client = _RecordingLangfuseClient(fail_on_start=True, fail_on_update=True, fail_on_exit=True)
+    with patch("langfuse.Langfuse", return_value=broken_client):
+        trace2 = run_review_loop(reviewer, ctx, max_rounds=1)
+        assert trace2.final_verdict == "approve"
+
+        gate2 = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate2.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        gate2.propose(tctx, "create_booking", {"slot": "11:00"}, "Đặt lịch 11:00", {"ok": True})
+        ans2 = gate2.answer(tctx)
+        assert ans2 is not None and ans2.verdict == "confirm"
+
+        turn_tools2 = TurnTools(tracer)
+        turn_tools2.add(
+            "create_ticket",
+            {"category": "complaint"},
+            {"status": "done", "data": {"ticket": {"ticket_id": "TK-2"}}},
+        )
+        guarded2 = guard_reply("Shop sẽ tặng voucher 500k cho anh/chị ạ.", turn_tools2)
+        assert guarded2

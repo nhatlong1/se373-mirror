@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,7 @@ from botocore.exceptions import ClientError
 
 from core.config import WORKSPACE_ID_RE, get_settings
 from core.logging import with_current_context
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from services.knowledge.index_cache import (
     DocumentIndexCache,
     get_shared_index_cache,
@@ -54,6 +56,7 @@ MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50
 DEFAULT_DOCUMENT_ERRORS_CONCURRENCY = 8
 DEFAULT_S3_READ_CONCURRENCY = 8
 MAX_RECONCILE_WORKERS_CAP = 16
+SLOW_S3_CALL_MS = 1000.0
 _CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
 _CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
 _CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
@@ -348,6 +351,150 @@ class DocumentStore:
             err_summary,
         )
 
+    def _call_s3(self, operation: str, /, **kwargs: Any) -> Any:
+        """Execute an S3 client operation with latency timing, error logging, and fail-open Langfuse spans."""
+        bucket = kwargs.get("Bucket")
+        key = kwargs.get("Key")
+        span_meta: dict[str, Any] = {"operation": operation}
+        if bucket is not None:
+            span_meta["bucket"] = str(bucket)
+        if key is not None:
+            span_meta["key"] = str(key)
+
+        start_time = time.perf_counter()
+        with langfuse_observation(f"s3.{operation}", as_type="span", metadata=span_meta) as lf_obs:
+            method = getattr(self._s3, operation)
+            try:
+                resp = method(**kwargs)
+            except ClientError as exc:
+                duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+                err_code = str(exc.response.get("Error", {}).get("Code", ""))
+                http_status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                is_not_found = err_code in ("404", "NoSuchBucket", "NoSuchKey", "NotFound") or http_status == 404
+                if is_not_found:
+                    logger.debug(
+                        "S3 operation not found (op=%s, bucket=%s, code=%s, status=%s, duration_ms=%.2f)",
+                        operation,
+                        bucket or "unknown",
+                        err_code or "404",
+                        http_status,
+                        duration_ms,
+                        extra={
+                            "operation": operation,
+                            "bucket": bucket,
+                            "error_code": err_code,
+                            "http_status": http_status,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                    update_langfuse_observation(
+                        lf_obs,
+                        output={"status": "not_found", "http_status": http_status or 404},
+                        metadata={
+                            **span_meta,
+                            "error_code": err_code,
+                            "http_status": http_status or 404,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                else:
+                    logger.error(
+                        "S3 operation failed (op=%s, bucket=%s, code=%s, status=%s, duration_ms=%.2f)",
+                        operation,
+                        bucket or "unknown",
+                        err_code or "unknown",
+                        http_status,
+                        duration_ms,
+                        exc_info=True,
+                        extra={
+                            "operation": operation,
+                            "bucket": bucket,
+                            "error_code": err_code,
+                            "http_status": http_status,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                    update_langfuse_observation(
+                        lf_obs,
+                        level="ERROR",
+                        status_message=f"{err_code or 'ClientError'} (HTTP {http_status})",
+                        metadata={
+                            **span_meta,
+                            "error_code": err_code,
+                            "http_status": http_status,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                raise
+            except Exception as exc:
+                duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+                logger.error(
+                    "S3 operation error (op=%s, bucket=%s, duration_ms=%.2f): %s",
+                    operation,
+                    bucket or "unknown",
+                    duration_ms,
+                    exc,
+                    exc_info=True,
+                    extra={
+                        "operation": operation,
+                        "bucket": bucket,
+                        "duration_ms": duration_ms,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                update_langfuse_observation(
+                    lf_obs,
+                    level="ERROR",
+                    status_message=f"{type(exc).__name__}: {exc}",
+                    metadata={
+                        **span_meta,
+                        "duration_ms": duration_ms,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise
+
+            duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+            http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(resp, dict) else None
+            update_langfuse_observation(
+                lf_obs,
+                output={"status": "ok", "http_status": http_status},
+                metadata={
+                    **span_meta,
+                    "http_status": http_status,
+                    "duration_ms": duration_ms,
+                },
+            )
+            if duration_ms >= SLOW_S3_CALL_MS:
+                logger.warning(
+                    "Slow S3 operation (op=%s, bucket=%s, status=%s, duration_ms=%.2f)",
+                    operation,
+                    bucket or "unknown",
+                    http_status,
+                    duration_ms,
+                    extra={
+                        "operation": operation,
+                        "bucket": bucket,
+                        "http_status": http_status,
+                        "duration_ms": duration_ms,
+                    },
+                )
+            else:
+                logger.debug(
+                    "S3 operation completed (op=%s, bucket=%s, status=%s, duration_ms=%.2f)",
+                    operation,
+                    bucket or "unknown",
+                    http_status,
+                    duration_ms,
+                    extra={
+                        "operation": operation,
+                        "bucket": bucket,
+                        "http_status": http_status,
+                        "duration_ms": duration_ms,
+                    },
+                )
+            return resp
+
     @classmethod
     def get_workspace_bucket(cls, workspace_id: str) -> str:
         """Derive standard workspace bucket name from workspace identifier.
@@ -445,19 +592,13 @@ class DocumentStore:
         """
         bucket = self.get_workspace_bucket(workspace_id)
         try:
-            self._s3.head_bucket(Bucket=bucket)
+            self._call_s3("head_bucket", Bucket=bucket)
             return True
         except ClientError as exc:
             error_code = str(exc.response.get("Error", {}).get("Code", ""))
             status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
                 return False
-            logger.error(
-                "S3 head_bucket failed for bucket '%s': %s",
-                bucket,
-                exc,
-                exc_info=True,
-            )
             raise
 
     def list_workspaces(self) -> list[str]:
@@ -466,7 +607,7 @@ class DocumentStore:
         Returns:
             Sorted workspace identifiers whose buckets match the ws- prefix.
         """
-        resp = self._s3.list_buckets()
+        resp = self._call_s3("list_buckets")
         workspaces: list[str] = []
         for b in resp.get("Buckets", []):
             name = b.get("Name", "")
@@ -493,7 +634,7 @@ class DocumentStore:
         """
         bucket = self.get_workspace_bucket(workspace_id)
         try:
-            self._s3.head_bucket(Bucket=bucket)
+            self._call_s3("head_bucket", Bucket=bucket)
             return bucket
         except ClientError as exc:
             error_code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -503,7 +644,7 @@ class DocumentStore:
                 if self.region_name != "us-east-1":
                     kwargs["CreateBucketConfiguration"] = {"LocationConstraint": self.region_name}
                 try:
-                    self._s3.create_bucket(**kwargs)
+                    self._call_s3("create_bucket", **kwargs)
                 except ClientError as create_exc:
                     create_code = str(create_exc.response.get("Error", {}).get("Code", ""))
                     if create_code not in (
@@ -519,7 +660,7 @@ class DocumentStore:
         """Fetch and parse manifest.json directly from S3 without a head_bucket pre-check."""
         key = self.get_manifest_key(doc_key)
         try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             raw = resp["Body"].read().decode("utf-8")
             return DocumentManifest.model_validate_json(raw)
         except ClientError as exc:
@@ -580,7 +721,7 @@ class DocumentStore:
         """Fetch and parse versions/{version:06d}/meta.json directly from S3 without a head_bucket pre-check."""
         key = self.get_meta_key(doc_key, version)
         try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             raw = resp["Body"].read().decode("utf-8")
             return DocumentMetadata.model_validate_json(raw)
         except ClientError as exc:
@@ -658,7 +799,7 @@ class DocumentStore:
         bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_index_key()
         try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             raw = resp["Body"].read().decode("utf-8")
             return DirectoryIndex.model_validate_json(raw)
         except ClientError as exc:
@@ -748,7 +889,8 @@ class DocumentStore:
             directory_index.documents = updated_docs
             directory_index.updated_at = now_iso
 
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_index_key(),
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
@@ -802,7 +944,8 @@ class DocumentStore:
             directory_index.documents = sorted(by_key.values(), key=lambda d: d.doc_id)
             directory_index.updated_at = resolved_now
 
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_index_key(),
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
@@ -827,7 +970,8 @@ class DocumentStore:
             directory_index.documents = [d for d in directory_index.documents if d.doc_key != doc_key]
             directory_index.updated_at = now_iso
 
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_index_key(),
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
@@ -847,7 +991,8 @@ class DocumentStore:
             S3 object key of the written audit event.
         """
         audit_key = event.format_key(doc_key)
-        self._s3.put_object(
+        self._call_s3(
+            "put_object",
             Bucket=bucket,
             Key=audit_key,
             Body=event.model_dump_json(indent=2).encode("utf-8"),
@@ -912,7 +1057,8 @@ class DocumentStore:
         Returns:
             S3 object key of the written audit event.
         """
-        self._s3.put_object(
+        self._call_s3(
+            "put_object",
             Bucket=bucket,
             Key=self.get_manifest_key(manifest.doc_key),
             Body=manifest.model_dump_json(indent=2).encode("utf-8"),
@@ -1088,21 +1234,24 @@ class DocumentStore:
         now_iso = datetime.now(UTC).isoformat()
 
         # 1. Write immutable content bytes and optional ingest-time derived artifacts
-        self._s3.put_object(
+        self._call_s3(
+            "put_object",
             Bucket=bucket,
             Key=content_key,
             Body=content_bytes,
             ContentType="application/octet-stream",
         )
         if normalized_markdown is not None:
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_normalized_key(doc_key, version),
                 Body=normalized_markdown.encode("utf-8"),
                 ContentType="text/markdown; charset=utf-8",
             )
         if tables_payload is not None:
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_tables_key(doc_key, version),
                 Body=json.dumps(tables_payload, ensure_ascii=False).encode("utf-8"),
@@ -1127,7 +1276,8 @@ class DocumentStore:
             chunk_count=None,
             content_deleted_at=None,
         )
-        self._s3.put_object(
+        self._call_s3(
+            "put_object",
             Bucket=bucket,
             Key=meta_key,
             Body=meta.model_dump_json(indent=2).encode("utf-8"),
@@ -1249,7 +1399,8 @@ class DocumentStore:
         # Update meta.json with indexed_at and chunk_count
         meta.indexed_at = now_iso
         meta.chunk_count = chunk_count
-        self._s3.put_object(
+        self._call_s3(
+            "put_object",
             Bucket=bucket,
             Key=self.get_meta_key(doc_key, version),
             Body=meta.model_dump_json(indent=2).encode("utf-8"),
@@ -1534,13 +1685,14 @@ class DocumentStore:
         from_state = manifest.state
 
         for v in range(1, manifest.latest_version + 1):
-            self._s3.delete_object(Bucket=bucket, Key=self.get_content_key(doc_key, v))
-            self._s3.delete_object(Bucket=bucket, Key=self.get_normalized_key(doc_key, v))
-            self._s3.delete_object(Bucket=bucket, Key=self.get_tables_key(doc_key, v))
+            self._call_s3("delete_object", Bucket=bucket, Key=self.get_content_key(doc_key, v))
+            self._call_s3("delete_object", Bucket=bucket, Key=self.get_normalized_key(doc_key, v))
+            self._call_s3("delete_object", Bucket=bucket, Key=self.get_tables_key(doc_key, v))
             meta = self.get_version_metadata(workspace_id, doc_key, v)
             if meta is not None and meta.content_deleted_at is None:
                 meta.content_deleted_at = now_iso
-                self._s3.put_object(
+                self._call_s3(
+                    "put_object",
                     Bucket=bucket,
                     Key=self.get_meta_key(doc_key, v),
                     Body=meta.model_dump_json(indent=2).encode("utf-8"),
@@ -1594,7 +1746,7 @@ class DocumentStore:
         bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_content_key(doc_key, version)
         try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             return resp["Body"].read()
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -1609,7 +1761,7 @@ class DocumentStore:
             return None
         bucket = self.get_workspace_bucket(workspace_id)
         try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             return resp["Body"].read().decode("utf-8")
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -1688,7 +1840,7 @@ class DocumentStore:
             kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
             if continuation_token:
                 kwargs["ContinuationToken"] = continuation_token
-            resp = self._s3.list_objects_v2(**kwargs)
+            resp = self._call_s3("list_objects_v2", **kwargs)
             for obj in resp.get("Contents", []):
                 key = obj.get("Key", "")
                 if key.endswith(".json"):
@@ -1707,7 +1859,7 @@ class DocumentStore:
             return []
 
         def _fetch_audit_event(key: str) -> AuditEvent:
-            obj_resp = self._s3.get_object(Bucket=bucket, Key=key)
+            obj_resp = self._call_s3("get_object", Bucket=bucket, Key=key)
             raw = obj_resp["Body"].read().decode("utf-8")
             return AuditEvent.model_validate_json(raw)
 
@@ -1758,7 +1910,7 @@ class DocumentStore:
             if continuation_token:
                 kwargs["ContinuationToken"] = continuation_token
 
-            resp = self._s3.list_objects_v2(**kwargs)
+            resp = self._call_s3("list_objects_v2", **kwargs)
             for prefix_obj in resp.get("CommonPrefixes", []):
                 prefix = prefix_obj.get("Prefix", "")
                 parts = prefix.strip("/").split("/")
@@ -1809,7 +1961,8 @@ class DocumentStore:
         )
 
         with get_workspace_index_lock(workspace_id):
-            self._s3.put_object(
+            self._call_s3(
+                "put_object",
                 Bucket=bucket,
                 Key=self.get_index_key(),
                 Body=directory_index.model_dump_json(indent=2).encode("utf-8"),

@@ -13,6 +13,7 @@ from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from core.config import get_settings
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
 from services.knowledge.schemas import ProcessedChunk, SparseVector
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 RETRY_DELAY_SECONDS = 0.5
 DEFAULT_SCROLL_PAGE_SIZE = 256
+SLOW_QDRANT_QUERY_MS = 1000.0
 
 
 def normalize_doc_ids(doc_ids: list[str]) -> list[str]:
@@ -48,12 +50,12 @@ def _retry_transport_call[R](
     *,
     target_label: str = "unknown",
 ) -> R:
-    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
+    """Retry one Qdrant transport or timeout failure and emit latency, error, and span telemetry.
 
     Args:
         operation_name: Log label identifying the Qdrant operation.
         call: Zero-argument callable performing the request.
-        target_label: Collection or target label used in retry logs.
+        target_label: Collection or target label used in retry and telemetry logs.
 
     Returns:
         Value returned by the first or retried successful call.
@@ -61,28 +63,132 @@ def _retry_transport_call[R](
     Raises:
         ResponseHandlingException: If the retried request also fails at transport level.
         httpx.TimeoutException: If the retried request also times out.
+        UnexpectedResponse: If Qdrant returns an unhandled HTTP error response.
     """
-    try:
-        return call()
-    except (ResponseHandlingException, httpx.TimeoutException) as exc:
-        logger.warning(
-            "Qdrant transport retry (op=%s, target=%s, attempt=1): %s",
-            operation_name,
-            target_label,
-            exc,
-        )
-        time.sleep(RETRY_DELAY_SECONDS)
+    start_time = time.perf_counter()
+    attempts = 1
+    span_meta: dict[str, Any] = {
+        "operation": operation_name,
+        "target": target_label,
+    }
+
+    with langfuse_observation(f"qdrant.{operation_name}", as_type="span", metadata=span_meta) as lf_obs:
         try:
-            return call()
-        except (ResponseHandlingException, httpx.TimeoutException) as retry_exc:
-            logger.error(
-                "Qdrant transport retry exhausted (op=%s, target=%s, attempt=2): %s",
+            try:
+                result = call()
+            except (ResponseHandlingException, httpx.TimeoutException) as exc:
+                logger.warning(
+                    "Qdrant transport retry (op=%s, target=%s, attempt=1): %s",
+                    operation_name,
+                    target_label,
+                    exc,
+                )
+                time.sleep(RETRY_DELAY_SECONDS)
+                attempts = 2
+                try:
+                    result = call()
+                except (ResponseHandlingException, httpx.TimeoutException) as retry_exc:
+                    duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+                    logger.error(
+                        "Qdrant transport retry exhausted (op=%s, target=%s, attempt=2, duration_ms=%.2f): %s",
+                        operation_name,
+                        target_label,
+                        duration_ms,
+                        retry_exc,
+                        exc_info=True,
+                        extra={
+                            "operation": operation_name,
+                            "target": target_label,
+                            "attempts": attempts,
+                            "duration_ms": duration_ms,
+                            "error_type": type(retry_exc).__name__,
+                        },
+                    )
+                    update_langfuse_observation(
+                        lf_obs,
+                        level="ERROR",
+                        status_message=f"{type(retry_exc).__name__}: {retry_exc}",
+                        metadata={
+                            **span_meta,
+                            "attempts": attempts,
+                            "duration_ms": duration_ms,
+                            "error_type": type(retry_exc).__name__,
+                        },
+                    )
+                    raise
+        except UnexpectedResponse as exc:
+            duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+            if exc.status_code != 404:
+                logger.error(
+                    "Qdrant unexpected response (op=%s, target=%s, status=%s, duration_ms=%.2f): %s",
+                    operation_name,
+                    target_label,
+                    exc.status_code,
+                    duration_ms,
+                    exc,
+                    extra={
+                        "operation": operation_name,
+                        "target": target_label,
+                        "status_code": exc.status_code,
+                        "attempts": attempts,
+                        "duration_ms": duration_ms,
+                    },
+                )
+                update_langfuse_observation(
+                    lf_obs,
+                    level="ERROR",
+                    status_message=f"HTTP {exc.status_code}",
+                    metadata={
+                        **span_meta,
+                        "status_code": exc.status_code,
+                        "attempts": attempts,
+                        "duration_ms": duration_ms,
+                    },
+                )
+            raise
+
+        duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        output_payload: dict[str, Any] = {"status": "ok", "attempts": attempts}
+        if isinstance(result, list):
+            output_payload["result_count"] = len(result)
+        update_langfuse_observation(
+            lf_obs,
+            output=output_payload,
+            metadata={
+                **span_meta,
+                "attempts": attempts,
+                "duration_ms": duration_ms,
+            },
+        )
+        if duration_ms >= SLOW_QDRANT_QUERY_MS:
+            logger.warning(
+                "Slow Qdrant operation (op=%s, target=%s, duration_ms=%.2f, attempts=%d)",
                 operation_name,
                 target_label,
-                retry_exc,
-                exc_info=True,
+                duration_ms,
+                attempts,
+                extra={
+                    "operation": operation_name,
+                    "target": target_label,
+                    "duration_ms": duration_ms,
+                    "attempts": attempts,
+                },
             )
-            raise
+        else:
+            logger.debug(
+                "Qdrant operation completed (op=%s, target=%s, duration_ms=%.2f, attempts=%d)",
+                operation_name,
+                target_label,
+                duration_ms,
+                attempts,
+                extra={
+                    "operation": operation_name,
+                    "target": target_label,
+                    "duration_ms": duration_ms,
+                    "attempts": attempts,
+                },
+            )
+        return result
 
 
 class _NamedOperation[S, **P, R](Protocol):
@@ -284,6 +390,29 @@ class VectorStore:
         """
         collection_name = self.get_workspace_collection_name(workspace_id)
         return bool(self._client.collection_exists(collection_name))
+
+    @_retry_transport
+    def delete_collection(self, workspace_id: str) -> bool:
+        """Delete the workspace Qdrant collection if it exists and evict it from the index cache.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            True if the collection existed and was deleted, otherwise False.
+        """
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            with self._index_cache_lock:
+                self._indexed_collections.discard(collection_name)
+            logger.debug("Qdrant collection '%s' does not exist; skipping deletion", collection_name)
+            return False
+
+        deleted = bool(self._client.delete_collection(collection_name=collection_name, timeout=self.timeout))
+        with self._index_cache_lock:
+            self._indexed_collections.discard(collection_name)
+        logger.info("Deleted Qdrant collection '%s' (deleted=%s)", collection_name, deleted)
+        return deleted
 
     @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:

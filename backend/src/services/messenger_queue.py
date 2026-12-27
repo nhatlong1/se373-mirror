@@ -25,7 +25,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -646,8 +646,17 @@ class MessengerJobQueue:
             executor = self._executor
 
         if should_spawn:
-            executor.submit(with_current_context(self._drain_key, key))
+            future = executor.submit(with_current_context(self._drain_key, key))
+            future.add_done_callback(self._log_worker_future_exception)
         return True
+
+    @staticmethod
+    def _log_worker_future_exception(future: Future[Any]) -> None:
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            logger.error("Messenger queue worker crashed unexpectedly: %s", exc, exc_info=exc)
 
     def _drain_key(self, key: str) -> None:
         while True:

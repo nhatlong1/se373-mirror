@@ -7,6 +7,7 @@ never twice. The trace explorer adds both lines of a run (de_tai_03 §4.4: token
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Any
 
@@ -35,6 +36,7 @@ def _usage(response: LLMResult) -> tuple[int, int]:
 class TokenUsageCounter(BaseCallbackHandler):
     def __init__(self) -> None:
         super().__init__()
+        self._lock = threading.Lock()
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.llm_calls = 0
@@ -52,7 +54,8 @@ class TokenUsageCounter(BaseCallbackHandler):
         params = kwargs.get("invocation_params") or {}
         name = (metadata or {}).get("ls_model_name") or params.get("model_name") or params.get("model")
         if name:
-            self._models[str(run_id)] = str(name)
+            with self._lock:
+                self._models[str(run_id)] = str(name)
 
     def on_chat_model_start(
         self,
@@ -90,24 +93,39 @@ class TokenUsageCounter(BaseCallbackHandler):
                             break
                 if response_model:
                     break
-        model = self._models.pop(str(run_id), None) or response_model or load_agent_config().llm_model
-        self.llm_calls += 1
-        self.prompt_tokens += prompt
-        self.completion_tokens += completion
+        with self._lock:
+            remembered_model = self._models.pop(str(run_id), None)
+        model = remembered_model or response_model or load_agent_config().llm_model
         calc = calculate_cost_details(model, prompt, completion)
-        self.cost_usd += calc.cost_usd
-        if calc.unpriced_model and calc.model_name not in self.unpriced_models:
-            self.unpriced_models.append(calc.model_name)
+        with self._lock:
+            self.llm_calls += 1
+            self.prompt_tokens += prompt
+            self.completion_tokens += completion
+            self.cost_usd += calc.cost_usd
+            if calc.unpriced_model and calc.model_name not in self.unpriced_models:
+                self.unpriced_models.append(calc.model_name)
+
+    def on_llm_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        **kwargs: Any,
+    ) -> None:
+        with self._lock:
+            self._models.pop(str(run_id), None)
 
     def as_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.prompt_tokens + self.completion_tokens,
-            "estimated_cost_usd": round(self.cost_usd, 6),
-            "llm_calls": self.llm_calls,
-        }
-        if self.unpriced_models:
-            payload["has_unpriced_model"] = True
-            payload["unpriced_models"] = list(self.unpriced_models)
-        return payload
+        with self._lock:
+            payload: dict[str, Any] = {
+                "prompt_tokens": self.prompt_tokens,
+                "completion_tokens": self.completion_tokens,
+                "total_tokens": self.prompt_tokens + self.completion_tokens,
+                "estimated_cost_usd": round(self.cost_usd, 6),
+                "llm_calls": self.llm_calls,
+            }
+            if self.unpriced_models:
+                payload["has_unpriced_model"] = True
+                payload["unpriced_models"] = list(self.unpriced_models)
+            return payload

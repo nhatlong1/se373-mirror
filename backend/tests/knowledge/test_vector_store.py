@@ -1389,3 +1389,53 @@ def test_staged_upsert_flushes_durably_before_activate_document_chunks():
         ("upsert", True),
         ("activate", True),
     ]
+
+
+def test_delete_collection_deletes_existing_collection_and_clears_index_cache(
+    in_memory_qdrant: QdrantClient,
+    vector_store: VectorStore,
+):
+    """delete_collection removes existing ws-{workspace_id} collection and evicts _indexed_collections."""
+    ws = "tenant-delete-ok"
+    col_name = vector_store.ensure_collection_exists(ws)
+    assert in_memory_qdrant.collection_exists(col_name)
+    assert col_name in vector_store._indexed_collections
+
+    assert vector_store.delete_collection(ws) is True
+    assert not in_memory_qdrant.collection_exists(col_name)
+    assert col_name not in vector_store._indexed_collections
+
+
+def test_delete_collection_returns_false_when_absent_and_validates_workspace_id():
+    """delete_collection skips client deletion when absent, evicts stale cache entry, and validates workspace_id."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = False
+    store = VectorStore(client=mock_client)
+    col_name = VectorStore.get_workspace_collection_name("tenant-absent")
+    store._indexed_collections.add(col_name)
+
+    assert store.delete_collection("tenant-absent") is False
+    mock_client.collection_exists.assert_called_once_with(col_name)
+    mock_client.delete_collection.assert_not_called()
+    assert col_name not in store._indexed_collections
+
+    with pytest.raises(ValueError):
+        store.delete_collection("../escape")
+
+
+def test_delete_collection_retries_once_on_transport_failure(monkeypatch: pytest.MonkeyPatch):
+    """delete_collection retries once when Qdrant raises a transient transport exception."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.delete_collection.side_effect = [
+        ResponseHandlingException(RuntimeError("transient reset")),
+        True,
+    ]
+    store = VectorStore(client=mock_client)
+    col_name = VectorStore.get_workspace_collection_name("tenant-retry-del")
+    store._indexed_collections.add(col_name)
+
+    assert store.delete_collection("tenant-retry-del") is True
+    assert mock_client.delete_collection.call_count == 2
+    assert col_name not in store._indexed_collections

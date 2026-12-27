@@ -32,7 +32,7 @@ from api.deps import (
 from core.base_schema import BaseSchema
 from core.config import ConfigError, require_configured_workspace
 from core.exceptions import AppException, BadRequestError, ForbiddenError
-from core.logging import trace_id_var, workspace_id_var
+from core.logging import bind_workspace_context, trace_id_var, workspace_id_var
 from memory.thread import assert_tenant_access, build_thread_id
 from observability.middleware import supports_kwarg
 from schemas.ticket import (
@@ -523,23 +523,25 @@ def get_widget_config(
         origin_header=request.headers.get("origin"),
         referer_header=request.headers.get("referer"),
     )
-    prior_token = request.headers.get(HEADER_WIDGET_SESSION_TOKEN)
-    refresh_sid = resolve_refreshable_session_id(prior_token, cfg.workspace_id)
-    issued = issue_widget_session_token(
-        workspace_id=cfg.workspace_id,
-        public_key=cfg.public_key,
-        session_id=refresh_sid,
-    )
-    return WidgetConfigResponse(
-        workspace_id=cfg.workspace_id,
-        public_key=cfg.public_key,
-        allowed=True,
-        allowed_domains=cfg.allowed_domains,
-        profile=public_profile(cfg.workspace_id),
-        session_id=issued.session_id,
-        session_token=issued.token,
-        session_expires_at=issued.expires_at,
-    )
+    with bind_workspace_context(cfg.workspace_id, request=request):
+        prior_token = request.headers.get(HEADER_WIDGET_SESSION_TOKEN)
+        refresh_sid = resolve_refreshable_session_id(prior_token, cfg.workspace_id)
+        issued = issue_widget_session_token(
+            workspace_id=cfg.workspace_id,
+            public_key=cfg.public_key,
+            session_id=refresh_sid,
+        )
+        logger.info("Issued widget config for workspace_id=%s", cfg.workspace_id)
+        return WidgetConfigResponse(
+            workspace_id=cfg.workspace_id,
+            public_key=cfg.public_key,
+            allowed=True,
+            allowed_domains=cfg.allowed_domains,
+            profile=public_profile(cfg.workspace_id),
+            session_id=issued.session_id,
+            session_token=issued.token,
+            session_expires_at=issued.expires_at,
+        )
 
 
 def _extract_digits(raw_phone: str) -> str:
