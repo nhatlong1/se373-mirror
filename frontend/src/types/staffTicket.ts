@@ -103,21 +103,6 @@ export function formatCategoryLabel(category?: string | null): string {
   return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : "Khác";
 }
 
-export const PRIORITY_COLORS: Record<TicketPriority, { bg: string; text: string; border: string }> = {
-  urgent: { bg: "bg-red-500/10", text: "text-red-600 dark:text-red-400", border: "border-red-500/30" },
-  high: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", border: "border-amber-500/30" },
-  normal: { bg: "bg-blue-500/10", text: "text-blue-600 dark:text-blue-400", border: "border-blue-500/30" },
-  low: { bg: "bg-zinc-500/10", text: "text-zinc-600 dark:text-zinc-400", border: "border-zinc-500/30" },
-};
-
-export const STATUS_COLORS: Record<TicketStatus, { bg: string; text: string; border: string }> = {
-  open: { bg: "bg-purple-500/10", text: "text-purple-600 dark:text-purple-400", border: "border-purple-500/30" },
-  in_progress: { bg: "bg-blue-500/10", text: "text-blue-600 dark:text-blue-400", border: "border-blue-500/30" },
-  waiting_customer: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", border: "border-amber-500/30" },
-  resolved: { bg: "bg-emerald-500/10", text: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500/30" },
-  closed: { bg: "bg-zinc-500/10", text: "text-zinc-600 dark:text-zinc-400", border: "border-zinc-500/30" },
-};
-
 /**
  * Strict state transitions allowed for staff according to ticket state machine (§3.6.a).
  */

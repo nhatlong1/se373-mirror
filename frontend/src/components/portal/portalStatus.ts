@@ -5,7 +5,6 @@ import {
   OperationEvent,
   OperationHandle,
   OperationKind,
-  PortalIndexStatus,
   ResolvedPortalStatus,
 } from "@/types/portal";
 
@@ -241,16 +240,6 @@ export function formatPortalStageLabel(stage?: string | null): string {
   if (upper === "RETRACTED") return "Thu hồi";
   if (upper === "DELETED") return "Đã xóa";
   return stage || "";
-}
-
-export function formatPortalStatusLabel(status: PortalIndexStatus): string {
-  if (status === "indexed") return "Đã index";
-  if (status === "indexing") return "Đang index";
-  if (status === "pending") return "Chờ index";
-  if (status === "failed") return "Lỗi index";
-  if (status === "retracted") return "Đã thu hồi";
-  if (status === "deleted") return "Đã xóa";
-  return status;
 }
 
 export function formatOperationActionLabel(kind?: OperationKind | string | null): string {

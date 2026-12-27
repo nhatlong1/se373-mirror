@@ -42,14 +42,6 @@ export class StaffTicketService {
     this.useMock = useMock ?? ENV.USE_MOCK;
   }
 
-  setMockMode(enabled: boolean) {
-    this.useMock = enabled;
-  }
-
-  isMockMode(): boolean {
-    return this.useMock;
-  }
-
   async listTickets(
     workspaceId: string,
     params: ListTicketsParams = {},

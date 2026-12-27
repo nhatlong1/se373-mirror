@@ -1,19 +1,34 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_CONSTANTS } from "@/config/constants";
-import {
-  WIDGET_SESSION_HEADER,
-  clearWidgetSession,
-  createSupportTicketApi,
-  fetchApiChatUpdates,
-  fetchTicketNotifications,
-  fetchWidgetConfig,
-  getWidgetSession,
-  sendApiChatMessage,
-  setWidgetSession,
-  subscribeApiChatEvents,
-  ChatStreamPart,
-  ChatStreamStatus,
-} from "./apiChatClient";
+import type { ChatStreamPart, ChatStreamStatus } from "./apiChatClient";
+
+type ApiChatClientModule = typeof import("./apiChatClient");
+
+let WIDGET_SESSION_HEADER: ApiChatClientModule["WIDGET_SESSION_HEADER"];
+let createSupportTicketApi: ApiChatClientModule["createSupportTicketApi"];
+let fetchApiChatUpdates: ApiChatClientModule["fetchApiChatUpdates"];
+let fetchTicketNotifications: ApiChatClientModule["fetchTicketNotifications"];
+let fetchWidgetConfig: ApiChatClientModule["fetchWidgetConfig"];
+let getWidgetSession: ApiChatClientModule["getWidgetSession"];
+let sendApiChatMessage: ApiChatClientModule["sendApiChatMessage"];
+let setWidgetSession: ApiChatClientModule["setWidgetSession"];
+let subscribeApiChatEvents: ApiChatClientModule["subscribeApiChatEvents"];
+
+async function resetApiChatClient(): Promise<void> {
+  vi.resetModules();
+  window.localStorage.clear();
+  ({
+    WIDGET_SESSION_HEADER,
+    createSupportTicketApi,
+    fetchApiChatUpdates,
+    fetchTicketNotifications,
+    fetchWidgetConfig,
+    getWidgetSession,
+    sendApiChatMessage,
+    setWidgetSession,
+    subscribeApiChatEvents,
+  } = await import("./apiChatClient"));
+}
 
 function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -28,8 +43,13 @@ function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
 }
 
 describe("sendApiChatMessage (SSE streaming)", () => {
+  beforeEach(async () => {
+    await resetApiChatClient();
+  });
+
   afterEach(() => {
-    clearWidgetSession("moc-mien-florist");
+    window.localStorage.clear();
+    vi.resetModules();
     vi.restoreAllMocks();
   });
 
@@ -240,8 +260,13 @@ describe("sendApiChatMessage (SSE streaming)", () => {
 });
 
 describe("widget session token storage and 401 re-bootstrap", () => {
+  beforeEach(async () => {
+    await resetApiChatClient();
+  });
+
   afterEach(() => {
-    clearWidgetSession("moc-mien-florist");
+    window.localStorage.clear();
+    vi.resetModules();
     vi.restoreAllMocks();
   });
 
