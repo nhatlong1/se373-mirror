@@ -510,6 +510,3 @@ export function TicketQueue({
     </section>
   );
 }
-
-/** Kept for callers that would otherwise import an unused type. */
-export type { TicketQueueProps };
