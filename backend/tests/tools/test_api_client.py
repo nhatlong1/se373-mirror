@@ -68,6 +68,114 @@ def test_write_is_retried_when_connection_never_opened():
     assert resp.ok and len(calls) == 3
 
 
+def test_write_is_retried_on_connect_timeout():
+    """ConnectTimeout subclasses TimeoutException and must still be retried as a pre-connect error on writes."""
+
+    def handler(req, n):
+        if n < 3:
+            raise httpx.ConnectTimeout("connect timed out", request=req)
+        return httpx.Response(201, json={"booking_code": "BK2"})
+
+    api, calls = client_with(handler)
+    resp = api.post("/consultations", {}, idempotent=False)
+    assert resp.ok and resp.attempts == 3 and len(calls) == 3
+
+    api_fail, fail_calls = client_with(lambda req, n: (_ for _ in ()).throw(httpx.ConnectTimeout("slow", request=req)))
+    resp_fail = api_fail.post("/consultations", {}, idempotent=False)
+    assert not resp_fail.ok and resp_fail.unavailable
+    assert resp_fail.error_code == "API_UNREACHABLE"
+    assert resp_fail.message == "Không kết nối được hệ thống của doanh nghiệp."
+    assert resp_fail.attempts == 3 and len(fail_calls) == 3
+
+
+def test_generic_transport_error_retries_reads_but_not_writes():
+    """Generic TransportError (e.g. RemoteProtocolError) retries idempotent reads, not non-idempotent writes."""
+
+    def read_handler(req, n):
+        if n == 1:
+            raise httpx.RemoteProtocolError("server disconnected", request=req)
+        return httpx.Response(200, json={"ok": True})
+
+    api_read, read_calls = client_with(read_handler)
+    resp_read = api_read.get("/x")
+    assert resp_read.ok and resp_read.attempts == 2 and len(read_calls) == 2
+
+    api_read_fail, read_fail_calls = client_with(
+        lambda req, n: (_ for _ in ()).throw(httpx.RemoteProtocolError("disconnected", request=req))
+    )
+    resp_read_fail = api_read_fail.get("/x")
+    assert not resp_read_fail.ok and resp_read_fail.unavailable
+    assert resp_read_fail.error_code == "API_UNREACHABLE"
+    assert resp_read_fail.message == "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn."
+    assert resp_read_fail.attempts == 3 and len(read_fail_calls) == 3
+
+    api_write, write_calls = client_with(
+        lambda req, n: (_ for _ in ()).throw(httpx.RemoteProtocolError("disconnected", request=req))
+    )
+    resp_write = api_write.post("/consultations", {}, idempotent=False)
+    assert not resp_write.ok and resp_write.unavailable
+    assert resp_write.error_code == "API_UNREACHABLE"
+    assert resp_write.message == "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn."
+    assert resp_write.attempts == 1 and len(write_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_connect_timeout_and_generic_transport_error_semantics():
+    """arequest mirrors sync retry semantics for ConnectTimeout on writes and generic TransportError on reads/writes."""
+    calls: list[httpx.Request] = []
+
+    async def connect_timeout_handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        if len(calls) < 3:
+            raise httpx.ConnectTimeout("connect timed out", request=req)
+        return httpx.Response(201, json={"booking_code": "BK3"})
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    api_ct = BusinessApiClient(
+        "http://mock",
+        async_http_client=httpx.AsyncClient(
+            base_url="http://mock",
+            transport=httpx.MockTransport(connect_timeout_handler),
+        ),
+        async_sleep=_no_sleep,
+    )
+    try:
+        resp = await api_ct.apost("/consultations", {}, idempotent=False)
+        assert resp.ok and resp.attempts == 3 and len(calls) == 3
+    finally:
+        await api_ct.aclose()
+
+    transport_calls: list[httpx.Request] = []
+
+    async def transport_error_handler(req: httpx.Request) -> httpx.Response:
+        transport_calls.append(req)
+        raise httpx.RemoteProtocolError("disconnected", request=req)
+
+    api_tr = BusinessApiClient(
+        "http://mock",
+        max_retries=1,
+        async_http_client=httpx.AsyncClient(
+            base_url="http://mock",
+            transport=httpx.MockTransport(transport_error_handler),
+        ),
+        async_sleep=_no_sleep,
+    )
+    try:
+        read_resp = await api_tr.aget("/x")
+        assert not read_resp.ok and read_resp.error_code == "API_UNREACHABLE"
+        assert read_resp.message == "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn."
+        assert read_resp.attempts == 2 and len(transport_calls) == 2
+
+        transport_calls.clear()
+        write_resp = await api_tr.apost("/consultations", {}, idempotent=False)
+        assert not write_resp.ok and write_resp.error_code == "API_UNREACHABLE"
+        assert write_resp.attempts == 1 and len(transport_calls) == 1
+    finally:
+        await api_tr.aclose()
+
+
 def test_business_error_format_is_normalized():
     body = {"error": {"code": "SLOT_FULL", "message": "Lớp đã kín", "details": {"a": 1}}}
     api, calls = client_with(lambda req, n: httpx.Response(409, json=body))

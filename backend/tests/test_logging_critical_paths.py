@@ -210,7 +210,18 @@ def test_business_api_client_logs_retries_and_failures(caplog: pytest.LogCapture
         sleep=lambda _: None,
     )
 
-    # 4. 503 retry then fail
+    # 4. Generic TransportError retry then fail
+    def transport_handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("disconnected", request=req)
+
+    client_transport = BusinessApiClient(
+        "http://mock",
+        http_client=httpx.Client(base_url="http://mock", transport=httpx.MockTransport(transport_handler)),
+        max_retries=1,
+        sleep=lambda _: None,
+    )
+
+    # 5. 503 retry then fail
     def server_err_handler(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(503, json={"error": {"code": "INTERNAL", "message": "down"}})
 
@@ -223,20 +234,49 @@ def test_business_api_client_logs_retries_and_failures(caplog: pytest.LogCapture
 
     with caplog.at_level(logging.WARNING, logger="tools.api_client"):
         caplog.clear()
-        assert client_blocked.get("/get_order").error_code == "API_URL_BLOCKED"
-        assert client_connect.get("/get_order").error_code == "API_UNREACHABLE"
-        assert client_timeout.get("/get_order").error_code == "API_TIMEOUT"
-        assert not client_503.get("/get_order").ok
+        res_blocked = client_blocked.get("/get_order")
+        res_connect = client_connect.get("/get_order")
+        res_timeout = client_timeout.get("/get_order")
+        res_transport = client_transport.get("/get_order")
+        res_503 = client_503.get("/get_order")
+        assert res_blocked.error_code == "API_URL_BLOCKED"
+        assert res_connect.error_code == "API_UNREACHABLE"
+        assert res_timeout.error_code == "API_TIMEOUT"
+        assert res_transport.error_code == "API_UNREACHABLE"
+        assert not res_503.ok
 
     warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert any("blocked by URL guard" in m for m in warns)
     assert any("connect error" in m and "retrying" in m for m in warns)
     assert any("timeout" in m and "retrying" in m for m in warns)
+    assert any("transport error" in m and "retrying" in m for m in warns)
     assert any("HTTP 503" in m and "retrying" in m for m in warns)
     assert any("unreachable" in m for m in errors)
     assert any("timed out" in m for m in errors)
+    assert any("transport failed" in m for m in errors)
     assert any("HTTP 503 after" in m for m in errors)
+
+    # Verify five-key structured extra payload on URL guard warning and terminal transport errors.
+    blocked_rec = next(
+        r for r in caplog.records if r.levelno == logging.WARNING and "blocked by URL guard" in r.getMessage()
+    )
+    connect_rec = next(r for r in caplog.records if r.levelno == logging.ERROR and "unreachable" in r.getMessage())
+    timeout_rec = next(r for r in caplog.records if r.levelno == logging.ERROR and "timed out" in r.getMessage())
+    transport_rec = next(
+        r for r in caplog.records if r.levelno == logging.ERROR and "transport failed" in r.getMessage()
+    )
+    for rec, expected_code, expected_attempts, expected_latency in [
+        (blocked_rec, "API_URL_BLOCKED", 1, res_blocked.latency_ms),
+        (connect_rec, "API_UNREACHABLE", 2, res_connect.latency_ms),
+        (timeout_rec, "API_TIMEOUT", 2, res_timeout.latency_ms),
+        (transport_rec, "API_UNREACHABLE", 2, res_transport.latency_ms),
+    ]:
+        assert getattr(rec, "http_method", None) == "GET"
+        assert getattr(rec, "http_path", None) == "/get_order"
+        assert getattr(rec, "error_code", None) == expected_code
+        assert getattr(rec, "attempts", None) == expected_attempts
+        assert getattr(rec, "latency_ms", None) == expected_latency
 
 
 # ---------------------------------------------------------------------------
