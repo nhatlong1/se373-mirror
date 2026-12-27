@@ -1,0 +1,172 @@
+name: Cache Cleanup
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Delete closed pull request caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          is_http_403() {
+            local msg="$1"
+            [[ "$msg" == *"HTTP 403"* || "$msg" == *"403"* || "$msg" == *"Resource not accessible by integration"* ]]
+          }
+
+          deleted_count=0
+          skipped_open=0
+          failed_count=0
+
+          delete_cache() {
+            local cache_id="$1"
+            local cache_ref="$2"
+            local output=""
+
+            if output="$(gh api -X DELETE "repos/${GH_REPO}/actions/caches/${cache_id}" 2>&1)"; then
+              echo "Deleted cache ${cache_id} (${cache_ref})"
+              deleted_count=$((deleted_count + 1))
+              return 0
+            fi
+
+            if is_http_403 "$output"; then
+              echo "::notice::Skipping remaining cache deletions: insufficient permissions (HTTP 403, e.g., fork pull request)."
+              return 43
+            fi
+
+            if [[ "$output" == *"HTTP 404"* || "$output" == *"404"* ]]; then
+              echo "Cache ${cache_id} (${cache_ref}) already removed (HTTP 404); continuing."
+              return 0
+            fi
+
+            echo "::error::Failed to delete cache ${cache_id} (${cache_ref}): ${output}"
+            failed_count=$((failed_count + 1))
+            return 1
+          }
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+              echo "::error::Expected numeric pull request number, got '${PR_NUMBER}'."
+              exit 1
+            fi
+
+            target_ref="refs/pull/${PR_NUMBER}/merge"
+            echo "Listing caches for ${target_ref}..."
+
+            caches=""
+            if ! caches="$(gh api --paginate -X GET "repos/${GH_REPO}/actions/caches" \
+              -f ref="${target_ref}" \
+              -F per_page=100 \
+              --jq '.actions_caches[] | "\(.id)\t\(.ref)"' 2>&1)"; then
+              if is_http_403 "$caches"; then
+                echo "::notice::Skipping cache cleanup for ${target_ref}: insufficient permissions (HTTP 403, e.g., fork pull request)."
+                exit 0
+              fi
+              echo "::error::Failed to list caches for ${target_ref}: ${caches}"
+              exit 1
+            fi
+
+            if [[ -z "$caches" ]]; then
+              echo "No caches found for ${target_ref}."
+              exit 0
+            fi
+
+            while IFS=$'\t' read -r cache_id cache_ref; do
+              [[ -z "$cache_id" ]] && continue
+              rc=0
+              delete_cache "$cache_id" "$cache_ref" || rc=$?
+              if [[ "$rc" -eq 43 ]]; then
+                exit 0
+              fi
+            done <<< "$caches"
+
+            echo "Cleanup complete for ${target_ref}: deleted=${deleted_count}, failed=${failed_count}."
+            if [[ "$failed_count" -gt 0 ]]; then
+              exit 1
+            fi
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "Fetching open pull requests to preserve active PR caches..."
+            open_prs=""
+            if ! open_prs="$(gh api --paginate -X GET "repos/${GH_REPO}/pulls" \
+              -f state=open \
+              -F per_page=100 \
+              --jq '.[].number' 2>&1)"; then
+              if is_http_403 "$open_prs"; then
+                echo "::notice::Skipping cache sweep: insufficient permissions to list open pull requests (HTTP 403)."
+                exit 0
+              fi
+              echo "::error::Failed to list open pull requests: ${open_prs}"
+              exit 1
+            fi
+
+            declare -A open_pr_map=()
+            while IFS= read -r pr_num; do
+              [[ -n "$pr_num" ]] && open_pr_map["$pr_num"]=1
+            done <<< "$open_prs"
+
+            echo "Listing pull request caches across ${GH_REPO}..."
+            pr_caches=""
+            if ! pr_caches="$(gh api --paginate -X GET "repos/${GH_REPO}/actions/caches" \
+              -F per_page=100 \
+              --jq '.actions_caches[] | select((.ref // "") | test("^refs/pull/[0-9]+/merge$")) | "\(.id)\t\(.ref)"' 2>&1)"; then
+              if is_http_403 "$pr_caches"; then
+                echo "::notice::Skipping cache sweep: insufficient permissions to list caches (HTTP 403)."
+                exit 0
+              fi
+              echo "::error::Failed to list repository caches: ${pr_caches}"
+              exit 1
+            fi
+
+            if [[ -z "$pr_caches" ]]; then
+              echo "No pull request caches found."
+              exit 0
+            fi
+
+            while IFS=$'\t' read -r cache_id cache_ref; do
+              [[ -z "$cache_id" ]] && continue
+              pr_num="${cache_ref#refs/pull/}"
+              pr_num="${pr_num%/merge}"
+
+              if [[ -n "${open_pr_map[$pr_num]:-}" ]]; then
+                skipped_open=$((skipped_open + 1))
+                continue
+              fi
+
+              rc=0
+              delete_cache "$cache_id" "$cache_ref" || rc=$?
+              if [[ "$rc" -eq 43 ]]; then
+                exit 0
+              fi
+            done <<< "$pr_caches"
+
+            echo "Sweep complete: deleted=${deleted_count}, skipped_open_pr=${skipped_open}, failed=${failed_count}."
+            if [[ "$failed_count" -gt 0 ]]; then
+              exit 1
+            fi
+            exit 0
+          fi
+
+          echo "::warning::Unsupported event '${EVENT_NAME}'; nothing to do."
