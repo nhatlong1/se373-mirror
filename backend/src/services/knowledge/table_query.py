@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import threading
 import time
@@ -14,6 +15,7 @@ import openpyxl
 from pydantic import Field
 
 from core.base_schema import BaseSchema
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from services.knowledge.document_store import (
     normalize_doc_id,
     validate_workspace_id,
@@ -21,6 +23,8 @@ from services.knowledge.document_store import (
 from services.knowledge.normalizer import _normalize_csv_text
 from services.knowledge.schemas import DocType, DocumentState
 from utils.text import fold
+
+logger = logging.getLogger(__name__)
 
 MAX_TABLE_BYTES = 10 * 1024 * 1024
 MAX_TABLE_ROWS = 50_000
@@ -312,14 +316,43 @@ class TableQueryService:
             if now >= entry.expires_at:
                 self._cache.pop(key, None)
                 self._cache_bytes = max(0, self._cache_bytes - entry.size_bytes)
+                logger.debug(
+                    "Table cache entry expired (ws=%s, doc_id=%s, cache_entries=%d, cache_bytes=%d)",
+                    key[0],
+                    key[1],
+                    len(self._cache),
+                    self._cache_bytes,
+                    extra={
+                        "workspace_id": key[0],
+                        "doc_id": key[1],
+                        "cache_expired": True,
+                        "cache_entries": len(self._cache),
+                        "cache_bytes": self._cache_bytes,
+                    },
+                )
                 return None
             self._cache.move_to_end(key)
             return entry.payload
 
     def _cache_put(self, key: tuple[str, str, str], payload: dict[str, Any], size_bytes: int) -> None:
         if size_bytes > self._max_cache_bytes:
+            logger.debug(
+                "Table cache skipped oversized payload (ws=%s, doc_id=%s, size_bytes=%d, max_cache_bytes=%d)",
+                key[0],
+                key[1],
+                size_bytes,
+                self._max_cache_bytes,
+                extra={
+                    "workspace_id": key[0],
+                    "doc_id": key[1],
+                    "size_bytes": size_bytes,
+                    "max_cache_bytes": self._max_cache_bytes,
+                    "cache_skipped": True,
+                },
+            )
             return
         now = time.monotonic()
+        evicted_count = 0
         with self._lock:
             old = self._cache.pop(key, None)
             if old is not None:
@@ -329,8 +362,27 @@ class TableQueryService:
             ):
                 _, evicted = self._cache.popitem(last=False)
                 self._cache_bytes = max(0, self._cache_bytes - evicted.size_bytes)
+                evicted_count += 1
             self._cache[key] = _CachedTable(payload, size_bytes, now + self._cache_ttl_seconds)
             self._cache_bytes += size_bytes
+            cache_entries = len(self._cache)
+            cache_bytes = self._cache_bytes
+        if evicted_count > 0:
+            logger.debug(
+                "Table cache evicted %d entries (ws=%s, doc_id=%s, cache_entries=%d, cache_bytes=%d)",
+                evicted_count,
+                key[0],
+                key[1],
+                cache_entries,
+                cache_bytes,
+                extra={
+                    "workspace_id": key[0],
+                    "doc_id": key[1],
+                    "evicted_count": evicted_count,
+                    "cache_entries": cache_entries,
+                    "cache_bytes": cache_bytes,
+                },
+            )
 
     def _estimate_payload_bytes(self, payload: dict[str, Any]) -> int:
         total = 64
@@ -341,6 +393,77 @@ class TableQueryService:
                 total += sum(len(str(c)) for c in row) + 8
         return total
 
+    def _load_tables_with_meta(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        version: int,
+        doc_type: DocType,
+        content_sha256: str,
+    ) -> tuple[dict[str, Any], bool, bool]:
+        cache_key = (workspace_id, doc_id, content_sha256)
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            logger.debug(
+                "Table cache hit (ws=%s, doc_id=%s, version=%d)",
+                workspace_id,
+                doc_id,
+                version,
+                extra={
+                    "workspace_id": workspace_id,
+                    "doc_id": doc_id,
+                    "version": version,
+                    "cache_hit": True,
+                },
+            )
+            return cached, True, False
+
+        logger.debug(
+            "Table cache miss (ws=%s, doc_id=%s, version=%d)",
+            workspace_id,
+            doc_id,
+            version,
+            extra={
+                "workspace_id": workspace_id,
+                "doc_id": doc_id,
+                "version": version,
+                "cache_hit": False,
+            },
+        )
+        legacy_fallback = False
+        payload = self._store.read_version_tables(workspace_id, doc_id, version)
+        if payload is None:
+            legacy_fallback = True
+            parse_start = time.perf_counter()
+            raw_bytes = self._store.read_version_content(workspace_id, doc_id, version)
+            if len(raw_bytes) > MAX_TABLE_BYTES:
+                raise ValueError(f"Table '{doc_id}' exceeds maximum allowed size ({MAX_TABLE_BYTES} bytes).")
+            payload = _parse_legacy_content(doc_type, raw_bytes, doc_id)
+            parse_ms = round((time.perf_counter() - parse_start) * 1000.0, 2)
+            logger.info(
+                "Table query legacy fallback parse "
+                "(ws=%s, doc_id=%s, version=%d, doc_type=%s, raw_bytes=%d, duration_ms=%.2f)",
+                workspace_id,
+                doc_id,
+                version,
+                doc_type.value,
+                len(raw_bytes),
+                parse_ms,
+                extra={
+                    "workspace_id": workspace_id,
+                    "doc_id": doc_id,
+                    "version": version,
+                    "doc_type": doc_type.value,
+                    "raw_bytes": len(raw_bytes),
+                    "legacy_fallback": True,
+                    "duration_ms": parse_ms,
+                },
+            )
+
+        est_bytes = self._estimate_payload_bytes(payload)
+        self._cache_put(cache_key, payload, est_bytes)
+        return payload, False, legacy_fallback
+
     def _load_tables(
         self,
         workspace_id: str,
@@ -349,146 +472,243 @@ class TableQueryService:
         doc_type: DocType,
         content_sha256: str,
     ) -> dict[str, Any]:
-        cache_key = (workspace_id, doc_id, content_sha256)
-        cached = self._cache_get(cache_key)
-        if cached is not None:
-            return cached
-
-        payload = self._store.read_version_tables(workspace_id, doc_id, version)
-        if payload is None:
-            raw_bytes = self._store.read_version_content(workspace_id, doc_id, version)
-            if len(raw_bytes) > MAX_TABLE_BYTES:
-                raise ValueError(f"Table '{doc_id}' exceeds maximum allowed size ({MAX_TABLE_BYTES} bytes).")
-            payload = _parse_legacy_content(doc_type, raw_bytes, doc_id)
-
-        est_bytes = self._estimate_payload_bytes(payload)
-        self._cache_put(cache_key, payload, est_bytes)
+        payload, _, _ = self._load_tables_with_meta(workspace_id, doc_id, version, doc_type, content_sha256)
         return payload
 
     def query(self, workspace_id: str, params: QueryTableInput) -> TableQueryResult:
         """Execute a constrained tabular query against an active CSV or XLSX document."""
-        valid_ws = validate_workspace_id(workspace_id)
-        norm_doc_id = normalize_doc_id(params.doc_id)
-        doc_key = self._store.get_doc_key(norm_doc_id)
+        start_time = time.perf_counter()
+        span_meta: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "doc_id": params.doc_id,
+            "sheet_name": params.sheet_name,
+            "filter_count": len(params.filters),
+            "has_group_by": params.group_by is not None,
+            "has_sort_by": params.sort_by is not None,
+            "offset": params.offset,
+            "limit": params.limit,
+        }
+        with langfuse_observation("kb.table_query", as_type="span", metadata=span_meta) as lf_obs:
+            try:
+                valid_ws = validate_workspace_id(workspace_id)
+                norm_doc_id = normalize_doc_id(params.doc_id)
+                span_meta["workspace_id"] = valid_ws
+                span_meta["doc_id"] = norm_doc_id
+                doc_key = self._store.get_doc_key(norm_doc_id)
 
-        manifest = self._store.get_manifest(valid_ws, doc_key)
-        if manifest is None:
-            raise ValueError(f"Document '{norm_doc_id}' not found in workspace '{valid_ws}'.")
-        if manifest.state != DocumentState.ACTIVE:
-            raise ValueError(f"Document '{norm_doc_id}' is not active (state={manifest.state.value}).")
-        if manifest.doc_type not in (DocType.CSV, DocType.XLSX):
-            raise ValueError(
-                f"Document '{norm_doc_id}' is not a tabular file (doc_type={manifest.doc_type.value}). "
-                "query_table supports only CSV and XLSX files."
-            )
+                manifest = self._store.get_manifest(valid_ws, doc_key)
+                if manifest is None:
+                    raise ValueError(f"Document '{norm_doc_id}' not found in workspace '{valid_ws}'.")
+                if manifest.state != DocumentState.ACTIVE:
+                    raise ValueError(f"Document '{norm_doc_id}' is not active (state={manifest.state.value}).")
+                if manifest.doc_type not in (DocType.CSV, DocType.XLSX):
+                    raise ValueError(
+                        f"Document '{norm_doc_id}' is not a tabular file (doc_type={manifest.doc_type.value}). "
+                        "query_table supports only CSV and XLSX files."
+                    )
 
-        version = manifest.active_version
-        meta = self._store.get_version_metadata(valid_ws, doc_key, version)
-        if meta is not None and meta.size_bytes > MAX_TABLE_BYTES:
-            raise ValueError(
-                f"Table '{norm_doc_id}' size ({meta.size_bytes} bytes) exceeds limit ({MAX_TABLE_BYTES} bytes)."
-            )
+                version = manifest.active_version
+                meta = self._store.get_version_metadata(valid_ws, doc_key, version)
+                if meta is not None and meta.size_bytes > MAX_TABLE_BYTES:
+                    raise ValueError(
+                        f"Table '{norm_doc_id}' size ({meta.size_bytes} bytes) exceeds limit ({MAX_TABLE_BYTES} bytes)."
+                    )
 
-        payload = self._load_tables(valid_ws, norm_doc_id, version, manifest.doc_type, manifest.active_sha256)
-        sheets = payload.get("sheets") or []
-        if not sheets:
-            raise ValueError(f"Table '{norm_doc_id}' contains no readable sheets or rows.")
-
-        selected_sheet: dict[str, Any] | None = None
-        if params.sheet_name:
-            target = params.sheet_name.strip()
-            for sheet in sheets:
-                if str(sheet.get("name", "")) == target:
-                    selected_sheet = sheet
-                    break
-            if selected_sheet is None:
-                available = [str(s.get("name", "")) for s in sheets]
-                raise TableQuerySchemaError(
-                    f"Unknown sheet_name '{params.sheet_name}' in '{norm_doc_id}'. Available sheets: {available}"
+                payload, cache_hit, legacy_fallback = self._load_tables_with_meta(
+                    valid_ws, norm_doc_id, version, manifest.doc_type, manifest.active_sha256
                 )
-        else:
-            selected_sheet = sheets[0]
+                sheets = payload.get("sheets") or []
+                if not sheets:
+                    raise ValueError(f"Table '{norm_doc_id}' contains no readable sheets or rows.")
 
-        headers = [str(h) for h in (selected_sheet.get("headers") or [])]
-        raw_rows: list[list[str]] = selected_sheet.get("rows") or []
-        if len(raw_rows) > MAX_TABLE_ROWS:
-            raise ValueError(
-                f"Table '{norm_doc_id}' has {len(raw_rows)} rows, exceeding limit ({MAX_TABLE_ROWS} rows)."
-            )
-
-        header_index = {h: idx for idx, h in enumerate(headers)}
-
-        def _require_col(col: str) -> int:
-            if col not in header_index:
-                raise TableQuerySchemaError(f"Unknown column '{col}' in '{norm_doc_id}'. Available columns: {headers}")
-            return header_index[col]
-
-        filter_specs = [(_require_col(f.column), f) for f in params.filters]
-        group_idx = _require_col(params.group_by) if params.group_by is not None else None
-        sort_idx = _require_col(params.sort_by) if params.sort_by is not None else None
-        out_cols = (
-            [headers[_require_col(c)] for c in params.columns]
-            if params.columns is not None and len(params.columns) > 0
-            else list(headers)
-        )
-        out_indices = [(c, header_index[c]) for c in out_cols]
-
-        matched = [
-            row
-            for row in raw_rows
-            if all(_matches_filter(row[idx] if idx < len(row) else "", flt) for idx, flt in filter_specs)
-        ]
-
-        if sort_idx is not None:
-            reverse = params.sort_dir == "desc"
-            numeric_rows: list[tuple[float, list[str]]] = []
-            text_rows: list[tuple[str, list[str]]] = []
-            empty_rows: list[list[str]] = []
-            for row in matched:
-                val = row[sort_idx] if sort_idx < len(row) else ""
-                if not val.strip():
-                    empty_rows.append(row)
-                    continue
-                num = parse_vn_number(val)
-                if num is not None:
-                    numeric_rows.append((num, row))
+                selected_sheet: dict[str, Any] | None = None
+                if params.sheet_name:
+                    target = params.sheet_name.strip()
+                    for sheet in sheets:
+                        if str(sheet.get("name", "")) == target:
+                            selected_sheet = sheet
+                            break
+                    if selected_sheet is None:
+                        available = [str(s.get("name", "")) for s in sheets]
+                        raise TableQuerySchemaError(
+                            f"Unknown sheet_name '{params.sheet_name}' in '{norm_doc_id}'. "
+                            f"Available sheets: {available}"
+                        )
                 else:
-                    text_rows.append((fold(val), row))
-            numeric_rows.sort(key=lambda pair: pair[0], reverse=reverse)
-            text_rows.sort(key=lambda pair: pair[0], reverse=reverse)
-            matched = [r for _, r in numeric_rows] + [r for _, r in text_rows] + empty_rows
+                    selected_sheet = sheets[0]
 
-        group_counts: dict[str, int] | None = None
-        if group_idx is not None:
-            counter: Counter[str] = Counter()
-            for row in matched:
-                val = _sanitize_cell(row[group_idx] if group_idx < len(row) else "") or "(trống)"
-                counter[val] += 1
-            top_groups = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_GROUP_BY_BUCKETS]
-            group_counts = dict(top_groups)
+                headers = [str(h) for h in (selected_sheet.get("headers") or [])]
+                raw_rows: list[list[str]] = selected_sheet.get("rows") or []
+                if len(raw_rows) > MAX_TABLE_ROWS:
+                    raise ValueError(
+                        f"Table '{norm_doc_id}' has {len(raw_rows)} rows, exceeding limit ({MAX_TABLE_ROWS} rows)."
+                    )
 
-        sliced = matched[params.offset : params.offset + params.limit]
-        projected_rows = [
-            {col: _sanitize_cell(row[idx] if idx < len(row) else "") for col, idx in out_indices} for row in sliced
-        ]
+                header_index = {h: idx for idx, h in enumerate(headers)}
 
-        # Enforce MAX_TABLE_OUTPUT_CHARS consistently on shown_rows and returned rows.
-        title = meta.title if meta is not None else norm_doc_id
-        candidate = TableQueryResult(
-            workspace_id=valid_ws,
-            doc_id=norm_doc_id,
-            content_sha256=manifest.active_sha256,
-            headers=headers,
-            total_rows=len(raw_rows),
-            matched_rows=len(matched),
-            offset=params.offset,
-            shown_rows=len(projected_rows),
-            group_counts=group_counts,
-            rows=projected_rows,
-            sheet_name=str(selected_sheet.get("name", "")) or None,
-            title=title,
-            version=version,
-            doc_type=manifest.doc_type,
-        )
-        _, kept_rows = _fit_rows_to_budget(candidate, group_by=params.group_by)
-        return candidate.model_copy(update={"rows": kept_rows, "shown_rows": len(kept_rows)})
+                def _require_col(col: str) -> int:
+                    if col not in header_index:
+                        raise TableQuerySchemaError(
+                            f"Unknown column '{col}' in '{norm_doc_id}'. Available columns: {headers}"
+                        )
+                    return header_index[col]
+
+                filter_specs = [(_require_col(f.column), f) for f in params.filters]
+                group_idx = _require_col(params.group_by) if params.group_by is not None else None
+                sort_idx = _require_col(params.sort_by) if params.sort_by is not None else None
+                out_cols = (
+                    [headers[_require_col(c)] for c in params.columns]
+                    if params.columns is not None and len(params.columns) > 0
+                    else list(headers)
+                )
+                out_indices = [(c, header_index[c]) for c in out_cols]
+
+                matched = [
+                    row
+                    for row in raw_rows
+                    if all(_matches_filter(row[idx] if idx < len(row) else "", flt) for idx, flt in filter_specs)
+                ]
+
+                if sort_idx is not None:
+                    reverse = params.sort_dir == "desc"
+                    numeric_rows: list[tuple[float, list[str]]] = []
+                    text_rows: list[tuple[str, list[str]]] = []
+                    empty_rows: list[list[str]] = []
+                    for row in matched:
+                        val = row[sort_idx] if sort_idx < len(row) else ""
+                        if not val.strip():
+                            empty_rows.append(row)
+                            continue
+                        num = parse_vn_number(val)
+                        if num is not None:
+                            numeric_rows.append((num, row))
+                        else:
+                            text_rows.append((fold(val), row))
+                    numeric_rows.sort(key=lambda pair: pair[0], reverse=reverse)
+                    text_rows.sort(key=lambda pair: pair[0], reverse=reverse)
+                    matched = [r for _, r in numeric_rows] + [r for _, r in text_rows] + empty_rows
+
+                group_counts: dict[str, int] | None = None
+                if group_idx is not None:
+                    counter: Counter[str] = Counter()
+                    for row in matched:
+                        val = _sanitize_cell(row[group_idx] if group_idx < len(row) else "") or "(trống)"
+                        counter[val] += 1
+                    top_groups = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_GROUP_BY_BUCKETS]
+                    group_counts = dict(top_groups)
+
+                sliced = matched[params.offset : params.offset + params.limit]
+                projected_rows = [
+                    {col: _sanitize_cell(row[idx] if idx < len(row) else "") for col, idx in out_indices}
+                    for row in sliced
+                ]
+
+                # Enforce MAX_TABLE_OUTPUT_CHARS consistently on shown_rows and returned rows.
+                title = meta.title if meta is not None else norm_doc_id
+                candidate = TableQueryResult(
+                    workspace_id=valid_ws,
+                    doc_id=norm_doc_id,
+                    content_sha256=manifest.active_sha256,
+                    headers=headers,
+                    total_rows=len(raw_rows),
+                    matched_rows=len(matched),
+                    offset=params.offset,
+                    shown_rows=len(projected_rows),
+                    group_counts=group_counts,
+                    rows=projected_rows,
+                    sheet_name=str(selected_sheet.get("name", "")) or None,
+                    title=title,
+                    version=version,
+                    doc_type=manifest.doc_type,
+                )
+                _, kept_rows = _fit_rows_to_budget(candidate, group_by=params.group_by)
+                result = candidate.model_copy(update={"rows": kept_rows, "shown_rows": len(kept_rows)})
+            except TableQuerySchemaError as exc:
+                duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+                logger.warning(
+                    "Table query schema error (ws=%s, doc_id=%s, duration_ms=%.2f): %s",
+                    span_meta["workspace_id"],
+                    span_meta["doc_id"],
+                    duration_ms,
+                    exc,
+                    extra={
+                        "workspace_id": span_meta["workspace_id"],
+                        "doc_id": span_meta["doc_id"],
+                        "duration_ms": duration_ms,
+                        "error_type": "TableQuerySchemaError",
+                    },
+                )
+                update_langfuse_observation(
+                    lf_obs,
+                    level="WARNING",
+                    status_message=str(exc),
+                    metadata={**span_meta, "duration_ms": duration_ms, "error_type": "TableQuerySchemaError"},
+                )
+                raise
+            except ValueError as exc:
+                duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+                logger.warning(
+                    "Table query validation error (ws=%s, doc_id=%s, duration_ms=%.2f): %s",
+                    span_meta["workspace_id"],
+                    span_meta["doc_id"],
+                    duration_ms,
+                    exc,
+                    extra={
+                        "workspace_id": span_meta["workspace_id"],
+                        "doc_id": span_meta["doc_id"],
+                        "duration_ms": duration_ms,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                update_langfuse_observation(
+                    lf_obs,
+                    level="WARNING",
+                    status_message=str(exc),
+                    metadata={**span_meta, "duration_ms": duration_ms, "error_type": type(exc).__name__},
+                )
+                raise
+
+            duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+            logger.info(
+                "Table query completed (ws=%s, doc_id=%s, cache_hit=%s, legacy_fallback=%s, "
+                "total_rows=%d, matched_rows=%d, shown_rows=%d, duration_ms=%.2f)",
+                result.workspace_id,
+                result.doc_id,
+                cache_hit,
+                legacy_fallback,
+                result.total_rows,
+                result.matched_rows,
+                result.shown_rows,
+                duration_ms,
+                extra={
+                    "workspace_id": result.workspace_id,
+                    "doc_id": result.doc_id,
+                    "version": result.version,
+                    "sheet_name": result.sheet_name,
+                    "cache_hit": cache_hit,
+                    "legacy_fallback": legacy_fallback,
+                    "total_rows": result.total_rows,
+                    "matched_rows": result.matched_rows,
+                    "shown_rows": result.shown_rows,
+                    "duration_ms": duration_ms,
+                },
+            )
+            update_langfuse_observation(
+                lf_obs,
+                output={
+                    "total_rows": result.total_rows,
+                    "matched_rows": result.matched_rows,
+                    "shown_rows": result.shown_rows,
+                    "cache_hit": cache_hit,
+                    "legacy_fallback": legacy_fallback,
+                },
+                metadata={
+                    **span_meta,
+                    "version": result.version,
+                    "sheet_name": result.sheet_name,
+                    "cache_hit": cache_hit,
+                    "legacy_fallback": legacy_fallback,
+                    "duration_ms": duration_ms,
+                },
+            )
+            return result

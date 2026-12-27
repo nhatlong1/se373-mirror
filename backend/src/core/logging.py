@@ -7,7 +7,8 @@ import json
 import logging
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -31,6 +32,32 @@ def with_current_context[T](
         return ctx.run(fn, *args, **kwargs)
 
     return _wrapped
+
+
+@contextmanager
+def bind_workspace_context(
+    workspace_id: str | None,
+    request: Any | None = None,
+) -> Generator[str | None, None, None]:
+    """Bind a validated workspace_id to workspace_id_var and request.state.workspace_id.
+
+    Resets workspace_id_var cleanly on exit while preserving request.state.workspace_id so
+    AccessLogMiddleware can emit the resolved tenant on the HTTP access log.
+    """
+    cleaned = workspace_id.strip() if isinstance(workspace_id, str) else ""
+    bound = cleaned or None
+    if request is not None and bound is not None:
+        state = getattr(request, "state", None)
+        if isinstance(state, dict):
+            state["workspace_id"] = bound
+        elif state is not None:
+            state.workspace_id = bound
+
+    token = workspace_id_var.set(bound)
+    try:
+        yield bound
+    finally:
+        workspace_id_var.reset(token)
 
 
 # Re-entrancy guard preventing recursive logging loops during PII redaction
