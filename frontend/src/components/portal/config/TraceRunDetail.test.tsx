@@ -599,4 +599,93 @@ describe("TraceRunDetail — observability parity", () => {
     expect(screen.queryByText("Langfuse Trace ID:")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Mở trên Langfuse/i })).not.toBeInTheDocument();
   });
+
+  it("renders a visible compaction summary when compaction succeeds and keeps raw JSON in technical details", () => {
+    const compactedDetail: Detail = {
+      ...detail,
+      memory: { history_turns: 20 },
+      compaction: {
+        compacted: true,
+        turn: 12,
+        messages_before: 24,
+        messages_after: 8,
+        latency_ms: 356.7,
+        summary: "Khách đã xác minh đơn #DH-8821 và hỏi giờ giao hàng.",
+      },
+    };
+
+    render(<TraceRunDetail detail={compactedDetail} />);
+
+    expect(screen.getByText("Bộ nhớ, ticket, xác nhận")).toBeInTheDocument();
+    expect(screen.getByText("Đã nén ngữ cảnh")).toBeInTheDocument();
+    expect(screen.getByText(/24 → 8 tin nhắn/)).toBeInTheDocument();
+    expect(screen.getByText(/Lượt 12/)).toBeInTheDocument();
+    expect(screen.getByText(/Độ trễ: 357 ms/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Khách đã xác minh đơn #DH-8821 và hỏi giờ giao hàng\./)
+    ).toBeInTheDocument();
+
+    // Raw compaction JSON stays collapsed until Chi tiết kỹ thuật is expanded
+    expect(screen.queryByText("Tóm tắt ngữ cảnh")).not.toBeInTheDocument();
+    const techToggle = screen.getByRole("button", { name: /Chi tiết kỹ thuật/i });
+    fireEvent.click(techToggle);
+    expect(screen.getByText("Tóm tắt ngữ cảnh")).toBeInTheDocument();
+    expect(screen.getByText(/"messages_after": 8/)).toBeInTheDocument();
+  });
+
+  it("renders an inline warning notice for rejected compaction on degraded runs", () => {
+    const rejectedDetail: Detail = {
+      ...detail,
+      summary: { ...detail.summary, status: "degraded" },
+      memory: { history_turns: 24 },
+      compaction: {
+        compacted: false,
+        rejected: "Tóm tắt bỏ sót thông tin đơn hàng đã xác minh (#DH-8821). Giữ nguyên toàn bộ lịch sử hội thoại.",
+        messages_before: 24,
+        latency_ms: 412,
+      },
+    };
+
+    render(<TraceRunDetail detail={rejectedDetail} />);
+
+    expect(screen.getByText("Suy giảm")).toBeInTheDocument();
+    expect(screen.getByText("Từ chối nén ngữ cảnh")).toBeInTheDocument();
+    expect(screen.getByText(/24 tin nhắn trước · Độ trễ: 412 ms/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Tóm tắt bỏ sót thông tin đơn hàng đã xác minh \(#DH-8821\)\. Giữ nguyên toàn bộ lịch sử hội thoại\./
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Tóm tắt ngữ cảnh")).not.toBeInTheDocument();
+  });
+
+  it("renders a neutral status pill for partial or legacy compaction payloads without NaN or runtime errors", () => {
+    const { container, rerender } = render(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          compaction: {
+            turn: Number.NaN,
+            messages_before: null,
+            messages_after: undefined,
+            latency_ms: Number.NaN,
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByText("Chưa nén ngữ cảnh")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("NaN");
+
+    rerender(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          compaction: {},
+        }}
+      />
+    );
+    expect(screen.getByText("Chưa nén ngữ cảnh")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("NaN");
+  });
 });

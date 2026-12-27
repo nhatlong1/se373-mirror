@@ -5,6 +5,7 @@ import { Check, Copy, ExternalLink } from "lucide-react";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { TRACE_FLAG_LABELS } from "@/config/labels";
 import {
+  TraceCompactionInfo,
   TraceFastPath,
   TraceFlag,
   TraceNode,
@@ -141,6 +142,81 @@ function formatFastPathBadge(fastPath?: TraceFastPath | null): { text: string; t
 function formatCallLatency(ms?: number | null): string {
   if (ms === null || ms === undefined || Number.isNaN(ms)) return "—";
   return `${formatNumber(Math.round(ms))} ms`;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function CompactionSummaryBlock({ compaction }: { compaction: TraceCompactionInfo }) {
+  const rejectedReason = typeof compaction.rejected === "string" ? compaction.rejected.trim() : "";
+  const isRejected = rejectedReason.length > 0 || compaction.rejected === true;
+  const isCompacted = compaction.compacted === true;
+  const summaryPreview = typeof compaction.summary === "string" ? compaction.summary.trim() : "";
+
+  const hasBefore = isFiniteNumber(compaction.messages_before);
+  const hasAfter = isFiniteNumber(compaction.messages_after);
+  const hasTurn = isFiniteNumber(compaction.turn);
+  const hasLatency = isFiniteNumber(compaction.latency_ms);
+
+  const metaParts: string[] = [];
+  if (hasBefore && hasAfter) {
+    metaParts.push(`${formatNumber(compaction.messages_before)} → ${formatNumber(compaction.messages_after)} tin nhắn`);
+  } else if (hasBefore) {
+    metaParts.push(`${formatNumber(compaction.messages_before)} tin nhắn trước`);
+  } else if (hasAfter) {
+    metaParts.push(`${formatNumber(compaction.messages_after)} tin nhắn sau`);
+  }
+  if (hasTurn) {
+    metaParts.push(`Lượt ${formatNumber(compaction.turn)}`);
+  }
+  if (hasLatency) {
+    metaParts.push(`Độ trễ: ${formatCallLatency(compaction.latency_ms)}`);
+  }
+
+  if (isRejected) {
+    return (
+      <Notice kind="warning">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill state="warn" label="Từ chối nén ngữ cảnh" />
+            {metaParts.length > 0 && (
+              <span className="text-xs text-ink-soft tabular-nums">{metaParts.join(" · ")}</span>
+            )}
+          </div>
+          <p className="text-xs text-ink break-words">
+            <strong className="font-semibold">Lý do:</strong>{" "}
+            {rejectedReason || "Nén ngữ cảnh bị từ chối."}
+          </p>
+        </div>
+      </Notice>
+    );
+  }
+
+  if (isCompacted) {
+    return (
+      <div className="rounded-lg border border-edgeHair bg-surface-subtle/60 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill state="ok" label="Đã nén ngữ cảnh" />
+          {metaParts.length > 0 && (
+            <span className="text-ink-soft tabular-nums">{metaParts.join(" · ")}</span>
+          )}
+        </div>
+        {summaryPreview && (
+          <p className="mt-1.5 text-xs text-ink-soft break-words line-clamp-3">
+            <strong className="font-semibold text-ink">Tóm tắt:</strong> {summaryPreview}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+      <StatusPill state="na" label="Chưa nén ngữ cảnh" />
+      {metaParts.length > 0 && <span className="tabular-nums">{metaParts.join(" · ")}</span>}
+    </div>
+  );
 }
 
 export { TRACE_FLAG_LABELS };
@@ -1012,6 +1088,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
                 <b className="text-ink">Bộ nhớ hội thoại:</b> nạp {detail.memory.history_turns ?? 0} tin nhắn trước
               </div>
             )}
+            {detail.compaction && <CompactionSummaryBlock compaction={detail.compaction} />}
             {(detail.compaction || detail.ticket_branch.length > 0 || detail.money_guard || detail.confirmations.length > 0) && (
               <TechnicalDetailsDisclosure>
                 <div className="grid md:grid-cols-2 gap-2">
