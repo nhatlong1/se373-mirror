@@ -24,7 +24,7 @@ function formatTurnTime(iso?: string | null): string | null {
  * Collapsible, lazy-loaded conversation transcript for a staff review or support ticket.
  * Fetches up to the latest 20 customer and AI turns on first expand.
  */
-export function ConversationContextPanel({
+export const ConversationContextPanel = React.memo(function ConversationContextPanel({
   workspaceId,
   sessionId,
   className,
@@ -213,4 +213,4 @@ export function ConversationContextPanel({
       )}
     </div>
   );
-}
+});
