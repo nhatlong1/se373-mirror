@@ -42,8 +42,6 @@ from observability.storage import (
 )
 from observability.trace_writer import (
     flush_trace_writer,
-    get_trace_writer,
-    set_trace_writer_sync_mode,
     shutdown_trace_writer,
     submit_trace_task,
     sync_trace_writes,
@@ -73,7 +71,6 @@ __all__ = [
     "get_langfuse_client",
     "get_langfuse_status",
     "get_trace_handler",
-    "get_trace_writer",
     "get_workspace_traces",
     "is_langfuse_configured",
     "iter_workspace_traces_jsonl",
@@ -91,7 +88,6 @@ __all__ = [
     "sanitize_trace_payload",
     "save_run_trace",
     "set_langfuse_auth_verified",
-    "set_trace_writer_sync_mode",
     "shutdown_trace_writer",
     "submit_trace_task",
     "sync_trace_writes",

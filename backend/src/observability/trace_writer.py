@@ -143,11 +143,6 @@ class ManagedTraceWriter:
 _default_writer = ManagedTraceWriter()
 
 
-def get_trace_writer() -> ManagedTraceWriter:
-    """Return the process-wide managed background trace writer."""
-    return _default_writer
-
-
 def submit_trace_task(
     fn: Callable[..., Any],
     *args: Any,
@@ -166,11 +161,6 @@ def flush_trace_writer(timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> boo
 def shutdown_trace_writer(timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
     """Drain queued local trace writes and shut down the managed worker pool."""
     return _default_writer.shutdown(timeout=timeout)
-
-
-def set_trace_writer_sync_mode(enabled: bool) -> None:
-    """Enable or disable synchronous execution mode on the managed trace writer."""
-    _default_writer.set_sync_mode(enabled)
 
 
 @contextmanager
