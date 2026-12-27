@@ -466,6 +466,32 @@ class Settings(BaseSchema):
         description="Maximum seconds to wait for in-flight Messenger jobs to drain during graceful shutdown.",
     )
 
+    # Readiness probes and Langfuse telemetry recovery
+    readiness_probe_timeout_seconds: float = Field(
+        default=1.5,
+        gt=0.0,
+        le=10.0,
+        description="Per-dependency network/IO timeout in seconds for /health/ready datastore probes.",
+    )
+    readiness_cache_ttl_seconds: float = Field(
+        default=5.0,
+        ge=0.0,
+        le=300.0,
+        description="TTL in seconds for caching /health/ready datastore probe results.",
+    )
+    langfuse_recovery_initial_backoff_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        le=300.0,
+        description="Initial backoff interval in seconds for background Langfuse auth recovery retries.",
+    )
+    langfuse_recovery_max_backoff_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        le=3600.0,
+        description="Maximum backoff interval in seconds for background Langfuse auth recovery retries.",
+    )
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _validate_log_level(cls, value: object) -> object:
@@ -736,6 +762,12 @@ def load_settings() -> Settings:
         "messenger_queue_claim_idle_ms": _env("MESSENGER_QUEUE_CLAIM_IDLE_MS", allow_empty=True),
         "messenger_queue_block_ms": _env("MESSENGER_QUEUE_BLOCK_MS", allow_empty=True),
         "messenger_queue_drain_timeout_seconds": _env("MESSENGER_QUEUE_DRAIN_TIMEOUT_SECONDS", allow_empty=True),
+        "readiness_probe_timeout_seconds": _env("READINESS_PROBE_TIMEOUT_SECONDS", allow_empty=True),
+        "readiness_cache_ttl_seconds": _env("READINESS_CACHE_TTL_SECONDS", allow_empty=True),
+        "langfuse_recovery_initial_backoff_seconds": _env(
+            "LANGFUSE_RECOVERY_INITIAL_BACKOFF_SECONDS", allow_empty=True
+        ),
+        "langfuse_recovery_max_backoff_seconds": _env("LANGFUSE_RECOVERY_MAX_BACKOFF_SECONDS", allow_empty=True),
     }
     return Settings(**{key: value for key, value in values.items() if value is not None})
 

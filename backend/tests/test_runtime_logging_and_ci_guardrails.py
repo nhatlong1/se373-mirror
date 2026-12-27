@@ -682,3 +682,163 @@ async def test_ingest_directory_logs_child_task_exceptions_and_reports_failed(
     assert terminal_event.status == OperationStatus.FAILED
     assert terminal_event.error is not None
     assert any(handle.op_id in r.getMessage() and "boom.md" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def test_ci_guardrails_flags_stackless_debug_info_non_logger_receivers_and_discarded_tasks(tmp_path: Path):
+    mod = _load_guardrail_module()
+
+    # Stackless logger.debug and logger.info in broad except blocks -> fail
+    stackless_debug_info = tmp_path / "stackless_debug_info.py"
+    stackless_debug_info.write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def f():\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception as exc:\n"
+        "        logger.debug('debug failed: %s', exc)\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception as exc:\n"
+        "        logger.info('info failed: %s', exc)\n",
+        encoding="utf-8",
+    )
+    debug_info_findings = mod.check_broad_except_file(stackless_debug_info, root=tmp_path)
+    assert len(debug_info_findings) == 2
+    assert all("without stack trace" in f.message for f in debug_info_findings)
+
+    # debug/info with exc_info=True or justified pragma -> pass
+    good_debug_info = tmp_path / "good_debug_info.py"
+    good_debug_info.write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def f():\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception as exc:\n"
+        "        logger.debug('debug failed: %s', exc, exc_info=True)\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception as exc:\n"
+        "        logger.info('info failed: %s', exc)  # logging-guardrail: ignore[broad-except]: intentional\n",
+        encoding="utf-8",
+    )
+    assert mod.check_broad_except_file(good_debug_info, root=tmp_path) == []
+
+    # Non-logger receivers containing substring "log" (e.g. catalog.info, blog.warning) -> rejected
+    fake_logger_dir = tmp_path / "fake_logger_case"
+    fake_logger_dir.mkdir()
+    fake_logger_file = fake_logger_dir / "catalog_service.py"
+    fake_logger_file.write_text(
+        "class Catalog:\n"
+        "    def info(self, msg):\n"
+        "        return msg\n"
+        "catalog = Catalog()\n"
+        "def run():\n"
+        "    try:\n"
+        "        return catalog.info('hello')\n"
+        "    except Exception:\n"
+        "        catalog.info('not a logger')\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    fake_report = mod.audit_coverage(fake_logger_dir)
+    assert fake_report.logged_runtime == 0
+    assert fake_report.unlogged_modules == ("catalog_service.py",)
+    fake_findings = mod.check_broad_except_file(fake_logger_file, root=fake_logger_dir)
+    assert len(fake_findings) == 1
+    assert "neither logs nor re-raises" in fake_findings[0].message
+
+    # Explicit logger receivers (logger, _logger, log, logging, self.logger) -> accepted
+    real_logger_dir = tmp_path / "real_logger_case"
+    real_logger_dir.mkdir()
+    (real_logger_dir / "svc.py").write_text(
+        "class Svc:\n    def f(self):\n        self._logger.info('ok')\n",
+        encoding="utf-8",
+    )
+    assert mod.audit_coverage(real_logger_dir).logged_runtime == 1
+
+    # Discarded asyncio.create_task and executor.submit (bare expr and _ =) -> fail
+    bad_tasks = tmp_path / "bad_tasks.py"
+    bad_tasks.write_text(
+        "import asyncio\n"
+        "async def run(coro, executor, fn):\n"
+        "    asyncio.create_task(coro)\n"
+        "    _ = asyncio.create_task(coro)\n"
+        "    executor.submit(fn)\n"
+        "    _ = executor.submit(fn)\n"
+        "    asyncio.create_task(coro)  # logging-guardrail: ignore[discarded-task]\n",
+        encoding="utf-8",
+    )
+    task_findings = mod.check_discarded_task_file(bad_tasks, root=tmp_path)
+    assert len(task_findings) == 5
+
+    # Assigned tasks/futures and justified opt-out pragmas -> pass
+    good_tasks = tmp_path / "good_tasks.py"
+    good_tasks.write_text(
+        "import asyncio\n"
+        "async def run(coro, executor, fn):\n"
+        "    task = asyncio.create_task(coro)\n"
+        "    future = executor.submit(fn)\n"
+        "    asyncio.create_task(coro)  # logging-guardrail: ignore[discarded-task]: fire-and-forget metric\n"
+        "    executor.submit(fn)  # logging-guardrail: ignore[discarded-task]: internal handler logs errors\n"
+        "    return task, future\n",
+        encoding="utf-8",
+    )
+    assert mod.check_discarded_task_file(good_tasks, root=tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_workspace_provisioner_deprovision_deletes_qdrant_collection_and_logs_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    from services.workspace_provisioning import WorkspaceProvisioner
+
+    ws_root = tmp_path / "workspaces"
+    ws_root.mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_root))
+    ws_id = "tenant-deprov-qdrant"
+    (ws_root / ws_id).mkdir()
+
+    # 1. Happy path: calls VectorStore.delete_collection and closes client
+    mock_store = MagicMock()
+    mock_store.delete_collection.return_value = True
+    with patch("services.knowledge.vector_store.VectorStore", return_value=mock_store) as mock_cls:
+        await WorkspaceProvisioner().deprovision(ws_id)
+    mock_cls.assert_called_once_with()
+    mock_store.delete_collection.assert_called_once_with(ws_id)
+    mock_store.close.assert_called_once_with()
+    assert not (ws_root / ws_id).exists()
+
+    # 2. Runtime Qdrant failure: best-effort (no raise), closes client, logs WARNING with exc_info
+    failing_store = MagicMock()
+    failing_store.delete_collection.side_effect = RuntimeError("qdrant unreachable")
+    with (
+        patch("services.knowledge.vector_store.VectorStore", return_value=failing_store),
+        caplog.at_level(logging.WARNING, logger="services.workspace_provisioning"),
+    ):
+        caplog.clear()
+        await WorkspaceProvisioner().deprovision(ws_id)
+    failing_store.delete_collection.assert_called_once_with(ws_id)
+    failing_store.close.assert_called_once_with()
+    assert any(
+        r.levelno == logging.WARNING
+        and "Qdrant cleanup failed" in r.getMessage()
+        and ws_id in r.getMessage()
+        and r.exc_info
+        for r in caplog.records
+    )
+
+    # 3. Unconfigured Qdrant (ValueError from VectorStore.__init__): quiet at WARNING level
+    with (
+        patch(
+            "services.knowledge.vector_store.VectorStore",
+            side_effect=ValueError("Qdrant URL and API key must be provided."),
+        ),
+        caplog.at_level(logging.WARNING, logger="services.workspace_provisioning"),
+    ):
+        caplog.clear()
+        await WorkspaceProvisioner().deprovision(ws_id)
+    assert caplog.records == []

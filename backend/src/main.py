@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn
 from fastapi import FastAPI
@@ -60,6 +60,7 @@ from observability.langfuse_client import (  # noqa: E402
     begin_langfuse_auth_check,
     complete_langfuse_auth_check,
     record_langfuse_startup_auth_failure,
+    run_langfuse_recovery_loop,
     verify_langfuse_auth,
 )
 from observability.langfuse_client import (  # noqa: E402
@@ -68,6 +69,7 @@ from observability.langfuse_client import (  # noqa: E402
 from observability.langfuse_client import (  # noqa: E402
     verify_langfuse_auth as _default_verify_langfuse_auth,
 )
+from observability.readiness import build_default_readiness_registry  # noqa: E402
 from observability.trace_writer import shutdown_trace_writer  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -107,6 +109,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.messenger_queue = await start_messenger_queue()
     sse_delivery_worker = get_sse_delivery_worker()
     sse_delivery_worker.start()
+    app.state.workers_started = True
+    if getattr(app.state, "readiness_registry", None) is None:
+        app.state.readiness_registry = build_default_readiness_registry(
+            settings,
+            knowledge_service=knowledge_service,
+        )
     auth_generation = begin_langfuse_auth_check()
     try:
         if verify_langfuse_auth is _default_verify_langfuse_auth:
@@ -119,10 +127,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         record_langfuse_startup_auth_failure(exc, generation=auth_generation)
     else:
         complete_langfuse_auth_check(auth_verified, generation=auth_generation)
+    langfuse_recovery_stop = asyncio.Event()
+    langfuse_recovery_task = asyncio.create_task(
+        run_langfuse_recovery_loop(
+            stop_event=langfuse_recovery_stop,
+            initial_backoff_seconds=settings.langfuse_recovery_initial_backoff_seconds,
+            max_backoff_seconds=settings.langfuse_recovery_max_backoff_seconds,
+            auth_timeout_seconds=STARTUP_AUTH_TIMEOUT_SECONDS,
+            verify_fn=verify_langfuse_auth,
+        ),
+        name="langfuse-auth-recovery",
+    )
     try:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
+        app.state.workers_started = False
+        langfuse_recovery_stop.set()
+        langfuse_recovery_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await langfuse_recovery_task
         try:
             await stop_messenger_queue()
         except Exception as exc:  # continue shutdown even if queue drain fails

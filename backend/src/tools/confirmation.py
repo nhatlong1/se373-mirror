@@ -44,6 +44,7 @@ from pydantic import BaseModel
 
 from memory.sanitizer import sanitize_text
 from memory.thread import build_write_gate_thread_id
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import propagate_config
 from security.sealed import SealBroken, seal, unseal
 from tools.result import ToolResult, ToolStatus, tool_result
@@ -682,6 +683,8 @@ class ConfirmationGate:
         *,
         callbacks: Any = None,
         config: RunnableConfig | Mapping[str, Any] | None = None,
+        action_id: str | None = None,
+        tool_name: str | None = None,
     ) -> dict[str, Any]:
         # Giá trị resume được LangGraph lưu vào checkpoint nên tin nhắn phải che trước.
         decision = {
@@ -690,11 +693,63 @@ class ConfirmationGate:
             "run_id": ctx.run_id,
             "customer_message": _mask_message(ctx.customer_message),
         }
-        return self._graph.invoke(
-            Command(resume=decision),
-            self._config(ctx, callbacks=callbacks, config=config),
-            durability="sync",
-        )
+        trace_cb = config if config is not None else callbacks
+        with langfuse_observation(
+            "bizcare.confirmation.resume",
+            as_type="span",
+            input={
+                "action_id": action_id,
+                "tool_name": tool_name,
+                "verdict": verdict,
+                "turn_id": ctx.turn_id,
+                "customer_message": ctx.customer_message,
+            },
+            metadata={
+                "workspace_id": ctx.workspace_id,
+                "conversation_id": ctx.conversation_id,
+                "run_id": ctx.run_id,
+                "action_id": action_id,
+                "tool_name": tool_name,
+                "verdict": verdict,
+            },
+            trace_callback=trace_cb,
+        ) as obs:
+            try:
+                values = self._graph.invoke(
+                    Command(resume=decision),
+                    self._config(ctx, callbacks=callbacks, config=config),
+                    durability="sync",
+                )
+            except Exception as exc:
+                update_langfuse_observation(
+                    obs,
+                    level="ERROR",
+                    status_message=type(exc).__name__,
+                )
+                raise
+            resolved_action_id = action_id or values.get("action_id")
+            resolved_tool_name = tool_name or values.get("tool_name")
+            stored = self.store.get(resolved_action_id) if resolved_action_id else None
+            status = stored.status if stored is not None else None
+            closed = status in {"executed", "failed", "rejected", "superseded", "expired"}
+            update_langfuse_observation(
+                obs,
+                output={
+                    "action_id": resolved_action_id,
+                    "tool_name": resolved_tool_name,
+                    "verdict": verdict,
+                    "status": status,
+                    "closed": closed,
+                },
+                metadata={
+                    "action_id": resolved_action_id,
+                    "tool_name": resolved_tool_name,
+                    "verdict": verdict,
+                    "status": status,
+                    "closed": closed,
+                },
+            )
+            return values
 
     def _paused(self, ctx: TurnContext) -> tuple[PendingAction, dict | None] | None:
         """The proposal paused waiting for the customer + its raw part (None if the sealed data cannot be opened)."""
@@ -732,13 +787,61 @@ class ConfirmationGate:
             return None
         action, request = paused
         if request is None or self._is_stale(action, request):
-            logger.warning(
-                "Pending write proposal expired before confirmation (action_id=%s, workspace_id=%s, tool=%s)",
-                action.action_id,
-                action.workspace_id,
-                action.tool_name,
-            )
-            self._resume(ctx, "expired", callbacks=callbacks, config=config)
+            trace_cb = config if config is not None else callbacks
+            with langfuse_observation(
+                "bizcare.confirmation.expire",
+                as_type="span",
+                input={
+                    "action_id": action.action_id,
+                    "tool_name": action.tool_name,
+                    "seal_broken": request is None,
+                },
+                metadata={
+                    "workspace_id": ctx.workspace_id,
+                    "conversation_id": ctx.conversation_id,
+                    "run_id": ctx.run_id,
+                    "action_id": action.action_id,
+                    "tool_name": action.tool_name,
+                    "verdict": "expired",
+                },
+                trace_callback=trace_cb,
+            ) as obs:
+                logger.warning(
+                    "Pending write proposal expired before confirmation (action_id=%s, workspace_id=%s, tool=%s)",
+                    action.action_id,
+                    action.workspace_id,
+                    action.tool_name,
+                )
+                self._resume(
+                    ctx,
+                    "expired",
+                    callbacks=callbacks,
+                    config=config,
+                    action_id=action.action_id,
+                    tool_name=action.tool_name,
+                )
+                closed_action = self.store.get(action.action_id)
+                status = closed_action.status if closed_action is not None else "expired"
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "action_id": action.action_id,
+                        "tool_name": action.tool_name,
+                        "verdict": "expired",
+                        "status": status,
+                        "closed": True,
+                    },
+                    metadata={
+                        "action_id": action.action_id,
+                        "tool_name": action.tool_name,
+                        "verdict": "expired",
+                        "status": status,
+                        "closed": True,
+                        "seal_broken": request is None,
+                    },
+                    level="WARNING",
+                    status_message="proposal_expired",
+                )
             return None
         return PendingWrite(action, request["args"], request["summary"])
 
@@ -762,8 +865,53 @@ class ConfirmationGate:
             customer_message=reason or ctx.customer_message,
             run_id=ctx.run_id,
         )
-        self._resume(resume_ctx, "superseded", callbacks=callbacks, config=config)
-        return self.store.get(action.action_id)
+        trace_cb = config if config is not None else callbacks
+        with langfuse_observation(
+            "bizcare.confirmation.disarm",
+            as_type="span",
+            input={
+                "action_id": action.action_id,
+                "tool_name": action.tool_name,
+                "reason": reason or ctx.customer_message,
+            },
+            metadata={
+                "workspace_id": ctx.workspace_id,
+                "conversation_id": ctx.conversation_id,
+                "run_id": ctx.run_id,
+                "action_id": action.action_id,
+                "tool_name": action.tool_name,
+                "verdict": "superseded",
+            },
+            trace_callback=trace_cb,
+        ) as obs:
+            self._resume(
+                resume_ctx,
+                "superseded",
+                callbacks=callbacks,
+                config=config,
+                action_id=action.action_id,
+                tool_name=action.tool_name,
+            )
+            closed_action = self.store.get(action.action_id)
+            status = closed_action.status if closed_action is not None else "superseded"
+            update_langfuse_observation(
+                obs,
+                output={
+                    "action_id": action.action_id,
+                    "tool_name": action.tool_name,
+                    "verdict": "superseded",
+                    "status": status,
+                    "closed": True,
+                },
+                metadata={
+                    "action_id": action.action_id,
+                    "tool_name": action.tool_name,
+                    "verdict": "superseded",
+                    "status": status,
+                    "closed": True,
+                },
+            )
+            return closed_action
 
     def propose(
         self,
@@ -777,41 +925,90 @@ class ConfirmationGate:
         config: RunnableConfig | Mapping[str, Any] | None = None,
     ) -> PendingWrite:
         """Store the proposal, then let the graph run to the stop point. A new proposal replaces the pending one."""
-        paused = self._paused(ctx)
-        if paused is not None:
-            self.store.save(paused[0].model_copy(update={"status": "superseded"}))
-        action = PendingAction(
-            action_id=new_action_id(),
-            workspace_id=ctx.workspace_id,
-            conversation_id=ctx.conversation_id,
-            tool_name=tool_name,
-            args=mask_args(args),
-            summary=mask_text(summary),
-            preview=preview,
-            proposed_turn=ctx.turn_id,
-            proposed_run_id=ctx.run_id,
-            proposed_at=self._clock(),
-        )
-        self.store.save(action)
-        self._graph.invoke(
-            {
-                "action_id": action.action_id,
+        trace_cb = config if config is not None else callbacks
+        with langfuse_observation(
+            "bizcare.confirmation.propose",
+            as_type="span",
+            input={
+                "workspace_id": ctx.workspace_id,
+                "conversation_id": ctx.conversation_id,
+                "turn_id": ctx.turn_id,
                 "tool_name": tool_name,
-                "sealed_request": seal({"args": args, "summary": summary}),
-                "decision": None,
-                "sealed_result": None,
+                "args": args,
+                "summary": summary,
             },
-            self._config(ctx, callbacks=callbacks, config=config),
-            durability="sync",
-        )
-        logger.info(
-            "Write confirmation proposed (action_id=%s, workspace_id=%s, tool=%s, turn=%d)",
-            action.action_id,
-            ctx.workspace_id,
-            tool_name,
-            ctx.turn_id,
-        )
-        return PendingWrite(action, args, summary)
+            metadata={
+                "workspace_id": ctx.workspace_id,
+                "conversation_id": ctx.conversation_id,
+                "run_id": ctx.run_id,
+                "turn_id": ctx.turn_id,
+                "tool_name": tool_name,
+            },
+            trace_callback=trace_cb,
+        ) as obs:
+            try:
+                paused = self._paused(ctx)
+                superseded_id: str | None = None
+                if paused is not None:
+                    superseded_id = paused[0].action_id
+                    self.store.save(paused[0].model_copy(update={"status": "superseded"}))
+                action = PendingAction(
+                    action_id=new_action_id(),
+                    workspace_id=ctx.workspace_id,
+                    conversation_id=ctx.conversation_id,
+                    tool_name=tool_name,
+                    args=mask_args(args),
+                    summary=mask_text(summary),
+                    preview=preview,
+                    proposed_turn=ctx.turn_id,
+                    proposed_run_id=ctx.run_id,
+                    proposed_at=self._clock(),
+                )
+                self.store.save(action)
+                self._graph.invoke(
+                    {
+                        "action_id": action.action_id,
+                        "tool_name": tool_name,
+                        "sealed_request": seal({"args": args, "summary": summary}),
+                        "decision": None,
+                        "sealed_result": None,
+                    },
+                    self._config(ctx, callbacks=callbacks, config=config),
+                    durability="sync",
+                )
+            except Exception as exc:
+                update_langfuse_observation(
+                    obs,
+                    level="ERROR",
+                    status_message=type(exc).__name__,
+                )
+                raise
+            logger.info(
+                "Write confirmation proposed (action_id=%s, workspace_id=%s, tool=%s, turn=%d)",
+                action.action_id,
+                ctx.workspace_id,
+                tool_name,
+                ctx.turn_id,
+            )
+            update_langfuse_observation(
+                obs,
+                output={
+                    "action_id": action.action_id,
+                    "tool_name": tool_name,
+                    "verdict": "proposed",
+                    "status": action.status,
+                    "closed": False,
+                },
+                metadata={
+                    "action_id": action.action_id,
+                    "tool_name": tool_name,
+                    "verdict": "proposed",
+                    "status": action.status,
+                    "closed": False,
+                    "superseded_action_id": superseded_id,
+                },
+            )
+            return PendingWrite(action, args, summary)
 
     def answer(
         self,
@@ -821,35 +1018,160 @@ class ConfirmationGate:
         config: RunnableConfig | Mapping[str, Any] | None = None,
     ) -> ReplyOutcome | None:
         """Handle the customer's message before the LLM runs. None: no write is pending."""
+        trace_cb = config if config is not None else callbacks
         recovered = self._recover(ctx, callbacks=callbacks, config=config)
         if recovered is not None:
+            with langfuse_observation(
+                "bizcare.confirmation.answer",
+                as_type="span",
+                input={
+                    "action_id": recovered.action.action_id,
+                    "tool_name": recovered.action.tool_name,
+                    "customer_message": ctx.customer_message,
+                },
+                metadata={
+                    "workspace_id": ctx.workspace_id,
+                    "conversation_id": ctx.conversation_id,
+                    "run_id": ctx.run_id,
+                    "action_id": recovered.action.action_id,
+                    "tool_name": recovered.action.tool_name,
+                    "verdict": recovered.verdict,
+                },
+                trace_callback=trace_cb,
+            ) as obs:
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "action_id": recovered.action.action_id,
+                        "tool_name": recovered.action.tool_name,
+                        "verdict": recovered.verdict,
+                        "status": recovered.action.status,
+                        "closed": True,
+                    },
+                    metadata={
+                        "action_id": recovered.action.action_id,
+                        "tool_name": recovered.action.tool_name,
+                        "verdict": recovered.verdict,
+                        "status": recovered.action.status,
+                        "closed": True,
+                    },
+                )
             return recovered
         paused = self._paused(ctx)
         if paused is None:
             return None
         action, request = paused
-        if request is None or self._is_stale(action, request):
-            logger.warning(
-                "Write confirmation rejected: proposal expired (action_id=%s, workspace_id=%s, tool=%s)",
-                action.action_id,
-                action.workspace_id,
-                action.tool_name,
+        with langfuse_observation(
+            "bizcare.confirmation.answer",
+            as_type="span",
+            input={
+                "action_id": action.action_id,
+                "tool_name": action.tool_name,
+                "customer_message": ctx.customer_message,
+            },
+            metadata={
+                "workspace_id": ctx.workspace_id,
+                "conversation_id": ctx.conversation_id,
+                "run_id": ctx.run_id,
+                "action_id": action.action_id,
+                "tool_name": action.tool_name,
+            },
+            trace_callback=trace_cb,
+        ) as obs:
+            if request is None or self._is_stale(action, request):
+                logger.warning(
+                    "Write confirmation rejected: proposal expired (action_id=%s, workspace_id=%s, tool=%s)",
+                    action.action_id,
+                    action.workspace_id,
+                    action.tool_name,
+                )
+                self._resume(
+                    ctx,
+                    "expired",
+                    callbacks=callbacks,
+                    config=config,
+                    action_id=action.action_id,
+                    tool_name=action.tool_name,
+                )
+                outcome = self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "action_id": outcome.action.action_id,
+                        "tool_name": outcome.action.tool_name,
+                        "verdict": "expired",
+                        "status": outcome.action.status,
+                        "closed": True,
+                    },
+                    metadata={
+                        "action_id": outcome.action.action_id,
+                        "tool_name": outcome.action.tool_name,
+                        "verdict": "expired",
+                        "status": outcome.action.status,
+                        "closed": True,
+                    },
+                    level="WARNING",
+                    status_message="proposal_expired",
+                )
+                return outcome
+            verdict = classify_confirmation(ctx.customer_message, action.tool_name)
+            if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
+                logger.debug(
+                    "Write confirmation verdict unclear; keeping gate paused (action_id=%s, workspace_id=%s, tool=%s)",
+                    action.action_id,
+                    action.workspace_id,
+                    action.tool_name,
+                )
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "action_id": action.action_id,
+                        "tool_name": action.tool_name,
+                        "verdict": "unclear",
+                        "status": action.status,
+                        "closed": False,
+                    },
+                    metadata={
+                        "action_id": action.action_id,
+                        "tool_name": action.tool_name,
+                        "verdict": "unclear",
+                        "status": action.status,
+                        "closed": False,
+                    },
+                )
+                return ReplyOutcome("unclear", action, summary=request["summary"])
+            values = self._resume(
+                ctx,
+                verdict,
+                callbacks=callbacks,
+                config=config,
+                action_id=action.action_id,
+                tool_name=action.tool_name,
             )
-            self._resume(ctx, "expired", callbacks=callbacks, config=config)
-            return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
-        verdict = classify_confirmation(ctx.customer_message, action.tool_name)
-        if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
-            logger.debug(
-                "Write confirmation verdict unclear; keeping gate paused (action_id=%s, workspace_id=%s, tool=%s)",
-                action.action_id,
-                action.workspace_id,
-                action.tool_name,
+            if verdict == "reject":
+                outcome = self._closed("reject", action, "declined", PROPOSAL_DECLINED)
+            else:
+                outcome = self._finished("confirm", action.action_id, values, request["args"])
+            update_langfuse_observation(
+                obs,
+                output={
+                    "action_id": outcome.action.action_id,
+                    "tool_name": outcome.action.tool_name,
+                    "verdict": outcome.verdict,
+                    "status": outcome.action.status,
+                    "closed": True,
+                    "tool_status": outcome.result.status if outcome.result is not None else None,
+                },
+                metadata={
+                    "action_id": outcome.action.action_id,
+                    "tool_name": outcome.action.tool_name,
+                    "verdict": outcome.verdict,
+                    "status": outcome.action.status,
+                    "closed": True,
+                    "tool_status": outcome.result.status if outcome.result is not None else None,
+                },
             )
-            return ReplyOutcome("unclear", action, summary=request["summary"])
-        values = self._resume(ctx, verdict, callbacks=callbacks, config=config)
-        if verdict == "reject":
-            return self._closed("reject", action, "declined", PROPOSAL_DECLINED)
-        return self._finished("confirm", action.action_id, values, request["args"])
+            return outcome
 
     def _closed(self, verdict: ReplyVerdict, action: PendingAction, status: ToolStatus, message: str) -> ReplyOutcome:
         """The proposal is closed without calling the API."""
