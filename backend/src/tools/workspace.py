@@ -196,6 +196,7 @@ def _offline_client() -> BusinessApiClient:
         "http://offline.invalid",
         max_retries=0,
         http_client=httpx.Client(base_url="http://offline.invalid", transport=httpx.MockTransport(refuse)),
+        async_http_client=httpx.AsyncClient(base_url="http://offline.invalid", transport=httpx.MockTransport(refuse)),
     )
 
 

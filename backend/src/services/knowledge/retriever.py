@@ -1,5 +1,6 @@
 """Knowledge base retriever supporting hybrid search and dense relevance gating."""
 
+import asyncio
 import logging
 import math
 import time
@@ -785,6 +786,54 @@ class KnowledgeRetriever:
             status=status,
             relevance_threshold=relevance_threshold,
             chunks=final_chunks,
+        )
+
+    async def aquery(
+        self,
+        workspace_id: str,
+        query_text: str,
+        top_k: int = 5,
+        relevance_threshold: float | None = None,
+        prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+        method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+        task: str = "search",
+        coalesce: bool = True,
+        max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+        doc_ids: list[str] | None = None,
+        trace_callback: Any = None,
+    ) -> KnowledgeQueryResult:
+        """Async non-blocking knowledge query offloading Qdrant and embedder I/O via asyncio.to_thread."""
+        return await asyncio.to_thread(
+            self.query,
+            workspace_id=workspace_id,
+            query_text=query_text,
+            top_k=top_k,
+            relevance_threshold=relevance_threshold,
+            prefetch_limit=prefetch_limit,
+            method=method,
+            task=task,
+            coalesce=coalesce,
+            max_chunks_per_doc=max_chunks_per_doc,
+            doc_ids=doc_ids,
+            trace_callback=trace_callback,
+        )
+
+    async def aread_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        start_chunk: int = 0,
+        limit: int = DEFAULT_READ_CHUNKS_LIMIT,
+        trace_callback: Any = None,
+    ) -> ChunkReadResult:
+        """Async non-blocking ordered chunk read offloading Qdrant I/O via asyncio.to_thread."""
+        return await asyncio.to_thread(
+            self.read_chunks,
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            start_chunk=start_chunk,
+            limit=limit,
+            trace_callback=trace_callback,
         )
 
     def read_chunks(
