@@ -454,4 +454,46 @@ describe("DashboardPanel readiness & telemetry status", () => {
     expect(await screen.findByText("Bộ xử lý & Chức năng")).toBeInTheDocument();
     expect(screen.queryByText(/Hệ thống đang ở trạng thái suy giảm/i)).not.toBeInTheDocument();
   });
+
+  it("shows worker warning pill and expanded SSE/Messenger grids when status is ok with worker anomalies", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.spyOn(portalConfigService, "getReadiness").mockResolvedValue({
+      ...READY_OK,
+      sse_delivery_worker: {
+        enqueued: 1240,
+        flushed: 1235,
+        dropped: 1,
+        batches_flushed: 180,
+        errors: 2,
+        pending: 4,
+        running: true,
+      },
+      messenger_queue: {
+        mode: "valkey",
+        running: true,
+        enqueued: 412,
+        succeeded: 403,
+        retried: 8,
+        dead_lettered: 3,
+        dropped: 0,
+        pending: 6,
+      },
+    });
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    const badgeButton = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Cảnh báo worker/i,
+    });
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("Cảnh báo worker nền");
+    expect(banner).toHaveTextContent(
+      "SSE delivery worker: 2 lỗi, 1 bị loại bỏ · Hàng đợi Messenger: 3 dead-letter"
+    );
+
+    fireEvent.click(badgeButton);
+    expect(within(banner).getByText("SSE delivery worker")).toBeInTheDocument();
+    expect(within(banner).getByText("Hàng đợi Messenger")).toBeInTheDocument();
+    expect(within(banner).getByText("Valkey")).toBeInTheDocument();
+  });
 });

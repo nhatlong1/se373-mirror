@@ -658,6 +658,54 @@ describe("TraceExplorerPanel", () => {
     expect(screen.queryByRole("button", { name: /Trạng thái hệ thống:/i })).not.toBeInTheDocument();
   });
 
+  it("renders worker warning pill and worker diagnostics in TraceExplorerPanel when queue has dead-lettered jobs", async () => {
+    const clientWithWorkerWarning: TraceExplorerClient = {
+      ...mockClient,
+      getReadiness: vi.fn().mockResolvedValue({
+        status: "ok",
+        version: "2.0.1",
+        timestamp: "2026-12-25T09:15:00Z",
+        telemetry: {
+          enabled: true,
+          auth_verified: true,
+          error_count: 0,
+          last_error: null,
+        },
+        sse_delivery_worker: {
+          enqueued: 50,
+          flushed: 50,
+          dropped: 0,
+          batches_flushed: 5,
+          errors: 0,
+          pending: 0,
+          running: true,
+        },
+        messenger_queue: {
+          mode: "valkey",
+          running: true,
+          enqueued: 20,
+          succeeded: 18,
+          retried: 1,
+          dead_lettered: 2,
+          dropped: 0,
+          pending: 0,
+        },
+      }),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={clientWithWorkerWarning} />);
+
+    const badgeButton = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Cảnh báo worker/i,
+    });
+    expect(await screen.findByText("Cảnh báo worker nền")).toBeInTheDocument();
+    expect(screen.getByText("Hàng đợi Messenger: 2 dead-letter")).toBeInTheDocument();
+
+    fireEvent.click(badgeButton);
+    expect(screen.getByText("SSE delivery worker")).toBeInTheDocument();
+    expect(screen.getByText("Hàng đợi Messenger")).toBeInTheDocument();
+  });
+
   it("loads the matching trace run automatically when initialRunId is provided", async () => {
     const getTrace = vi.fn().mockResolvedValue({
       summary: {

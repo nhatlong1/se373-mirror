@@ -468,6 +468,28 @@ export interface LangfuseTelemetryStatus {
   last_error: string | null;
 }
 
+export interface SseDeliveryWorkerStatus {
+  enqueued: number;
+  flushed: number;
+  dropped: number;
+  batches_flushed: number;
+  errors: number;
+  pending: number;
+  running: boolean;
+}
+
+export interface MessengerQueueStatus {
+  mode: string;
+  running: boolean;
+  enqueued: number;
+  succeeded: number;
+  retried: number;
+  dead_lettered: number;
+  dropped: number;
+  pending: number;
+  failed?: number;
+}
+
 export type ReadinessStatus = "ok" | "degraded";
 
 export interface ReadinessResponse {
@@ -475,4 +497,6 @@ export interface ReadinessResponse {
   version: string;
   timestamp: string;
   telemetry: LangfuseTelemetryStatus;
+  sse_delivery_worker?: SseDeliveryWorkerStatus | null;
+  messenger_queue?: MessengerQueueStatus | null;
 }
