@@ -536,7 +536,7 @@ describe("TraceRunDetail — observability parity", () => {
       configurable: true,
     });
 
-    const lfId = "0123456789abcdef0123456789abcdef";
+    const lfId = "0123456789abcdef0123456789abcdef"; // pragma: allowlist secret
     const lfUrl = `https://cloud.langfuse.com/project/proj-1/traces/${lfId}`;
     const detailWithLangfuse: Detail = {
       ...detail,
@@ -569,7 +569,7 @@ describe("TraceRunDetail — observability parity", () => {
   });
 
   it("hides external Langfuse link when langfuse_url is null or unsafe and preserves layout when absent", () => {
-    const lfId = "abcdef0123456789abcdef0123456789";
+    const lfId = "abcdef0123456789abcdef0123456789"; // pragma: allowlist secret
 
     const { rerender } = render(
       <TraceRunDetail
