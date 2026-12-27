@@ -330,6 +330,7 @@ def test_public_key_rotation_and_domain_removal_revoke_access(tmp_path, monkeypa
     ws_dir = tmp_path / "workspaces"
     shutil.copytree(DEFAULT_WORKSPACE_CONFIG_DIR / WS_FLORIST, ws_dir / WS_FLORIST)
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_dir))
+    monkeypatch.setenv("WIDGET_SECURITY_CACHE_TTL_SECONDS", "0")
 
     # 1. Bootstrap with original key
     boot = _bootstrap(WS_FLORIST, PK_FLORIST, "mocmien.vn")
@@ -458,3 +459,205 @@ def test_valid_end_to_end_widget_session_and_refresh():
     )
     assert refreshed["session_id"] == sid
     assert refreshed["session_token"] != expired.token
+
+
+def test_widget_security_ttl_cache_zero_syscalls_and_single_warning(tmp_path, monkeypatch, caplog):
+    """Hot-path auth calls within TTL perform zero filesystem syscalls and emit one warning."""
+    import logging
+    import os
+    import stat
+    from pathlib import Path
+
+    from core.config import DEFAULT_WORKSPACE_CONFIG_DIR
+    from services import widget_security
+
+    ws_dir = tmp_path / "workspaces"
+    shutil.copytree(DEFAULT_WORKSPACE_CONFIG_DIR / WS_FLORIST, ws_dir / WS_FLORIST)
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_dir))
+    monkeypatch.delenv(widget_security.WIDGET_SESSION_SECRET_ENV, raising=False)
+    monkeypatch.setenv("WIDGET_SECURITY_CACHE_TTL_SECONDS", "5")
+    widget_security.clear_widget_security_caches()
+
+    # Cold load: generates .widget_session.key (0o600) and reads widget.json
+    with caplog.at_level(logging.WARNING, logger="services.widget_security"):
+        caplog.clear()
+        initial_key = widget_security._get_widget_signing_key()
+        for _ in range(999):
+            assert widget_security._get_widget_signing_key() == initial_key
+
+    key_warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(key_warnings) == 1
+    assert "generated local widget signing key file" in key_warnings[0].getMessage()
+
+    key_path = Path(os.environ["CHECKPOINT_DIR"]) / widget_security.WIDGET_SESSION_KEY_FILE
+    assert key_path.is_file()
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    # Prime workspace config cache and issue token
+    cfg = widget_security.get_workspace_security_config(WS_FLORIST)
+    assert cfg is not None
+    issued = issue_widget_session_token(WS_FLORIST, cfg.public_key)
+
+    # Verify 1,000 hot-path token verifications perform zero filesystem operations
+    def _forbid_fs(*args, **kwargs):
+        raise AssertionError(f"Unexpected filesystem call on hot cache path: {args} {kwargs}")
+
+    with (
+        patch.object(Path, "stat", side_effect=_forbid_fs),
+        patch.object(Path, "is_file", side_effect=_forbid_fs),
+        patch.object(Path, "open", side_effect=_forbid_fs),
+        patch.object(Path, "read_text", side_effect=_forbid_fs),
+        patch.object(Path, "read_bytes", side_effect=_forbid_fs),
+        patch.object(Path, "resolve", side_effect=_forbid_fs),
+        patch("services.widget_security.os.open", side_effect=_forbid_fs),
+    ):
+        for _ in range(1000):
+            claims = widget_security.verify_widget_session_token(issued.token)
+            assert claims.workspace_id == WS_FLORIST
+            assert claims.session_id == issued.session_id
+
+
+def test_portal_write_through_invalidation_revokes_tokens_and_domains_immediately(tmp_path, monkeypatch):
+    """Portal rotate_public_key() and save_widget_config() invalidate cached entries immediately."""
+    from core.config import DEFAULT_WORKSPACE_CONFIG_DIR
+    from schemas.portal_config import WidgetConfigUpdate
+    from services import portal_settings
+
+    ws_dir = tmp_path / "workspaces"
+    shutil.copytree(DEFAULT_WORKSPACE_CONFIG_DIR / WS_FLORIST, ws_dir / WS_FLORIST)
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_dir))
+    monkeypatch.setenv("WIDGET_SECURITY_CACHE_TTL_SECONDS", "60")
+
+    # 1. Bootstrap with original key -> populates cache
+    boot = _bootstrap(WS_FLORIST, PK_FLORIST, "mocmien.vn")
+    old_token = boot["session_token"]
+    sid = boot["session_id"]
+
+    # Sanity check: token works from cache
+    assert (
+        client.get(
+            "/api/v1/chat/notifications",
+            params={"workspace_id": WS_FLORIST, "session_id": sid},
+            headers={HEADER_WIDGET_SESSION_TOKEN: old_token},
+        ).status_code
+        == 200
+    )
+
+    # 2. Rotate public key through portal_settings -> immediate invalidation despite 60s TTL
+    rotated = portal_settings.rotate_public_key(WS_FLORIST)
+    assert rotated.public_key != PK_FLORIST
+
+    assert (
+        client.get(
+            "/api/v1/chat/notifications",
+            params={"workspace_id": WS_FLORIST, "session_id": sid},
+            headers={HEADER_WIDGET_SESSION_TOKEN: old_token},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            "/api/v1/chat/widget-config",
+            params={"workspace_id": WS_FLORIST, "public_key": PK_FLORIST, "domain": "mocmien.vn"},
+        ).status_code
+        == 401
+    )
+
+    # 3. Bootstrap with new key succeeds, then remove mocmien.vn via save_widget_config -> immediate 403
+    boot_new = _bootstrap(WS_FLORIST, rotated.public_key, "mocmien.vn")
+    assert boot_new["session_token"]
+
+    portal_settings.save_widget_config(WS_FLORIST, WidgetConfigUpdate(allowed_domains=["localhost"]))
+    assert (
+        client.get(
+            "/api/v1/chat/widget-config",
+            params={"workspace_id": WS_FLORIST, "public_key": rotated.public_key, "domain": "mocmien.vn"},
+        ).status_code
+        == 403
+    )
+
+
+def test_out_of_band_edits_take_effect_after_ttl_expiry_and_workspace_hook(tmp_path, monkeypatch):
+    """Out-of-band edits to widget.json and .widget_session.key apply after TTL expires, or on invalidate_workspace."""
+    import os
+    from pathlib import Path
+
+    from core.config import DEFAULT_WORKSPACE_CONFIG_DIR
+    from services import widget_security
+    from tools.workspace import invalidate_workspace
+
+    ws_dir = tmp_path / "workspaces"
+    shutil.copytree(DEFAULT_WORKSPACE_CONFIG_DIR / WS_FLORIST, ws_dir / WS_FLORIST)
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_dir))
+    monkeypatch.delenv(widget_security.WIDGET_SESSION_SECRET_ENV, raising=False)
+    monkeypatch.setenv("WIDGET_SECURITY_CACHE_TTL_SECONDS", "5")
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(widget_security.time, "monotonic", lambda: fake_now[0])
+
+    # Load initial config and signing key
+    cfg_initial = widget_security.get_workspace_security_config(WS_FLORIST)
+    assert cfg_initial is not None
+    assert cfg_initial.public_key == PK_FLORIST
+    key_initial = widget_security._get_widget_signing_key()
+
+    # Edit widget.json and .widget_session.key out-of-band on disk
+    widget_path = ws_dir / WS_FLORIST / "widget.json"
+    widget_data = json.loads(widget_path.read_text(encoding="utf-8"))
+    widget_data["public_key"] = "pk_live_out_of_band_123"
+    widget_path.write_text(json.dumps(widget_data), encoding="utf-8")
+
+    key_path = Path(os.environ["CHECKPOINT_DIR"]) / widget_security.WIDGET_SESSION_KEY_FILE
+    new_signing_key = b"rotated-out-of-band-signing-key-value"
+    key_path.write_bytes(new_signing_key)
+
+    # Still within TTL -> cached values are served
+    fake_now[0] = 1004.0
+    cfg_cached = widget_security.get_workspace_security_config(WS_FLORIST)
+    assert cfg_cached is not None
+    assert cfg_cached.public_key == PK_FLORIST
+    assert widget_security._get_widget_signing_key() == key_initial
+
+    # Advance past TTL -> updated config and key are reloaded automatically
+    fake_now[0] = 1005.1
+    cfg_reloaded = widget_security.get_workspace_security_config(WS_FLORIST)
+    assert cfg_reloaded is not None
+    assert cfg_reloaded.public_key == "pk_live_out_of_band_123"
+    assert widget_security._get_widget_signing_key() == new_signing_key
+
+    # Verify invalidate_workspace() hook clears widget security cache immediately
+    widget_data["public_key"] = "pk_live_hook_invalidated_456"
+    widget_path.write_text(json.dumps(widget_data), encoding="utf-8")
+    invalidate_workspace(WS_FLORIST)
+    cfg_after_hook = widget_security.get_workspace_security_config(WS_FLORIST)
+    assert cfg_after_hook is not None
+    assert cfg_after_hook.public_key == "pk_live_hook_invalidated_456"
+
+
+def test_widget_config_refresh_reuses_verified_workspace_config(monkeypatch):
+    """GET /chat/widget-config passes verified WorkspaceSecurityConfig into session refresh without extra lookup."""
+    from services import widget_security
+
+    monkeypatch.setenv("WIDGET_SECURITY_CACHE_TTL_SECONDS", "0")
+    boot = _bootstrap(WS_FLORIST, PK_FLORIST, "mocmien.vn")
+    sid = boot["session_id"]
+    token = boot["session_token"]
+
+    call_count = 0
+    real_get_cfg = widget_security.get_workspace_security_config
+
+    def _counting_get_cfg(workspace_id: str):
+        nonlocal call_count
+        call_count += 1
+        return real_get_cfg(workspace_id)
+
+    with patch.object(widget_security, "get_workspace_security_config", side_effect=_counting_get_cfg):
+        refreshed = _bootstrap(
+            WS_FLORIST,
+            PK_FLORIST,
+            "mocmien.vn",
+            headers={HEADER_WIDGET_SESSION_TOKEN: token},
+        )
+
+    assert refreshed["session_id"] == sid
+    assert call_count == 1
