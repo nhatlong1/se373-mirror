@@ -266,12 +266,35 @@ def _run_typing_on(workspace_id: str, psid: str) -> None:
         )
 
 
+def _send_turn_text(
+    workspace_id: str,
+    psid: str,
+    text: str,
+    *,
+    kind: SendKind,
+    run_id: str | None = None,
+    last_inbound: datetime | None = None,
+) -> SendOutcome:
+    if last_inbound is not None and supports_kwarg(send_text, "last_inbound"):
+        return send_text(
+            workspace_id,
+            psid,
+            text,
+            kind=kind,
+            run_id=run_id,
+            last_inbound=last_inbound,
+        )
+    if run_id is not None:
+        return send_text(workspace_id, psid, text, kind=kind, run_id=run_id)
+    return send_text(workspace_id, psid, text, kind=kind)
+
+
 def _run_greeting_and_typing(
     workspace_id: str,
     psid: str,
     last_inbound: datetime | None,
 ) -> SendOutcome:
-    outcome = send_text(
+    outcome = _send_turn_text(
         workspace_id,
         psid,
         greeting_text(workspace_id),
@@ -363,19 +386,20 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
     creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
     try:
         previous = _last_inbound(workspace_id, conversation_id)
-        recorded_at = default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
+        raw_recorded_at = default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
+        recorded_at = raw_recorded_at if isinstance(raw_recorded_at, datetime) else None
         needs_greeting = not messenger_window_open(previous, recorded_at or datetime.now(UTC))
         if event.kind == EventKind.UNSUPPORTED:
             if needs_greeting:
                 # New conversation, or the first message after the window closed.
-                send_text(
+                _send_turn_text(
                     workspace_id,
                     event.psid,
                     greeting_text(workspace_id),
                     kind=SendKind.GREETING,
                     last_inbound=recorded_at,
                 )
-            return send_text(
+            return _send_turn_text(
                 workspace_id,
                 event.psid,
                 UNSUPPORTED_REPLY,
@@ -404,7 +428,7 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
             logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
             if greeting_future is not None:
                 greeting_future.result()
-            return send_text(
+            return _send_turn_text(
                 workspace_id,
                 event.psid,
                 ERROR_REPLY,
@@ -414,7 +438,7 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
         if greeting_future is not None:
             greeting_future.result()
         # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
-        return send_text(
+        return _send_turn_text(
             workspace_id,
             event.psid,
             result.reply or EMPTY_REPLY,
