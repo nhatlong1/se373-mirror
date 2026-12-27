@@ -12,12 +12,7 @@ from security.consent import (
     format_health_policy_disclosure_prompt,
     log_consent_event,
 )
-from security.constants import (
-    PII_MODEL_LABELS,
-    PII_SENSITIVE_TYPES,
-    STRICT_AUDIT_PATTERNS,
-    SensitiveDataType,
-)
+from security.constants import STRICT_AUDIT_PATTERNS
 from utils.pii_mask import detect_pii, is_workspace_public_entity
 
 logger = logging.getLogger(__name__)
@@ -96,16 +91,6 @@ def detect_sensitive_pii(
                 detected.setdefault("secret", []).append(val)
 
     return detected
-
-
-def is_pii_type(label: str) -> bool:
-    """Check if a label belongs to SensitiveDataType / PII_SENSITIVE_TYPES."""
-    if label in PII_MODEL_LABELS or label in PII_SENSITIVE_TYPES:
-        return True
-    try:
-        return SensitiveDataType(label) in PII_SENSITIVE_TYPES
-    except ValueError:
-        return False
 
 
 def enforce_sensitive_reply_guard(

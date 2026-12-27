@@ -17,7 +17,6 @@ from security.hook import (
     mask_for_checkpoint,
     mask_for_dlq,
     mask_for_log,
-    mask_for_memory,
     mask_for_trace,
 )
 
@@ -28,14 +27,14 @@ def test_security_hook_intercepts_and_sanitizes_across_targets():
 
     raw_text = "CCCD 079201012345 mật khẩu: SecretPass123"
 
-    # 1. Memory target
-    clean_mem = mask_for_memory(raw_text)
-    assert "079201012345" not in clean_mem
-    assert "SecretPass123" not in clean_mem
-    assert REDACTED_CCCD in clean_mem
-    assert REDACTED_PASSWORD in clean_mem
+    # 1. Checkpoint target (string payload)
+    clean_chk_str = mask_for_checkpoint(raw_text)
+    assert "079201012345" not in clean_chk_str
+    assert "SecretPass123" not in clean_chk_str
+    assert REDACTED_CCCD in clean_chk_str
+    assert REDACTED_PASSWORD in clean_chk_str
 
-    # 2. Checkpoint target
+    # 2. Checkpoint target (dict payload)
     clean_chk = mask_for_checkpoint({"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"})
     assert clean_chk["key"] == REDACTED_SECRET
     assert clean_chk["card"] == REDACTED_CARD

@@ -42,7 +42,7 @@ sequenceDiagram
     Agent->>LLM: Gắn Context Guidance (Không hỏi lại)
     LLM-->>Agent: Quyết định gọi tool get_order
     Agent->>Agent: Chạy tool, xác minh khách & đơn
-    Agent->>Sanitizer: sanitize_state_dict(state + messages)
+    Agent->>Sanitizer: mask_for_checkpoint + apply_extra_patterns_backstop(state + messages)
     Sanitizer-->>Memory: Trạng thái đã che 100% PII
     Memory->>Checkpoint: checkpointer.put(thread_id, clean_state)
     Agent-->>API: Phản hồi + verified_info
@@ -73,7 +73,7 @@ sequenceDiagram
   `PermissionError("Access Denied: Cross-workspace state access is strictly forbidden.")`
 
 ### 3.2. An toàn Thông tin & Che PII trước khi Lưu (Pre-checkpoint Sanitization)
-- Toàn bộ nội dung tin nhắn, tham số tool calls, và các trường `verified_info` bắt buộc phải đi qua module `sanitize_state_dict` **TRƯỚC KHI** gọi lệnh `checkpointer.put()`.
+- Toàn bộ nội dung tin nhắn, tham số tool calls, và các trường `verified_info` bắt buộc phải đi qua `mask_for_checkpoint` và `apply_extra_patterns_backstop` **TRƯỚC KHI** gọi lệnh `checkpointer.put()`.
 - Tiêu chuẩn làm sạch (Zero Leaks):
   - Số CCCD (12 chữ số) $\rightarrow$ `[REDACTED_CCCD]`
   - Số thẻ ngân hàng (13-19 chữ số) $\rightarrow$ `[REDACTED_CARD]`
