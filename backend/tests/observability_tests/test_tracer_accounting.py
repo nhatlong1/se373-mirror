@@ -9,12 +9,15 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
+from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
 from observability.cost_calculator import calculate_cost_details
+from observability.pii_masker import mask_sensitive_data as real_mask_sensitive_data
 from observability.token_counter import TokenUsageCounter
 from observability.tracer import HelpdeskTraceCallbackHandler
+from observability.tracer import sanitize_trace_payload as real_sanitize_trace_payload
 
 
 def _make_chat_result(
@@ -355,3 +358,342 @@ def test_on_llm_end_ignores_malformed_or_empty_response_metadata_and_falls_back(
     mixed_result = SimpleNamespace(generations=[[bad_gen, good_gen]], llm_output={})
     handler.on_llm_end(cast(Any, mixed_result), run_id=uuid.uuid4())
     assert handler.llm_calls[2]["model_name"] == "gemini-2.5-flash"
+
+
+# ---------------------------------------------------------------------------
+# 3. Full lock coverage, snapshot immutability, and TokenUsageCounter safety
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_callbacks_and_finalize_preserve_snapshot_without_race(tmp_path):
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id="ws-full-concurrency",
+        conversation_id="conv-full-concurrency",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+
+    root_run_id = uuid.uuid4()
+    handler.on_chain_start(
+        serialized={"name": "LangGraph"},
+        inputs={"message": "check order 0912345678"},
+        run_id=root_run_id,
+    )
+
+    num_workers = 8
+    iterations = 25
+    barrier = threading.Barrier(num_workers + 1)
+
+    def _callback_worker(worker_idx: int) -> None:
+        barrier.wait()
+        for i in range(iterations):
+            chain_run_id = uuid.uuid4()
+            handler.on_chain_start(
+                serialized={"name": f"node_{worker_idx}"},
+                inputs={"step": i},
+                run_id=chain_run_id,
+                parent_run_id=root_run_id,
+            )
+            if i % 4 == 0:
+                handler.on_chain_error(
+                    RuntimeError(f"chain-err-{worker_idx}-{i}"),
+                    run_id=chain_run_id,
+                    parent_run_id=root_run_id,
+                )
+            else:
+                handler.on_chain_end(
+                    {"primary_intent": "order_status", "route": "lookup", "entities": {"seq": i}},
+                    run_id=chain_run_id,
+                    parent_run_id=root_run_id,
+                )
+
+            tool_run_id = uuid.uuid4()
+            handler.on_tool_start(
+                serialized={"name": f"tool_{worker_idx}"},
+                input_str=f"arg-{i}",
+                run_id=tool_run_id,
+                parent_run_id=root_run_id,
+            )
+            if i % 5 == 0:
+                handler.on_tool_error(
+                    RuntimeError(f"tool-err-{worker_idx}-{i}"),
+                    run_id=tool_run_id,
+                    parent_run_id=root_run_id,
+                )
+            else:
+                handler.on_tool_end(
+                    f"out-{worker_idx}-{i}",
+                    run_id=tool_run_id,
+                    parent_run_id=root_run_id,
+                )
+
+            ret_run_id = uuid.uuid4()
+            handler.on_retriever_start(
+                serialized={"name": "retriever"},
+                query=f"query-{worker_idx}-{i}",
+                run_id=ret_run_id,
+                parent_run_id=root_run_id,
+            )
+            if i % 6 == 0:
+                handler.on_retriever_error(
+                    RuntimeError(f"ret-err-{worker_idx}-{i}"),
+                    run_id=ret_run_id,
+                    parent_run_id=root_run_id,
+                )
+            else:
+                handler.on_retriever_end(
+                    [Document(page_content=f"doc-{worker_idx}-{i}", metadata={"doc_id": f"D-{i}"})],
+                    run_id=ret_run_id,
+                    parent_run_id=root_run_id,
+                )
+
+            handler.record_fast_path({"tool": f"fast_{worker_idx}", "seq": i})
+            handler.record_confirmation("requested", {"worker": worker_idx, "seq": i})
+            handler.record_ticket_event("looked_up", {"worker": worker_idx, "seq": i})
+            handler.record_money_guard([{"rule": "discount", "seq": i}], replaced=(i % 2 == 0))
+
+    def _finalizer_worker() -> dict[str, Any]:
+        barrier.wait()
+        return handler._finalize_and_save(status="success")
+
+    with patch("observability.tracer.submit_trace_task", return_value=True):
+        with ThreadPoolExecutor(max_workers=num_workers + 1) as pool:
+            worker_futs = [pool.submit(_callback_worker, idx) for idx in range(num_workers)]
+            finalize_fut = pool.submit(_finalizer_worker)
+            for fut in worker_futs:
+                fut.result()
+            finalized = finalize_fut.result()
+
+    total_events = num_workers * iterations
+    assert handler.node_timers == {str(root_run_id): handler.node_timers[str(root_run_id)]}
+    assert handler.tool_timers == {}
+    assert handler.retriever_timers == {}
+    assert len(handler.nodes_executed) == total_events
+    assert len(handler.tool_calls) == total_events
+    assert len(handler.rag_retrievals) == total_events
+    assert len(handler.confirmations) == total_events
+    assert len(handler.ticket_events) == total_events
+    assert handler.final_trace is finalized
+
+    # Snapshot isolation: late callbacks after finalization must NOT mutate final_trace
+    snapshot_nodes_len = len(finalized["nodes_executed"])
+    snapshot_tools_len = len(finalized["tool_calls"])
+    snapshot_confirmations_len = len(finalized.get("confirmations", []))
+    snapshot_tickets_len = len(finalized.get("ticket_branch", []))
+    snapshot_tokens = dict(finalized["token_usage"])
+
+    late_tool_id = uuid.uuid4()
+    handler.on_tool_start(serialized={"name": "late_tool"}, input_str="late", run_id=late_tool_id)
+    handler.on_tool_end("late_output", run_id=late_tool_id)
+    handler.record_confirmation("confirmed", {"late": True})
+    handler.record_ticket_event("created", {"late": True})
+    handler.on_llm_end(_make_chat_result(input_tokens=300, output_tokens=100), run_id=uuid.uuid4())
+
+    assert len(finalized["nodes_executed"]) == snapshot_nodes_len
+    assert len(finalized["tool_calls"]) == snapshot_tools_len
+    assert len(finalized.get("confirmations", [])) == snapshot_confirmations_len
+    assert len(finalized.get("ticket_branch", [])) == snapshot_tickets_len
+    assert finalized["token_usage"] == snapshot_tokens
+    assert handler.final_trace is finalized
+
+
+def test_lock_not_held_during_masking_sanitization_cost_or_persist(tmp_path):
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id="ws-lock-order",
+        conversation_id="conv-lock-order",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    counter = TokenUsageCounter()
+
+    lock_violations: list[str] = []
+
+    def _checked_mask(data: Any) -> Any:
+        if handler._lock.locked():
+            lock_violations.append("mask_sensitive_data")
+        return real_mask_sensitive_data(data)
+
+    def _checked_sanitize(payload: Any, *, workspace_id: str | None = None) -> Any:
+        if handler._lock.locked():
+            lock_violations.append("sanitize_trace_payload")
+        return real_sanitize_trace_payload(payload, workspace_id=workspace_id)
+
+    def _checked_cost(model_name: str, prompt_tokens: int, completion_tokens: int) -> Any:
+        if handler._lock.locked():
+            lock_violations.append("tracer_calculate_cost_details")
+        if counter._lock.locked():
+            lock_violations.append("counter_calculate_cost_details")
+        return calculate_cost_details(model_name, prompt_tokens, completion_tokens)
+
+    def _checked_submit(*args: Any, **kwargs: Any) -> bool:
+        if handler._lock.locked():
+            lock_violations.append("submit_trace_task")
+        return True
+
+    with (
+        patch("observability.tracer.mask_sensitive_data", side_effect=_checked_mask),
+        patch("observability.tracer.sanitize_trace_payload", side_effect=_checked_sanitize),
+        patch("observability.tracer.calculate_cost_details", side_effect=_checked_cost),
+        patch("observability.token_counter.calculate_cost_details", side_effect=_checked_cost),
+        patch("observability.tracer.submit_trace_task", side_effect=_checked_submit),
+    ):
+        root_id = uuid.uuid4()
+        handler.on_chain_start(serialized={"name": "LangGraph"}, inputs={"message": "hello"}, run_id=root_id)
+
+        node_id = uuid.uuid4()
+        handler.on_chain_start(serialized={"name": "classifier"}, inputs={}, run_id=node_id, parent_run_id=root_id)
+        handler.on_chain_end({"primary_intent": "faq", "entities": {"k": "v"}}, run_id=node_id, parent_run_id=root_id)
+
+        err_node_id = uuid.uuid4()
+        handler.on_chain_start(serialized={"name": "failing"}, inputs={}, run_id=err_node_id, parent_run_id=root_id)
+        handler.on_chain_error(RuntimeError("boom"), run_id=err_node_id, parent_run_id=root_id)
+
+        tool_id = uuid.uuid4()
+        handler.on_tool_start(serialized={"name": "lookup"}, input_str="q", run_id=tool_id, parent_run_id=root_id)
+        handler.on_tool_end("ok", run_id=tool_id, parent_run_id=root_id)
+
+        err_tool_id = uuid.uuid4()
+        handler.on_tool_start(serialized={"name": "lookup2"}, input_str="q", run_id=err_tool_id, parent_run_id=root_id)
+        handler.on_tool_error(RuntimeError("tool-fail"), run_id=err_tool_id, parent_run_id=root_id)
+
+        ret_id = uuid.uuid4()
+        handler.on_retriever_start(serialized={}, query="policy", run_id=ret_id, parent_run_id=root_id)
+        handler.on_retriever_error(RuntimeError("ret-fail"), run_id=ret_id, parent_run_id=root_id)
+
+        handler.record_fast_path({"tool": "fast"})
+        handler.record_confirmation("requested", {"action": "cancel"})
+        handler.record_ticket_event("created", {"ticket_id": "T-1"})
+        handler.record_money_guard([{"match": "refund"}], replaced=True)
+
+        llm_id = uuid.uuid4()
+        handler.on_chat_model_start(
+            serialized={},
+            messages=[],
+            run_id=llm_id,
+            metadata={"ls_model_name": "gpt-4o-mini"},
+        )
+        handler.on_llm_end(_make_chat_result(input_tokens=100, output_tokens=50), run_id=llm_id)
+
+        counter.on_chat_model_start(
+            serialized={},
+            messages=[],
+            run_id=llm_id,
+            metadata={"ls_model_name": "gpt-4o-mini"},
+        )
+        counter.on_llm_end(_make_chat_result(input_tokens=100, output_tokens=50), run_id=llm_id)
+
+        handler.on_chain_end({}, run_id=root_id)
+
+    assert lock_violations == []
+
+
+def test_token_usage_counter_on_llm_error_evicts_model_entry():
+    counter = TokenUsageCounter()
+
+    chat_run_id = uuid.uuid4()
+    counter.on_chat_model_start(
+        serialized={},
+        messages=[],
+        run_id=chat_run_id,
+        metadata={"ls_model_name": "gemini-2.5-flash"},
+    )
+    assert str(chat_run_id) in counter._models
+
+    counter.on_llm_error(RuntimeError("timeout"), run_id=chat_run_id)
+    assert str(chat_run_id) not in counter._models
+
+    llm_run_id = uuid.uuid4()
+    counter.on_llm_start(
+        serialized={},
+        prompts=["hello"],
+        run_id=llm_run_id,
+        invocation_params={"model_name": "gpt-4o-mini"},
+    )
+    assert str(llm_run_id) in counter._models
+
+    counter.on_llm_error(RuntimeError("network error"), run_id=llm_run_id)
+    assert counter._models == {}
+
+    # Calling on_llm_error for an unknown run_id is a safe no-op
+    counter.on_llm_error(RuntimeError("unknown"), run_id=uuid.uuid4())
+    assert counter.as_dict() == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "llm_calls": 0,
+    }
+
+
+def test_token_usage_counter_concurrent_end_error_and_as_dict():
+    counter = TokenUsageCounter()
+
+    num_workers = 8
+    calls_per_worker = 30
+    barrier = threading.Barrier(num_workers + 2)
+
+    models = (
+        ("gemini-2.5-flash", 400, 100),
+        ("gpt-4o-mini", 600, 200),
+        ("custom-unpriced-chat-alpha", 300, 150),
+        ("custom-unpriced-chat-beta", 250, 50),
+    )
+
+    def _llm_worker(worker_idx: int) -> None:
+        barrier.wait()
+        for i in range(calls_per_worker):
+            run_id = uuid.uuid4()
+            model_name, prompt_tok, comp_tok = models[(worker_idx + i) % len(models)]
+            counter.on_chat_model_start(
+                serialized={},
+                messages=[],
+                run_id=run_id,
+                metadata={"ls_model_name": model_name},
+            )
+            if (worker_idx + i) % 4 == 0:
+                counter.on_llm_error(RuntimeError(f"err-{worker_idx}-{i}"), run_id=run_id)
+            else:
+                counter.on_llm_end(
+                    _make_chat_result(input_tokens=prompt_tok, output_tokens=comp_tok),
+                    run_id=run_id,
+                )
+
+    def _reader_worker() -> None:
+        barrier.wait()
+        for _ in range(calls_per_worker * 3):
+            snap = counter.as_dict()
+            assert snap["total_tokens"] == snap["prompt_tokens"] + snap["completion_tokens"]
+            assert snap["llm_calls"] >= 0
+
+    with ThreadPoolExecutor(max_workers=num_workers + 2) as pool:
+        futs = [pool.submit(_llm_worker, idx) for idx in range(num_workers)]
+        futs.extend(pool.submit(_reader_worker) for _ in range(2))
+        for fut in futs:
+            fut.result()
+
+    expected_calls = 0
+    expected_prompt = 0
+    expected_completion = 0
+    expected_cost = 0.0
+    for w in range(num_workers):
+        for i in range(calls_per_worker):
+            if (w + i) % 4 == 0:
+                continue
+            model_name, prompt_tok, comp_tok = models[(w + i) % len(models)]
+            expected_calls += 1
+            expected_prompt += prompt_tok
+            expected_completion += comp_tok
+            expected_cost += calculate_cost_details(model_name, prompt_tok, comp_tok).cost_usd
+
+    final = counter.as_dict()
+    assert counter._models == {}
+    assert final["llm_calls"] == expected_calls
+    assert final["prompt_tokens"] == expected_prompt
+    assert final["completion_tokens"] == expected_completion
+    assert final["total_tokens"] == expected_prompt + expected_completion
+    assert final["estimated_cost_usd"] == round(expected_cost, 6)
+    assert final["has_unpriced_model"] is True
+    assert sorted(final["unpriced_models"]) == [
+        "custom-unpriced-chat-alpha",
+        "custom-unpriced-chat-beta",
+    ]
