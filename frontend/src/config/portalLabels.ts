@@ -178,6 +178,7 @@ export const TOOL_RESULT_STATUS_LABELS: Record<string, string> = {
   success: "Thành công",
   done: "Hoàn tất",
   sent: "Đã gửi",
+  skipped: "Bỏ qua",
   confirmation_required: "Chờ xác nhận",
   pending_approval: "Chờ duyệt",
   error: "Lỗi",

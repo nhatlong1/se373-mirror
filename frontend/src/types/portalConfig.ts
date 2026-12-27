@@ -288,6 +288,7 @@ export interface TraceToolCall {
   latency_ms?: number;
   status?: string;
   error?: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface TraceTokenSource {

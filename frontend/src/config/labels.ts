@@ -62,6 +62,11 @@ export const TOOL_LABELS: Record<string, string> = {
   get_ticket: "Xem ticket",
   list_tickets: "Danh sách ticket",
   update_ticket: "Cập nhật ticket",
+  search_kb: "Tìm kho tri thức",
+  read_chunks: "Đọc đoạn tài liệu",
+  list_documents: "Liệt kê tài liệu",
+  query_table: "Tra cứu bảng dữ liệu",
+  submit_answer: "Gửi câu trả lời có trích dẫn",
 };
 
 export function toolLabel(name?: string | null): string {

@@ -10,6 +10,7 @@ import {
   REVIEW_STATUS_LABELS,
   RUN_STATUS_META,
   SEND_REASON_LABELS,
+  TOOL_LABELS,
   TOOL_RESULT_STATUS_LABELS,
   USE_CASE_LABELS,
   USER_ROLE_LABELS,
@@ -29,6 +30,7 @@ import {
   getUseCaseLabel,
   getUserRoleLabel,
   getVersionStatusLabel,
+  toolLabel,
 } from "./portalLabels";
 
 describe("portalLabels", () => {
@@ -80,8 +82,26 @@ describe("portalLabels", () => {
       expect(getToolResultStatusLabel(key)).toBe(label);
     }
     expect(getToolResultStatusLabel("sent")).toBe("Đã gửi");
+    expect(getToolResultStatusLabel("skipped")).toBe("Bỏ qua");
+    expect(getToolResultStatusLabel("SKIPPED", false)).toBe("Bỏ qua");
     expect(getToolResultStatusLabel("weird_code", true)).toBe("Lỗi");
     expect(getToolResultStatusLabel("weird_code", false)).toBe("Đã xử lý");
+  });
+
+  it("maps all five UC-02 FAQ tools to distinct Vietnamese labels with safe fallback", () => {
+    expect(TOOL_LABELS.search_kb).toBe("Tìm kho tri thức");
+    expect(TOOL_LABELS.read_chunks).toBe("Đọc đoạn tài liệu");
+    expect(TOOL_LABELS.list_documents).toBe("Liệt kê tài liệu");
+    expect(TOOL_LABELS.query_table).toBe("Tra cứu bảng dữ liệu");
+    expect(TOOL_LABELS.submit_answer).toBe("Gửi câu trả lời có trích dẫn");
+
+    expect(toolLabel("search_kb")).toBe("Tìm kho tri thức");
+    expect(toolLabel("read_chunks")).toBe("Đọc đoạn tài liệu");
+    expect(toolLabel("list_documents")).toBe("Liệt kê tài liệu");
+    expect(toolLabel("query_table")).toBe("Tra cứu bảng dữ liệu");
+    expect(toolLabel("submit_answer")).toBe("Gửi câu trả lời có trích dẫn");
+    expect(toolLabel("unknown_tool")).toBe("Công cụ hỗ trợ");
+    expect(toolLabel(null)).toBe("Công cụ");
   });
 
   it("maps all five RunStatus values with Vietnamese labels and tones", () => {
