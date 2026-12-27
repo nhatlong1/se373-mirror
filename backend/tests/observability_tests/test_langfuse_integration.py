@@ -2174,7 +2174,7 @@ def test_langfuse_observation_custom_client_without_sdk_mask_masks_input_once(
     clear_pii_caches()
 
 
-def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_expiry(
+def test_langfuse_local_operations_do_not_clear_degradation_until_network_auth_or_window_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ):
     import observability.langfuse_client as lf_mod
@@ -2186,15 +2186,17 @@ def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_e
         set_langfuse_health_policy,
         update_langfuse_observation,
         update_langfuse_trace,
+        verify_langfuse_auth,
     )
 
     _enable_langfuse_env(monkeypatch)
     clock = [2000.0]
     monkeypatch.setattr(lf_mod.time, "monotonic", lambda: clock[0])
     set_langfuse_auth_verified(True)
-    set_langfuse_health_policy(error_window_seconds=120.0, recovery_success_streak=4)
+    set_langfuse_health_policy(error_window_seconds=120.0, recovery_success_streak=2)
 
     lf_client = _RecordingLangfuseClient()
+    monkeypatch.setattr(lf_client, "auth_check", lambda: True, raising=False)
     with (
         patch("langfuse.Langfuse", return_value=lf_client),
         patch("langfuse.langchain.CallbackHandler", _FakeLangfuseCallbackHandler),
@@ -2208,24 +2210,25 @@ def test_langfuse_operations_clear_degradation_after_healthy_streak_and_window_e
         assert get_langfuse_status()["degraded"] is True
         assert get_langfuse_status()["error_count"] == 1
 
-        # 2. Four consecutive healthy operations across all instrumented paths recover readiness:
-        #    handler creation -> trace update -> observation update -> clean observation exit
-        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is not None
+        # 2. Repeated local in-memory SDK wrappers must NOT clear degradation during a real outage
+        for _ in range(3):
+            assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is not None
+            with langfuse_observation("test.recovery") as obs:
+                assert obs is not None
+                update_langfuse_trace(obs, name="test.recovery")
+                update_langfuse_observation(obs, output={"ok": True})
+
         assert get_langfuse_status()["degraded"] is True
+        assert get_langfuse_status()["error_count"] == 1
 
-        with langfuse_observation("test.recovery") as obs:
-            assert obs is not None
-            update_langfuse_trace(obs, name="test.recovery")
-            assert get_langfuse_status()["degraded"] is True
-            update_langfuse_observation(obs, output={"ok": True})
-            assert get_langfuse_status()["degraded"] is True
-
-        # Clean observation exit completes the 4th consecutive healthy operation
+        # 3. A verified network auth_check() restores telemetry to healthy while preserving lifetime error_count
+        assert verify_langfuse_auth() is True
         status_recovered = get_langfuse_status()
         assert status_recovered["degraded"] is False
+        assert status_recovered["auth_verified"] is True
         assert status_recovered["error_count"] == 1
 
-        # 3. Another error expires cleanly after sliding window even with zero traffic
+        # 4. Another error expires cleanly after sliding window even with zero traffic
         record_langfuse_error(
             "trace_update",
             RuntimeError("second outage"),

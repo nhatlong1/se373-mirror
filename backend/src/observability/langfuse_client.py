@@ -11,6 +11,7 @@ Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startu
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -40,6 +41,9 @@ ObservationType = Literal[
 DEFAULT_WARNING_COOLDOWN_SECONDS: float = 60.0
 DEFAULT_ERROR_WINDOW_SECONDS: float = 300.0
 DEFAULT_RECOVERY_SUCCESS_STREAK: int = 3
+DEFAULT_RECOVERY_INITIAL_BACKOFF_SECONDS: float = 5.0
+DEFAULT_RECOVERY_MAX_BACKOFF_SECONDS: float = 60.0
+DEFAULT_RECOVERY_AUTH_TIMEOUT_SECONDS: float = 3.0
 MAX_RECENT_ERROR_TIMESTAMPS: int = 1000
 
 _lock = threading.Lock()
@@ -119,16 +123,16 @@ def begin_langfuse_auth_check() -> int:
 
 
 def complete_langfuse_auth_check(verified: bool, *, generation: int | None = None) -> bool:
-    """Atomically record a startup auth verification result for ``generation``.
+    """Atomically record a network-backed auth verification result for ``generation``.
 
-    Ignores stale workers from superseded generations. When a late worker from a timed-out startup
-    attempt succeeds (``verified=True``), atomically sets ``_auth_verified=True`` and clears the
-    startup timeout degradation if no other recent runtime errors remain in the sliding window.
+    Ignores stale workers from superseded generations. When a verified network auth check succeeds
+    (``verified=True``), atomically sets ``_auth_verified=True`` and clears active degradation so
+    readiness recovers cleanly after transient startup or runtime outages.
     Returns ``True`` when the update was applied and ``False`` if ignored as stale.
     """
     global _auth_verified, _auth_completed_generation
     global _startup_auth_timed_out_generation, _startup_auth_error_timestamp
-    global _consecutive_error_count, _degraded
+    global _consecutive_error_count, _consecutive_success_count, _degraded
 
     now = time.monotonic()
     with _status_lock:
@@ -137,18 +141,15 @@ def complete_langfuse_auth_check(verified: bool, *, generation: int | None = Non
         _auth_verified = verified
         if generation is not None:
             _auth_completed_generation = generation
-        if verified and generation is not None and _startup_auth_timed_out_generation == generation:
+        if verified:
             _startup_auth_timed_out_generation = None
-            if _startup_auth_error_timestamp is not None:
-                try:
-                    _recent_error_timestamps.remove(_startup_auth_error_timestamp)
-                except ValueError:
-                    pass
-                _startup_auth_error_timestamp = None
+            _startup_auth_error_timestamp = None
+            _recent_error_timestamps.clear()
+            _degraded = False
+            _consecutive_error_count = 0
+            _consecutive_success_count = 0
+        else:
             _prune_recent_errors_locked(now)
-            if not _recent_error_timestamps:
-                _degraded = False
-                _consecutive_error_count = 0
         return True
 
 
@@ -212,7 +213,7 @@ def record_langfuse_startup_auth_failure(
 
 
 def record_langfuse_success() -> None:
-    """Record a healthy Langfuse operation and clear active degradation after a healthy streak."""
+    """Record an explicit verified Langfuse export/network success and clear degradation after a healthy streak."""
     global _consecutive_error_count, _consecutive_success_count, _degraded
 
     now = time.monotonic()
@@ -223,6 +224,83 @@ def record_langfuse_success() -> None:
         if _degraded and _consecutive_success_count >= _recovery_success_streak:
             _degraded = False
             _recent_error_timestamps.clear()
+
+
+def needs_langfuse_recovery(config: AgentConfig | None = None) -> bool:
+    """Return True when Langfuse is enabled and either auth is unverified or telemetry is degraded."""
+    if not is_langfuse_configured(config):
+        return False
+    now = time.monotonic()
+    with _status_lock:
+        _prune_recent_errors_locked(now)
+        return _auth_verified is False or _degraded
+
+
+async def run_langfuse_recovery_loop(
+    *,
+    stop_event: asyncio.Event,
+    initial_backoff_seconds: float = DEFAULT_RECOVERY_INITIAL_BACKOFF_SECONDS,
+    max_backoff_seconds: float = DEFAULT_RECOVERY_MAX_BACKOFF_SECONDS,
+    poll_interval_seconds: float | None = None,
+    auth_timeout_seconds: float = DEFAULT_RECOVERY_AUTH_TIMEOUT_SECONDS,
+    verify_fn: Callable[..., bool] | None = None,
+) -> None:
+    """Periodically re-verify Langfuse authentication with exponential backoff while degraded or unverified.
+
+    Designed to run as a FastAPI lifespan background task and exit promptly when ``stop_event`` is set.
+    """
+    base_backoff = max(0.01, float(initial_backoff_seconds))
+    max_backoff = max(base_backoff, float(max_backoff_seconds))
+    idle_poll = max(0.01, float(poll_interval_seconds if poll_interval_seconds is not None else base_backoff))
+    timeout = max(0.05, float(auth_timeout_seconds))
+    current_backoff = base_backoff
+
+    while not stop_event.is_set():
+        if not needs_langfuse_recovery():
+            current_backoff = base_backoff
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=idle_poll)
+                break
+            except TimeoutError:
+                continue
+
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=current_backoff)
+            break
+        except TimeoutError:
+            pass
+
+        if stop_event.is_set() or not needs_langfuse_recovery():
+            continue
+
+        generation = begin_langfuse_auth_check()
+        target_fn = verify_fn or verify_langfuse_auth
+        try:
+            if target_fn is verify_langfuse_auth:
+                auth_coro = asyncio.to_thread(target_fn, auth_generation=generation)
+            else:
+                auth_coro = asyncio.to_thread(target_fn)
+            ok = bool(await asyncio.wait_for(auth_coro, timeout=timeout))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - recovery loop must never crash the application
+            # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+            applied = complete_langfuse_auth_check(False, generation=generation)
+            if applied:
+                record_langfuse_error(
+                    "auth_recovery",
+                    exc,
+                    message="Langfuse background auth recovery check failed",
+                )
+            ok = False
+        else:
+            complete_langfuse_auth_check(ok, generation=generation)
+
+        if ok:
+            logger.info("Langfuse telemetry recovered via background auth verification")
+            current_backoff = base_backoff
+        else:
+            current_backoff = min(max_backoff, current_backoff * 2.0)
 
 
 def record_langfuse_error(
@@ -411,7 +489,6 @@ def create_langfuse_handler(
             )
         else:
             handler = CallbackHandler(public_key=public_key, update_trace=True)
-        record_langfuse_success()
         return handler
     except Exception as exc:  # noqa: BLE001 - fail open on callback handler creation errors
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
@@ -633,8 +710,6 @@ def update_langfuse_observation(
             exc,
             message="Langfuse observation update failed",
         )
-    else:
-        record_langfuse_success()
 
 
 def update_langfuse_trace(
@@ -684,8 +759,6 @@ def update_langfuse_trace(
             exc,
             message="Langfuse trace update failed",
         )
-    else:
-        record_langfuse_success()
 
 
 @contextmanager
@@ -798,8 +871,6 @@ def langfuse_observation(
                     exc,
                     message=f"Failed to close Langfuse observation '{name}'",
                 )
-            else:
-                record_langfuse_success()
 
 
 def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:
