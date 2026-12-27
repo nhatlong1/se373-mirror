@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
@@ -8,6 +8,7 @@ import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
 import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
+import { useWorkspaceResource } from "./useWorkspaceResource";
 
 const MAX_GREETING = 300;
 const MAX_VOICE = 4000;
@@ -41,56 +42,30 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<AssistantConfig | null>(null);
   const [savedForm, setSavedForm] = useState<AssistantConfig | null>(null);
   const [hours, setHours] = useState(splitHours(null));
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
-  const reqSeqRef = useRef(0);
 
-  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
-  if (prevWorkspaceId !== workspaceId) {
-    setPrevWorkspaceId(workspaceId);
-    setForm(null);
-    setSavedForm(null);
-    setLoadError(null);
-    setNotice(null);
-    setLoading(true);
-  }
-
-  const fetchAssistant = useCallback(() => {
-    const reqId = ++reqSeqRef.current;
-    return portalConfigService
-      .getAssistant(workspaceId)
-      .then((cfg) => {
-        if (reqId !== reqSeqRef.current) return;
-        setForm(cfg);
-        setSavedForm(cfg);
-        setHours(splitHours(cfg.staff_hours));
-        setLoadError(null);
-      })
-      .catch((e: unknown) => {
-        if (reqId !== reqSeqRef.current) return;
-        setLoadError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (reqId === reqSeqRef.current) {
-          setLoading(false);
-        }
-      });
-  }, [workspaceId]);
-
-  const loadAssistant = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    await fetchAssistant();
-  }, [fetchAssistant]);
-
-  useEffect(() => {
-    void fetchAssistant();
-    return () => {
-      reqSeqRef.current += 1;
-    };
-  }, [fetchAssistant]);
+  const {
+    loading,
+    loadError,
+    reload: loadAssistant,
+  } = useWorkspaceResource<AssistantConfig>({
+    workspaceId,
+    fetcher: (wsId) => portalConfigService.getAssistant(wsId),
+    onSuccess: (cfg) => {
+      setForm(cfg);
+      setSavedForm(cfg);
+      setHours(splitHours(cfg.staff_hours));
+    },
+    onWorkspaceChange: () => {
+      setForm(null);
+      setSavedForm(null);
+      setNotice(null);
+    },
+    onBeforeReload: () => {
+      setNotice(null);
+    },
+  });
 
   const errors = useMemo(() => {
     if (!form) return {};

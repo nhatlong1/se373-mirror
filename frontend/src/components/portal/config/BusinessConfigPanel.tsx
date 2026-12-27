@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { CustomerProfileDrawer } from "@/components/customer/CustomerProfileDrawer";
@@ -12,6 +12,7 @@ import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/port
 import { BusinessApiCard } from "./BusinessApiCard";
 import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
+import { useWorkspaceResource } from "./useWorkspaceResource";
 
 /** Same order as ReviewTrigger in the backend; all on for a new workspace. */
 const REVIEW_TRIGGERS: { value: ReviewTrigger; label: string; hint: string }[] = [
@@ -34,39 +35,16 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
   const [form, setForm] = useState<BusinessConfigView | null>(null);
   const [savedForm, setSavedForm] = useState<BusinessConfigView | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
-  const [apiLoading, setApiLoading] = useState(true);
   const [lookupInput, setLookupInput] = useState("");
   const [activeLookupId, setActiveLookupId] = useState<string | null>(null);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
   const [profileDeleteNotice, setProfileDeleteNotice] = useState<string | null>(null);
-  const businessReqRef = useRef(0);
-  const apiReqRef = useRef(0);
-
-  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
-  if (prevWorkspaceId !== workspaceId) {
-    setPrevWorkspaceId(workspaceId);
-    setForm(null);
-    setSavedForm(null);
-    setLoadError(null);
-    setNotice(null);
-    setLoading(true);
-    setApiView(null);
-    setApiError(null);
-    setApiLoading(true);
-    setLookupInput("");
-    setActiveLookupId(null);
-    setProfileDrawerOpen(false);
-    setProfileDeleteNotice(null);
-  }
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
@@ -75,68 +53,50 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setSavedForm(cfg);
   }, [workspaceId]);
 
-  const fetchBusiness = useCallback(() => {
-    const reqId = ++businessReqRef.current;
-    return portalConfigService
-      .getBusiness(workspaceId)
-      .then((cfg) => {
-        if (reqId !== businessReqRef.current) return;
-        setForm(cfg);
-        setSavedForm(cfg);
-        setLoadError(null);
-      })
-      .catch((e: unknown) => {
-        if (reqId !== businessReqRef.current) return;
-        setLoadError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (reqId === businessReqRef.current) {
-          setLoading(false);
-        }
-      });
-  }, [workspaceId]);
-
-  const loadBusiness = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    await fetchBusiness();
-  }, [fetchBusiness]);
+  const {
+    loading,
+    loadError,
+    reload: loadBusiness,
+  } = useWorkspaceResource<BusinessConfigView>({
+    workspaceId,
+    fetcher: (wsId) => portalConfigService.getBusiness(wsId),
+    onSuccess: (cfg) => {
+      setForm(cfg);
+      setSavedForm(cfg);
+    },
+    onWorkspaceChange: () => {
+      setForm(null);
+      setSavedForm(null);
+      setNotice(null);
+      setLookupInput("");
+      setActiveLookupId(null);
+      setProfileDrawerOpen(false);
+      setProfileDeleteNotice(null);
+    },
+    onBeforeReload: () => {
+      setNotice(null);
+    },
+  });
 
   // The Business API block is independent: a failure or retry here must not block or clear the main form.
-  const fetchBusinessApi = useCallback(() => {
-    const reqId = ++apiReqRef.current;
-    return portalConfigService
-      .getBusinessApi(workspaceId)
-      .then((v) => {
-        if (reqId !== apiReqRef.current) return;
-        setApiView(v);
-        setApiError(null);
-      })
-      .catch((e: unknown) => {
-        if (reqId !== apiReqRef.current) return;
-        setApiView(null);
-        setApiError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (reqId === apiReqRef.current) {
-          setApiLoading(false);
-        }
-      });
-  }, [workspaceId]);
-
-  const loadBusinessApi = useCallback(async () => {
-    setApiLoading(true);
-    await fetchBusinessApi();
-  }, [fetchBusinessApi]);
-
-  useEffect(() => {
-    void fetchBusiness();
-    void fetchBusinessApi();
-    return () => {
-      businessReqRef.current += 1;
-      apiReqRef.current += 1;
-    };
-  }, [fetchBusiness, fetchBusinessApi]);
+  const {
+    loading: apiLoading,
+    loadError: apiError,
+    setLoadError: setApiError,
+    reload: loadBusinessApi,
+  } = useWorkspaceResource<BusinessApiView>({
+    workspaceId,
+    fetcher: (wsId) => portalConfigService.getBusinessApi(wsId),
+    onSuccess: (v) => {
+      setApiView(v);
+    },
+    onError: () => {
+      setApiView(null);
+    },
+    onWorkspaceChange: () => {
+      setApiView(null);
+    },
+  });
 
   const errors = useMemo(() => {
     if (!form) return {};
