@@ -31,13 +31,12 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-import valkey
-
 from core.config import get_settings
 from core.logging import request_id_var, trace_id_var, with_current_context, workspace_id_var
 from security.hook import mask_for_dlq
 from services import messenger
 from services.messenger import EventKind, InboundEvent, OrchestratorFor
+from services.valkey_client import create_valkey_client, decode_valkey_str
 
 logger = logging.getLogger(__name__)
 
@@ -87,12 +86,6 @@ def _compute_queue_wait_ms(enqueued_at: str) -> float | None:
     if enqueued_dt.tzinfo is None:
         enqueued_dt = enqueued_dt.replace(tzinfo=UTC)
     return max(0.0, round((datetime.now(UTC) - enqueued_dt).total_seconds() * 1000.0, 1))
-
-
-def _decode_str(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    return str(value)
 
 
 def _default_orchestrator_for(workspace_id: str) -> Any:
@@ -147,7 +140,7 @@ class MessengerJob:
 
     @classmethod
     def from_stream_fields(cls, raw_fields: dict[Any, Any]) -> MessengerJob:
-        fields = {_decode_str(k): _decode_str(v) for k, v in raw_fields.items()}
+        fields = {decode_valkey_str(k): decode_valkey_str(v) for k, v in raw_fields.items()}
         raw_type = fields.get("job_type", "").strip()
         job_type = JobType(raw_type)
         workspace_id = fields.get("workspace_id", "").strip()
@@ -475,28 +468,28 @@ class MessengerJobQueue:
         if cmd_client is None:
             if not self._valkey_url:
                 return False
-            try:
-                cmd_client = valkey.Valkey.from_url(
-                    self._valkey_url,
-                    decode_responses=True,
-                    socket_connect_timeout=self._socket_timeout_seconds,
-                    socket_timeout=self._socket_timeout_seconds,
-                )
-                consumer_socket_timeout = max(self._socket_timeout_seconds, self._block_ms / 1000.0 + 2.0)
-                cons_client = valkey.Valkey.from_url(
-                    self._valkey_url,
-                    decode_responses=True,
-                    socket_connect_timeout=self._socket_timeout_seconds,
-                    socket_timeout=consumer_socket_timeout,
-                )
-                owns = True
-            except Exception as exc:  # fail open to in-process pool
-                logger.warning(
-                    "Failed to initialize Valkey Messenger queue client; falling back to in-process pool: %s",
-                    exc,
-                    exc_info=True,
-                )
+            failure_message = "Failed to initialize Valkey Messenger queue client; falling back to in-process pool: %s"
+            cmd_client = create_valkey_client(
+                self._valkey_url,
+                socket_connect_timeout=self._socket_timeout_seconds,
+                socket_timeout=self._socket_timeout_seconds,
+                caller_logger=logger,
+                failure_message=failure_message,
+            )
+            if cmd_client is None:
                 return False
+            consumer_socket_timeout = max(self._socket_timeout_seconds, self._block_ms / 1000.0 + 2.0)
+            cons_client = create_valkey_client(
+                self._valkey_url,
+                socket_connect_timeout=self._socket_timeout_seconds,
+                socket_timeout=consumer_socket_timeout,
+                caller_logger=logger,
+                failure_message=failure_message,
+            )
+            if cons_client is None:
+                self._safe_close_client(cmd_client)
+                return False
+            owns = True
         elif cons_client is None:
             cons_client = cmd_client
 
@@ -830,7 +823,7 @@ class MessengerJobQueue:
                 continue
             for _stream_name, entries in response:
                 for entry_id, raw_fields in entries:
-                    self._dispatch_valkey_entry(_decode_str(entry_id), raw_fields, delivery_count=1)
+                    self._dispatch_valkey_entry(decode_valkey_str(entry_id), raw_fields, delivery_count=1)
 
     def _recover_own_pending(self) -> None:
         client = self._command_client
@@ -848,7 +841,7 @@ class MessengerJobQueue:
             batch: list[tuple[str, Any]] = []
             for _stream_name, entries in response or ():
                 for entry_id, raw_fields in entries:
-                    batch.append((_decode_str(entry_id), raw_fields))
+                    batch.append((decode_valkey_str(entry_id), raw_fields))
             if not batch:
                 break
             delivery_counts = self._delivery_counts_for([entry_id for entry_id, _ in batch])
@@ -880,9 +873,9 @@ class MessengerJobQueue:
                 )
                 if not result or len(result) < 2:
                     break
-                next_id = _decode_str(result[0])
+                next_id = decode_valkey_str(result[0])
                 claimed = result[1] or []
-                batch = [(_decode_str(entry_id), raw_fields) for entry_id, raw_fields in claimed]
+                batch = [(decode_valkey_str(entry_id), raw_fields) for entry_id, raw_fields in claimed]
                 if batch:
                     delivery_counts = self._delivery_counts_for([entry_id for entry_id, _ in batch])
                     for decoded_id, raw_fields in batch:
@@ -909,7 +902,7 @@ class MessengerJobQueue:
             for item in pending or ():
                 idle_ms = int(item.get("time_since_delivered", 0))
                 if idle_ms >= self._claim_idle_ms:
-                    eid = _decode_str(item["message_id"])
+                    eid = decode_valkey_str(item["message_id"])
                     idle_ids.append(eid)
                     counts[eid] = max(1, int(item.get("times_delivered", 1)))
             if idle_ids:
@@ -921,7 +914,7 @@ class MessengerJobQueue:
                     message_ids=idle_ids,
                 )
                 for entry_id, raw_fields in claimed or ():
-                    decoded_id = _decode_str(entry_id)
+                    decoded_id = decode_valkey_str(entry_id)
                     self._dispatch_valkey_entry(
                         decoded_id,
                         raw_fields,
@@ -969,7 +962,7 @@ class MessengerJobQueue:
                     break
                 last_seen_id: str | None = None
                 for item in pending:
-                    eid = _decode_str(item["message_id"])
+                    eid = decode_valkey_str(item["message_id"])
                     last_seen_id = eid
                     if eid in remaining:
                         counts[eid] = max(1, int(item.get("times_delivered", 1)))
@@ -1058,9 +1051,9 @@ class MessengerJobQueue:
         if client is None:
             return
         raw_dlq_fields: dict[str, str] = {
-            _decode_str(k): _decode_str(v)
+            decode_valkey_str(k): decode_valkey_str(v)
             for k, v in raw_fields.items()
-            if "token" not in _decode_str(k).lower() and "secret" not in _decode_str(k).lower()
+            if "token" not in decode_valkey_str(k).lower() and "secret" not in decode_valkey_str(k).lower()
         }
         workspace_id = raw_dlq_fields.get("workspace_id") or None
         raw_dlq_fields["original_entry_id"] = entry_id

@@ -9,10 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import valkey
-
 from core.config import get_settings
 from services.knowledge.schemas import DirectoryIndex
+from services.valkey_client import create_valkey_client, decode_valkey_str
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +23,6 @@ DEFAULT_VALKEY_SOCKET_TIMEOUT_SECONDS = 0.5
 def index_cache_key(workspace_id: str) -> str:
     """Return the namespaced Valkey key storing the serialized DirectoryIndex for a workspace."""
     return f"{INDEX_KEY_PREFIX}{workspace_id}"
-
-
-def _decode_str(value: Any) -> str:
-    """Normalize bytes or str values returned by Valkey clients to str."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    return str(value)
 
 
 @dataclass(frozen=True)
@@ -69,25 +61,14 @@ class DocumentIndexCache:
         socket_timeout_seconds: float = DEFAULT_VALKEY_SOCKET_TIMEOUT_SECONDS,
     ) -> DocumentIndexCache:
         """Build a DocumentIndexCache from a Valkey URL, degrading to L1-only if unset or invalid."""
-        cleaned_url = (url or "").strip()
-        if not cleaned_url:
-            return cls(client=None, ttl_seconds=ttl_seconds)
-
-        try:
-            client = valkey.Valkey.from_url(
-                cleaned_url,
-                decode_responses=True,
-                socket_connect_timeout=socket_timeout_seconds,
-                socket_timeout=socket_timeout_seconds,
-            )
-            return cls(client=client, ttl_seconds=ttl_seconds)
-        except Exception as exc:  # Valkey is strictly optional and fail-open
-            logger.warning(
-                "Failed to initialize Valkey index cache client; falling back to in-process cache: %s",
-                exc,
-                exc_info=True,
-            )
-            return cls(client=None, ttl_seconds=ttl_seconds)
+        client = create_valkey_client(
+            url,
+            socket_connect_timeout=socket_timeout_seconds,
+            socket_timeout=socket_timeout_seconds,
+            caller_logger=logger,
+            failure_message="Failed to initialize Valkey index cache client; falling back to in-process cache: %s",
+        )
+        return cls(client=client, ttl_seconds=ttl_seconds)
 
     @property
     def enabled(self) -> bool:
@@ -128,7 +109,7 @@ class DocumentIndexCache:
             return None
 
         try:
-            parsed = DirectoryIndex.model_validate_json(_decode_str(raw))
+            parsed = DirectoryIndex.model_validate_json(decode_valkey_str(raw))
         except Exception as exc:  # corrupt Valkey payload falls back to S3
             logger.warning(
                 "Valkey index cache payload invalid (workspace_id=%s); evicting key and falling back to S3: %s",
