@@ -1078,6 +1078,28 @@ class BizCareOrchestrator:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         trace_token = trace_id_var.set(run_id)
         ws_token = workspace_id_var.set(self.workspace_id)
+        try:
+            with self.memory.session_scope(session_id):
+                return self._handle_in_scope(
+                    message=message,
+                    session_id=session_id,
+                    run_id=run_id,
+                    on_status=on_status,
+                    on_part=on_part,
+                )
+        finally:
+            workspace_id_var.reset(ws_token)
+            trace_id_var.reset(trace_token)
+
+    def _handle_in_scope(
+        self,
+        *,
+        message: str,
+        session_id: str,
+        run_id: str,
+        on_status: Callable[[str, str], None] | None,
+        on_part: Callable[[dict[str, Any]], None] | None,
+    ) -> TurnResult:
         lf_trace_token: Any | None = None
         try:
             started = time.perf_counter()
@@ -1303,8 +1325,6 @@ class BizCareOrchestrator:
         finally:
             if lf_trace_token is not None:
                 langfuse_trace_id_var.reset(lf_trace_token)
-            workspace_id_var.reset(ws_token)
-            trace_id_var.reset(trace_token)
 
     def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
         """Staff settle a pending turn: approve | edit | reject. The graph resumes from the await_review node."""
@@ -1319,6 +1339,28 @@ class BizCareOrchestrator:
             raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
         trace_token = trace_id_var.set(review.run_id)
         ws_token = workspace_id_var.set(self.workspace_id)
+        try:
+            with self.memory.session_scope(review.session_id):
+                return self._decide_in_scope(
+                    review=review,
+                    review_id=review_id,
+                    decision=decision,
+                    reply=reply,
+                    note=note,
+                )
+        finally:
+            workspace_id_var.reset(ws_token)
+            trace_id_var.reset(trace_token)
+
+    def _decide_in_scope(
+        self,
+        *,
+        review: Review,
+        review_id: str,
+        decision: str,
+        reply: str | None,
+        note: str,
+    ) -> Review:
         lf_trace_token: Any | None = None
         try:
             started = time.perf_counter()
@@ -1481,8 +1523,6 @@ class BizCareOrchestrator:
         finally:
             if lf_trace_token is not None:
                 langfuse_trace_id_var.reset(lf_trace_token)
-            workspace_id_var.reset(ws_token)
-            trace_id_var.reset(trace_token)
 
     def _write_trace(self, record: dict[str, Any]) -> None:
         # Offload immutable trace writes to the daemon pool when async tracing is enabled;
@@ -1916,6 +1956,8 @@ class BizCareOrchestrator:
                 defer_confirmation_reminder=True,
                 **run_kwargs,
             )
+            if getattr(agent, "_memory", None) is not self.memory:
+                self.memory.invalidate_scope(state["session_id"])
         except WorkspaceUnavailable as exc:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
             # and keep the turn in memory instead of failing the request with a 500.
@@ -2225,6 +2267,8 @@ class BizCareOrchestrator:
                         defer_confirmation_reminder=True,
                         **run_kwargs,
                     )
+                    if getattr(agent, "_memory", None) is not self.memory:
+                        self.memory.invalidate_scope(state["session_id"])
                 except WorkspaceUnavailable as exc:
                     logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
                     degraded_parts: list[str] = []
