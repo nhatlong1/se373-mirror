@@ -1,7 +1,7 @@
 "use client";
 import { Ban, ExternalLink, Eye, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   DocumentError,
   IndexDocumentEntry,
@@ -350,33 +350,45 @@ export function DocumentListView({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const filteredDocs = documents.filter((doc) => {
-    // Search filter without regex
-    if (searchTerm.trim().length > 0) {
-      const q = searchTerm.trim().toLowerCase();
-      if (!doc.doc_id.toLowerCase().includes(q)) {
+  const filteredDocs = useMemo(() => {
+    const normalizedSearch = searchTerm.trim().toLowerCase();
+    const filterBySearch = normalizedSearch.length > 0;
+    const filterByFormat = formatFilter !== "all";
+    const filterByStatus = statusFilter !== "all";
+
+    if (!filterBySearch && !filterByFormat && !filterByStatus) {
+      return documents;
+    }
+
+    return documents.filter((doc) => {
+      // Search filter without regex
+      if (filterBySearch && !doc.doc_id.toLowerCase().includes(normalizedSearch)) {
         return false;
       }
-    }
 
-    // Format filter
-    const fmt = getFormatGroup(doc.doc_id);
-    if (formatFilter !== "all" && fmt.group !== formatFilter) {
-      return false;
-    }
+      // Format filter
+      if (filterByFormat) {
+        const fmt = getFormatGroup(doc.doc_id);
+        if (fmt.group !== formatFilter) {
+          return false;
+        }
+      }
 
-    // Status filter using unified runtime resolution
-    const resolved = resolveDocumentPortalStatus(
-      doc,
-      latestOpsByDocId?.[doc.doc_id],
-      lastErrorsByDocId?.[doc.doc_id]
-    );
-    if (statusFilter !== "all" && resolved.status !== statusFilter) {
-      return false;
-    }
+      // Status filter using unified runtime resolution
+      if (filterByStatus) {
+        const resolved = resolveDocumentPortalStatus(
+          doc,
+          latestOpsByDocId?.[doc.doc_id],
+          lastErrorsByDocId?.[doc.doc_id]
+        );
+        if (resolved.status !== statusFilter) {
+          return false;
+        }
+      }
 
-    return true;
-  });
+      return true;
+    });
+  }, [documents, searchTerm, formatFilter, statusFilter, latestOpsByDocId, lastErrorsByDocId]);
 
   const totalPages = Math.max(1, Math.ceil(filteredDocs.length / pageSize));
   const safePage = Math.min(page, totalPages);

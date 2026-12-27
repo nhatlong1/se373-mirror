@@ -14,10 +14,12 @@ import {
   KnowledgeQueryResult,
   OperationHandle,
   OperationEvent,
+  OperationsStatusBatchResponse,
   ReconcileResponse,
 } from "@/types/portal";
 
 export const MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50;
+export const MAX_OPERATIONS_STATUS_BATCH_SIZE = 50;
 
 function encodeDocPath(docId: string): string {
   const trimmed = docId.startsWith("/") ? docId.slice(1) : docId;
@@ -451,6 +453,50 @@ export const portalKbService = {
     }
 
     return await response.json();
+  },
+
+  async getOperationsBatch(
+    workspaceId: string,
+    opIds: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<OperationsStatusBatchResponse> {
+    const uniqueOpIds = Array.from(
+      new Set(opIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    );
+    if (uniqueOpIds.length === 0) {
+      return { operations: {}, missing_op_ids: [] };
+    }
+
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/status`;
+    const operations: Record<string, OperationEvent> = {};
+    const missingOpIds: string[] = [];
+
+    for (let offset = 0; offset < uniqueOpIds.length; offset += MAX_OPERATIONS_STATUS_BATCH_SIZE) {
+      const chunk = uniqueOpIds.slice(offset, offset + MAX_OPERATIONS_STATUS_BATCH_SIZE);
+      const response = await fetch(url, {
+        method: "POST",
+        headers: buildAuthHeaders(workspaceId, { json: true }),
+        body: JSON.stringify({ op_ids: chunk }),
+        signal: options?.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(await parseKbError(response, "Không thể lấy thông tin tiến trình"));
+      }
+
+      const data = (await response.json()) as OperationsStatusBatchResponse;
+      if (data.operations) {
+        Object.assign(operations, data.operations);
+      }
+      if (Array.isArray(data.missing_op_ids)) {
+        missingOpIds.push(...data.missing_op_ids);
+      }
+    }
+
+    return {
+      operations,
+      missing_op_ids: missingOpIds,
+    };
   },
 
   async subscribeWorkspaceEvents(

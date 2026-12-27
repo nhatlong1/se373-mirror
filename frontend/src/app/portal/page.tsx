@@ -3,23 +3,14 @@ import { BarChart3, BookOpen, ChevronDown, Code2, MessagesSquare, Search, Sparkl
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { ConsoleSwitcher } from "@/components/ui/ConsoleSwitcher";
 
-import React, { useState, useEffect, useCallback, useId, useRef, useSyncExternalStore } from "react";
+import React, { useState, useEffect, useCallback, useId, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { User, WorkspaceInfo } from "@/types/auth";
-import {
-  DocumentError,
-  IndexDocumentEntry,
-  OperationEvent,
-  OperationHandle,
-} from "@/types/portal";
+import { OperationHandle } from "@/types/portal";
 import { authService } from "@/services/authService";
-import {
-  MAX_DOCUMENT_ERRORS_BATCH_SIZE,
-  portalKbService,
-} from "@/services/portalKbService";
-import { useSseSubscription } from "@/hooks/useSseSubscription";
-import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
+import { portalKbService } from "@/services/portalKbService";
+import { usePortalKbLifecycle } from "@/hooks/usePortalKbLifecycle";
 import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
@@ -40,16 +31,6 @@ import {
   UnsavedChangesProvider,
   useUnsavedChanges,
 } from "@/components/portal/config/unsavedChanges";
-import {
-  OperationBannerState,
-  applyOperationEventToDocuments,
-  createInitialQueuedEvent,
-  formatActiveOperationsBanner,
-  formatTerminalOperationBanner,
-  isActiveOperationStatus,
-  isNewerOperationEvent,
-  isTerminalOperationStatus,
-} from "@/components/portal/portalStatus";
 import { Button, buttonClasses } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
@@ -152,8 +133,6 @@ const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => (
 }));
 
 const ACTIVE_OP_TOAST_ID = "portal-active-op";
-const FETCH_DEBOUNCE_MS = 300;
-const FETCH_MAX_WAIT_MS = 1500;
 const emptySubscribe = () => () => {};
 
 function getUrlPortalTab(): PortalTab | null {
@@ -200,17 +179,6 @@ function PortalPageContent() {
   const [authModalInitialTab, setAuthModalInitialTab] = useState<AuthTab>("login");
   const [isAuthReady, setIsAuthReady] = useState(false);
 
-  // Documents & runtime index status state
-  const [documents, setDocuments] = useState<IndexDocumentEntry[]>([]);
-  const [latestOpsByDocId, setLatestOpsByDocId] = useState<
-    Record<string, OperationEvent>
-  >({});
-  const [lastErrorsByDocId, setLastErrorsByDocId] = useState<
-    Record<string, DocumentError>
-  >({});
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   // Active modals / drawers
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadLockedDocId, setUploadLockedDocId] = useState<string | null>(null);
@@ -230,15 +198,13 @@ function PortalPageContent() {
     setAuthModalOpen(true);
   }, []);
 
-  // Multi-operation tracking & notifications
-  const [activeOpBanner, setActiveOpBanner] = useState<OperationBannerState | null>(null);
+  // Notifications
   const {
     toasts: alertToasts,
     push: pushAlertToast,
     dismiss: dismissAlertToast,
     clear: clearAlertToasts,
   } = useToasts();
-  const [trackedOpIds, setTrackedOpIds] = useState<string[]>([]);
 
   const pushPortalAlert = useCallback(
     (tone: ToastTone, message: string) => {
@@ -247,27 +213,40 @@ function PortalPageContent() {
     [pushAlertToast]
   );
 
+  const {
+    documents,
+    latestOpsByDocId,
+    lastErrorsByDocId,
+    loading,
+    error,
+    setError,
+    trackedOpIds,
+    activeOpBanner,
+    dismissActiveOpBanner,
+    fetchDocuments,
+    handleVisibleErroredDocIdsChange,
+    trackNewOperation,
+    waitForOperation,
+    resetKbState,
+  } = usePortalKbLifecycle({
+    userId: currentUser?.user_id || "",
+    userRole: currentUser?.role || "",
+    workspaceId: activeWorkspaceId,
+    isKbTabActive: activeTab === "kb",
+    pushAlert: pushPortalAlert,
+    clearAlertToasts,
+  });
+
   const handleDismissToast = useCallback(
     (id: string) => {
       if (id === ACTIVE_OP_TOAST_ID) {
-        setActiveOpBanner(null);
+        dismissActiveOpBanner();
         return;
       }
       dismissAlertToast(id);
     },
-    [dismissAlertToast]
+    [dismissActiveOpBanner, dismissAlertToast]
   );
-
-  const fetchSeqRef = useRef<number>(0);
-  const fetchAbortControllerRef = useRef<AbortController | null>(null);
-  const fetchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fetchMaxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sseConnectedRef = useRef<boolean>(false);
-  const requestedErrorDocIdsRef = useRef<Set<string>>(new Set());
-  const sessionActiveOpsRef = useRef<Set<string>>(new Set());
-  const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
-  const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
-  const latestEventsByDocIdRef = useRef<Map<string, OperationEvent>>(new Map());
 
   const applyTabChange = useCallback((tab: PortalTab, traceRunId?: string | null) => {
     setSelectedTraceRunId(tab === "traces" ? (traceRunId ?? null) : null);
@@ -362,457 +341,6 @@ function PortalPageContent() {
     };
   }, [staffRedirectPending, shouldFetchInitialWorkspaces, openAuthModal, router]);
 
-  const cancelScheduledFetch = useCallback(() => {
-    if (fetchDebounceTimerRef.current !== null) {
-      clearTimeout(fetchDebounceTimerRef.current);
-      fetchDebounceTimerRef.current = null;
-    }
-    if (fetchMaxWaitTimerRef.current !== null) {
-      clearTimeout(fetchMaxWaitTimerRef.current);
-      fetchMaxWaitTimerRef.current = null;
-    }
-  }, []);
-
-  // Fetch documents & hydrate persisted last_error only for has_error STORED documents via bounded batch endpoint
-  const fetchDocumentsAsync = useCallback(() => {
-    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
-      return Promise.resolve();
-    }
-    fetchAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    fetchAbortControllerRef.current = controller;
-
-    const reqSeq = ++fetchSeqRef.current;
-    return portalKbService
-      .listDocuments(activeWorkspaceId, { signal: controller.signal })
-      .then((idx) => {
-        if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
-        setError(null);
-        setDocuments(idx.documents);
-
-        const erroredDocIds = idx.documents
-          .filter(
-            (d) =>
-              d.has_error === true &&
-              (d.state || "").toUpperCase() === "STORED"
-          )
-          .map((d) => d.doc_id);
-        requestedErrorDocIdsRef.current = new Set();
-
-        if (erroredDocIds.length === 0) {
-          setLastErrorsByDocId({});
-          return;
-        }
-
-        const batchIds = erroredDocIds.slice(0, MAX_DOCUMENT_ERRORS_BATCH_SIZE);
-        for (const id of batchIds) {
-          requestedErrorDocIdsRef.current.add(id);
-        }
-
-        return portalKbService
-          .getDocumentErrors(activeWorkspaceId, batchIds)
-          .catch(() => ({} as Record<string, DocumentError>))
-          .then((nextErrors) => {
-            if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
-            setLastErrorsByDocId(nextErrors);
-          });
-      })
-      .catch((err: unknown) => {
-        if (
-          controller.signal.aborted ||
-          (err instanceof DOMException && err.name === "AbortError") ||
-          reqSeq !== fetchSeqRef.current
-        ) {
-          return;
-        }
-        setError(
-          err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
-        );
-      })
-      .finally(() => {
-        if (fetchAbortControllerRef.current === controller) {
-          fetchAbortControllerRef.current = null;
-        }
-        if (reqSeq === fetchSeqRef.current) {
-          setLoading(false);
-        }
-      });
-  }, [currentUser, activeWorkspaceId]);
-
-  const scheduleFetchDocuments = useCallback(() => {
-    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
-      return;
-    }
-    if (fetchDebounceTimerRef.current !== null) {
-      clearTimeout(fetchDebounceTimerRef.current);
-      fetchDebounceTimerRef.current = null;
-    }
-    const flush = () => {
-      cancelScheduledFetch();
-      void fetchDocumentsAsync();
-    };
-    fetchDebounceTimerRef.current = setTimeout(flush, FETCH_DEBOUNCE_MS);
-    if (fetchMaxWaitTimerRef.current === null) {
-      fetchMaxWaitTimerRef.current = setTimeout(flush, FETCH_MAX_WAIT_MS);
-    }
-  }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
-
-  const scheduleFetchDocumentsRef = useRef(scheduleFetchDocuments);
-  useEffect(() => {
-    scheduleFetchDocumentsRef.current = scheduleFetchDocuments;
-  }, [scheduleFetchDocuments]);
-
-  const handleVisibleErroredDocIdsChange = useCallback(
-    (visibleDocIds: string[]) => {
-      if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
-        return;
-      }
-      const pendingIds = visibleDocIds
-        .filter((id) => !requestedErrorDocIdsRef.current.has(id))
-        .slice(0, MAX_DOCUMENT_ERRORS_BATCH_SIZE);
-      if (pendingIds.length === 0) {
-        return;
-      }
-      for (const id of pendingIds) {
-        requestedErrorDocIdsRef.current.add(id);
-      }
-      const reqSeq = fetchSeqRef.current;
-      void portalKbService
-        .getDocumentErrors(activeWorkspaceId, pendingIds)
-        .catch(() => ({} as Record<string, DocumentError>))
-        .then((errors) => {
-          if (reqSeq !== fetchSeqRef.current) return;
-          if (Object.keys(errors).length === 0) return;
-          setLastErrorsByDocId((prev) => ({ ...prev, ...errors }));
-        });
-    },
-    [currentUser, activeWorkspaceId]
-  );
-
-  const fetchDocuments = useCallback(async () => {
-    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
-      return;
-    }
-    cancelScheduledFetch();
-    setLoading(true);
-    setError(null);
-    await fetchDocumentsAsync();
-  }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
-
-  const docsFetchKey =
-    currentUser && currentUser.role === "owner" && activeWorkspaceId
-      ? `${currentUser.user_id}:${activeWorkspaceId}`
-      : "";
-  const [prevDocsFetchKey, setPrevDocsFetchKey] = useState(docsFetchKey);
-  if (prevDocsFetchKey !== docsFetchKey) {
-    setPrevDocsFetchKey(docsFetchKey);
-    if (docsFetchKey) {
-      setLoading(true);
-      setError(null);
-    }
-  }
-
-  useEffect(() => {
-    if (!docsFetchKey) return;
-    void fetchDocumentsAsync();
-    return () => {
-      cancelScheduledFetch();
-      fetchAbortControllerRef.current?.abort();
-      fetchAbortControllerRef.current = null;
-    };
-  }, [docsFetchKey, cancelScheduledFetch, fetchDocumentsAsync]);
-
-  const getActiveSessionEvents = useCallback((): OperationEvent[] => {
-    const active: OperationEvent[] = [];
-    for (const [opId, opEv] of latestEventsByOpIdRef.current.entries()) {
-      if (sessionActiveOpsRef.current.has(opId) && isActiveOperationStatus(opEv.status)) {
-        active.push(opEv);
-      }
-    }
-    return active;
-  }, []);
-
-  // Unified handler for incoming operation events (SSE + fallback polling)
-  const handleOperationEvent = useCallback(
-    (ev: OperationEvent) => {
-      if (!activeWorkspaceId || ev.workspace_id !== activeWorkspaceId) {
-        return;
-      }
-
-      const prevOpEv = latestEventsByOpIdRef.current.get(ev.op_id);
-      const isNewerForOp = isNewerOperationEvent(ev, prevOpEv);
-      if (isNewerForOp) {
-        latestEventsByOpIdRef.current.set(ev.op_id, ev);
-      }
-
-      const prevDocEv = latestEventsByDocIdRef.current.get(ev.doc_id);
-      const isNewerForDoc = isNewerOperationEvent(ev, prevDocEv);
-      if (isNewerForDoc) {
-        latestEventsByDocIdRef.current.set(ev.doc_id, ev);
-      }
-
-      setLatestOpsByDocId((prev) => {
-        const existing = prev[ev.doc_id];
-        if (!isNewerOperationEvent(ev, existing)) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [ev.doc_id]: ev,
-        };
-      });
-
-      if (
-        isNewerForOp &&
-        isNewerForDoc &&
-        (ev.document_entry || ev.doc_state || ev.version != null)
-      ) {
-        setDocuments((prev) => applyOperationEventToDocuments(prev, ev, prevDocEv));
-      }
-
-      const upperStatus = (ev.status || "").toUpperCase();
-      const resolvedDocState = (
-        ev.document_entry?.state ||
-        ev.doc_state ||
-        ""
-      ).toUpperCase();
-      if (
-        isNewerForOp &&
-        isNewerForDoc &&
-        upperStatus === "FAILED" &&
-        (ev.error || ev.document_entry?.has_error)
-      ) {
-        setLastErrorsByDocId((prev) => ({
-          ...prev,
-          [ev.doc_id]: {
-            stage: ev.failed_stage || ev.stage,
-            message: ev.error?.message || "Index tài liệu thất bại",
-            at: ev.at,
-          },
-        }));
-      } else if (
-        isNewerForOp &&
-        isNewerForDoc &&
-        upperStatus === "SUCCEEDED" &&
-        resolvedDocState === "ACTIVE"
-      ) {
-        setLastErrorsByDocId((prev) => {
-          if (!(ev.doc_id in prev)) return prev;
-          const next = { ...prev };
-          delete next[ev.doc_id];
-          return next;
-        });
-      }
-
-      if (isActiveOperationStatus(ev.status)) {
-        sessionActiveOpsRef.current.add(ev.op_id);
-        if (upperStatus === "RUNNING") {
-          const nextBanner = formatActiveOperationsBanner(
-            getActiveSessionEvents(),
-            ev
-          );
-          if (nextBanner) {
-            setActiveOpBanner(nextBanner);
-          }
-        }
-        return;
-      }
-
-      if (isTerminalOperationStatus(ev.status)) {
-        setTrackedOpIds((prev) =>
-          prev.includes(ev.op_id) ? prev.filter((id) => id !== ev.op_id) : prev
-        );
-
-        const wasObservedInSession = sessionActiveOpsRef.current.has(ev.op_id);
-        if (
-          wasObservedInSession &&
-          !notifiedTerminalOpsRef.current.has(ev.op_id)
-        ) {
-          notifiedTerminalOpsRef.current.add(ev.op_id);
-          sessionActiveOpsRef.current.delete(ev.op_id);
-          const terminalBanner = formatTerminalOperationBanner(
-            ev,
-            sessionActiveOpsRef.current.size
-          );
-          pushPortalAlert(terminalBanner.tone, terminalBanner.message);
-          const remainingActive = getActiveSessionEvents();
-          setActiveOpBanner(
-            remainingActive.length > 0
-              ? formatActiveOperationsBanner(remainingActive)
-              : null
-          );
-          if (!sseConnectedRef.current || !ev.document_entry) {
-            scheduleFetchDocuments();
-          }
-        }
-      }
-    },
-    [
-      activeWorkspaceId,
-      getActiveSessionEvents,
-      pushPortalAlert,
-      scheduleFetchDocuments,
-    ]
-  );
-
-  const handleOperationEventRef = useRef(handleOperationEvent);
-  useEffect(() => {
-    handleOperationEventRef.current = handleOperationEvent;
-  }, [handleOperationEvent]);
-
-  // Real-time SSE subscription to workspace operation events
-  const currentUserId = currentUser?.user_id || "";
-  const currentUserRole = currentUser?.role || "";
-  const sseSessionKey =
-    currentUserId && currentUserRole === "owner" && activeWorkspaceId
-      ? `${currentUserId}:${activeWorkspaceId}`
-      : "";
-  const [prevSseSessionKey, setPrevSseSessionKey] = useState(sseSessionKey);
-  if (prevSseSessionKey !== sseSessionKey) {
-    setPrevSseSessionKey(sseSessionKey);
-    if (sseSessionKey) {
-      setLatestOpsByDocId({});
-      setLastErrorsByDocId({});
-      setTrackedOpIds([]);
-      setActiveOpBanner(null);
-      clearAlertToasts();
-    }
-  }
-
-  useEffect(() => {
-    if (!sseSessionKey) {
-      return;
-    }
-    sessionActiveOpsRef.current.clear();
-    notifiedTerminalOpsRef.current.clear();
-    latestEventsByOpIdRef.current.clear();
-    latestEventsByDocIdRef.current.clear();
-    sseConnectedRef.current = false;
-
-    return () => {
-      sseConnectedRef.current = false;
-    };
-  }, [sseSessionKey]);
-
-  const { connected: sseConnected } = useSseSubscription({
-    enabled: Boolean(sseSessionKey),
-    subscriptionKey: sseSessionKey || null,
-    subscribe: ({ signal, onOpen, onError, isActive }) =>
-      portalKbService.subscribeWorkspaceEvents(
-        activeWorkspaceId,
-        (ev) => {
-          if (isActive()) {
-            handleOperationEventRef.current(ev);
-          }
-        },
-        { signal, onOpen, onError }
-      ),
-    onOpen: () => {
-      sseConnectedRef.current = true;
-    },
-    onReconnect: () => {
-      scheduleFetchDocumentsRef.current();
-    },
-    onDisconnect: () => {
-      sseConnectedRef.current = false;
-    },
-  });
-
-  // Fallback polling ONLY while there are actively tracked in-flight operations, SSE is disconnected,
-  // the browser tab is visible, and no previous poll batch is still in flight.
-  useEffect(() => {
-    if (
-      !currentUserId ||
-      currentUserRole !== "owner" ||
-      !activeWorkspaceId ||
-      trackedOpIds.length === 0 ||
-      sseConnected
-    ) {
-      return;
-    }
-
-    return startVisibilityGuardedPoll(async () => {
-      const currentOps = [...trackedOpIds];
-      await Promise.all(
-        currentOps.map(async (opId) => {
-          try {
-            const ev = await portalKbService.getOperation(
-              activeWorkspaceId,
-              opId
-            );
-            handleOperationEventRef.current(ev);
-          } catch {
-            // Stop polling evicted/unknown op IDs cleanly
-            setTrackedOpIds((prev) => prev.filter((id) => id !== opId));
-          }
-        })
-      );
-    }, 2000);
-  }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds, sseConnected]);
-
-  const trackNewOperation = (
-    handle: OperationHandle,
-    initialMessage: string
-  ) => {
-    // Handle race where SSE already delivered the terminal event before HTTP 202 returned
-    const alreadySeen = latestEventsByOpIdRef.current.get(handle.op_id);
-    if (alreadySeen && isTerminalOperationStatus(alreadySeen.status)) {
-      if (!notifiedTerminalOpsRef.current.has(handle.op_id)) {
-        notifiedTerminalOpsRef.current.add(handle.op_id);
-        const terminalBanner = formatTerminalOperationBanner(
-          alreadySeen,
-          sessionActiveOpsRef.current.size
-        );
-        pushPortalAlert(terminalBanner.tone, terminalBanner.message);
-        if (!sseConnectedRef.current || !alreadySeen.document_entry) {
-          scheduleFetchDocuments();
-        }
-      }
-      return;
-    }
-
-    sessionActiveOpsRef.current.add(handle.op_id);
-    setTrackedOpIds((prev) =>
-      prev.includes(handle.op_id) ? prev : [...prev, handle.op_id]
-    );
-    const initialEvent = createInitialQueuedEvent(handle);
-    if (isNewerOperationEvent(initialEvent, alreadySeen)) {
-      latestEventsByOpIdRef.current.set(handle.op_id, initialEvent);
-    }
-    const prevDocEv = latestEventsByDocIdRef.current.get(handle.doc_id);
-    if (isNewerOperationEvent(initialEvent, prevDocEv)) {
-      latestEventsByDocIdRef.current.set(handle.doc_id, initialEvent);
-    }
-    setLatestOpsByDocId((prev) => {
-      const existing = prev[handle.doc_id];
-      if (!isNewerOperationEvent(initialEvent, existing)) {
-        return prev;
-      }
-      return {
-        ...prev,
-        [handle.doc_id]: initialEvent,
-      };
-    });
-    const activeEvents = getActiveSessionEvents();
-    if (activeEvents.length > 1) {
-      const summaryBanner = formatActiveOperationsBanner(
-        activeEvents,
-        initialEvent
-      );
-      if (summaryBanner) {
-        setActiveOpBanner(summaryBanner);
-      }
-    } else {
-      setActiveOpBanner({
-        tone: "info",
-        message: initialMessage,
-      });
-    }
-    if (!sseConnectedRef.current) {
-      scheduleFetchDocuments();
-    }
-  };
-
   const applyWorkspaceChange = useCallback((wsId: string) => {
     setSelectedTraceRunId(null);
     setActiveWorkspaceId(wsId);
@@ -885,21 +413,10 @@ function PortalPageContent() {
     setCurrentUser(null);
     setWorkspaces([]);
     setActiveWorkspaceId("");
-    setDocuments([]);
-    setLatestOpsByDocId({});
-    setLastErrorsByDocId({});
-    setTrackedOpIds([]);
-    setActiveOpBanner(null);
+    resetKbState();
     clearAlertToasts();
     setEditingDoc(null);
     setDetailDocId(null);
-    cancelScheduledFetch();
-    fetchAbortControllerRef.current?.abort();
-    fetchAbortControllerRef.current = null;
-    sessionActiveOpsRef.current.clear();
-    notifiedTerminalOpsRef.current.clear();
-    latestEventsByOpIdRef.current.clear();
-    latestEventsByDocIdRef.current.clear();
     openAuthModal("login");
   };
 
@@ -981,17 +498,6 @@ function PortalPageContent() {
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Thu hồi tài liệu thất bại");
     }
-  };
-
-  const waitForOperation = async (opId: string, timeoutMs = 180000) => {
-    const existing = latestEventsByOpIdRef.current.get(opId);
-    if (existing && isTerminalOperationStatus(existing.status)) {
-      return existing;
-    }
-    return portalKbService.waitForOperation(activeWorkspaceId, opId, {
-      timeoutMs,
-      onEvent: (ev) => handleOperationEventRef.current(ev),
-    });
   };
 
   const handleDeleteDoc = (docId: string, state?: string) => {

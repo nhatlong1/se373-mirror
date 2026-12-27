@@ -250,6 +250,59 @@ describe("portalKbService SSE helpers", () => {
     );
   });
 
+  it("getOperationsBatch short-circuits on empty list, deduplicates IDs, and chunks requests > 50", async () => {
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock;
+
+    const empty = await portalKbService.getOperationsBatch("ws-1", ["", "  "]);
+    expect(empty).toEqual({ operations: {}, missing_op_ids: [] });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const op0 = makeOpEvent({ op_id: "op_0", doc_id: "doc-0.md" });
+    const op55 = makeOpEvent({ op_id: "op_55", doc_id: "doc-55.md" });
+
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            operations: { op_0: op0 },
+            missing_op_ids: ["op_49"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            operations: { op_55: op55 },
+            missing_op_ids: ["op_60"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    // 65 unique IDs + 2 duplicates -> 2 POST requests (50 + 15)
+    const opIds = [
+      ...Array.from({ length: 65 }, (_, i) => `op_${i}`),
+      "op_0",
+      "op_55",
+    ];
+    const result = await portalKbService.getOperationsBatch("ws-1", opIds);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      op_ids: string[];
+    };
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      op_ids: string[];
+    };
+    expect(firstBody.op_ids).toHaveLength(50);
+    expect(secondBody.op_ids).toHaveLength(15);
+    expect(fetchMock.mock.calls[0][0]).toContain("/api/v1/kb/operations/status");
+    expect(result.operations).toEqual({ op_0: op0, op_55: op55 });
+    expect(result.missing_op_ids).toEqual(["op_49", "op_60"]);
+  });
+
   it("surfaces numeric HTTP status on failed SSE connection errors via onError", async () => {
     for (const status of [401, 403, 503]) {
       global.fetch = vi.fn().mockResolvedValueOnce(
