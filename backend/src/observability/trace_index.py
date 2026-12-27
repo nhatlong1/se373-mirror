@@ -19,8 +19,8 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
-from contextlib import closing
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -32,16 +32,24 @@ logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 INDEX_FILE = "trace_index.db"
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 BUSY_TIMEOUT_MS = 5000
 HEAD_HASH_BYTES = 256
 _WRITE_RETRIES = 12
 _DEFAULT_RETENTION_DAYS = 30
 _DEFAULT_MAX_RUNS = 10_000
 _EXPORT_FETCH_BATCH_SIZE = 500
+_ORPHAN_DELETE_BATCH_SIZE = 500
+_INCREMENTAL_VACUUM_MAX_PAGES = 256
 
 _init_lock = threading.Lock()
 _initialized_dbs: set[tuple[str, int]] = set()
+_legacy_imported_dbs: set[tuple[str, int]] = set()
+
+_conn_local = threading.local()
+_conn_registry_lock = threading.Lock()
+_all_cached_conns: set[sqlite3.Connection] = set()
+_cache_generation = 0
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -83,7 +91,8 @@ CREATE TABLE IF NOT EXISTS trace_runs (
     input_preview TEXT NOT NULL,
     reply_preview TEXT NOT NULL,
     api_unavailable_tool_calls INTEGER NOT NULL DEFAULT 0,
-    search_text TEXT NOT NULL
+    search_text TEXT NOT NULL,
+    summary_state_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_trace_runs_ts
@@ -134,8 +143,9 @@ INSERT OR REPLACE INTO trace_runs (
     input_preview,
     reply_preview,
     api_unavailable_tool_calls,
-    search_text
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    search_text,
+    summary_state_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -157,6 +167,119 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     return conn
+
+
+def _stat_inode(path: Path) -> int:
+    try:
+        return path.stat().st_ino
+    except OSError:
+        return 0
+
+
+def _close_quietly(conn: sqlite3.Connection) -> None:
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.Error:
+        logger.debug("Ignoring sqlite3 error while rolling back cached trace connection", exc_info=True)
+    try:
+        conn.close()
+    except sqlite3.Error:
+        logger.debug("Ignoring sqlite3 error while closing cached trace connection", exc_info=True)
+
+
+def _thread_conn_map() -> dict[str, tuple[int, sqlite3.Connection]]:
+    gen = _cache_generation
+    if getattr(_conn_local, "gen", -1) != gen:
+        _conn_local.gen = gen
+        _conn_local.conns = {}
+    conns: dict[str, tuple[int, sqlite3.Connection]] = _conn_local.conns
+    return conns
+
+
+def _get_cached_connection(db_path: Path) -> tuple[sqlite3.Connection, int]:
+    """Return a reused per-thread SQLite connection keyed by ``(db_path, inode)``."""
+    db_key = str(db_path)
+    current_ino = _stat_inode(db_path)
+    conns = _thread_conn_map()
+    cached = conns.get(db_key)
+    if cached is not None:
+        cached_ino, cached_conn = cached
+        if current_ino != 0 and cached_ino == current_ino:
+            return cached_conn, current_ino
+        conns.pop(db_key, None)
+        with _conn_registry_lock:
+            _all_cached_conns.discard(cached_conn)
+        with _init_lock:
+            _initialized_dbs.discard((db_key, cached_ino))
+            _legacy_imported_dbs.discard((db_key, cached_ino))
+        _close_quietly(cached_conn)
+
+    conn = _connect(db_path)
+    actual_ino = _stat_inode(db_path)
+    if current_ino == 0 and actual_ino:
+        # File was newly created by _connect; clear any stale cache entry in case the OS recycled the inode.
+        with _init_lock:
+            _initialized_dbs.discard((db_key, actual_ino))
+            _legacy_imported_dbs.discard((db_key, actual_ino))
+    with _conn_registry_lock:
+        if getattr(_conn_local, "gen", -1) == _cache_generation:
+            _all_cached_conns.add(conn)
+            conns[db_key] = (actual_ino, conn)
+        else:
+            _conn_local.gen = _cache_generation
+            _conn_local.conns = {db_key: (actual_ino, conn)}
+            _all_cached_conns.add(conn)
+    return conn, actual_ino
+
+
+def _discard_cached_connection(db_path: Path, conn: sqlite3.Connection) -> None:
+    """Remove and close a broken or invalidated cached SQLite connection."""
+    db_key = str(db_path)
+    conns = getattr(_conn_local, "conns", None)
+    if isinstance(conns, dict):
+        entry = conns.get(db_key)
+        if entry is not None and entry[1] is conn:
+            conns.pop(db_key, None)
+    with _conn_registry_lock:
+        _all_cached_conns.discard(conn)
+    _close_quietly(conn)
+
+
+@contextmanager
+def _cached_connection(db_path: Path) -> Generator[tuple[sqlite3.Connection, int], None, None]:
+    """Yield a thread-local cached ``(conn, inode)`` and discard it cleanly on database errors."""
+    conn, ino = _get_cached_connection(db_path)
+    try:
+        yield conn, ino
+    except sqlite3.Error:
+        _discard_cached_connection(db_path, conn)
+        raise
+    except BaseException:
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        except sqlite3.Error:
+            _discard_cached_connection(db_path, conn)
+        raise
+
+
+def close_cached_connections() -> int:
+    """Close all cached thread-local trace SQLite connections across threads.
+
+    Safe to call during ``ManagedTraceWriter.shutdown`` and pytest teardown.
+    Returns the number of connections closed.
+    """
+    global _cache_generation
+    with _conn_registry_lock:
+        _cache_generation += 1
+        conns = list(_all_cached_conns)
+        _all_cached_conns.clear()
+    with _init_lock:
+        _legacy_imported_dbs.clear()
+    for conn in conns:
+        _close_quietly(conn)
+    return len(conns)
 
 
 def _is_busy_error(exc: sqlite3.OperationalError) -> bool:
@@ -333,12 +456,16 @@ def _ensure_record_metadata_columns(conn: sqlite3.Connection, *, force_backfill:
 
 
 def _ensure_run_summary_columns(conn: sqlite3.Connection) -> bool:
-    """Idempotently add v5 ``langfuse_trace_id`` column to ``trace_runs``."""
+    """Idempotently add v5 ``langfuse_trace_id`` and v6 ``summary_state_json`` columns to ``trace_runs``."""
     cols = {str(col["name"]) for col in conn.execute("PRAGMA table_info(trace_runs)").fetchall()}
+    added = False
     if "langfuse_trace_id" not in cols:
         conn.execute("ALTER TABLE trace_runs ADD COLUMN langfuse_trace_id TEXT")
-        return True
-    return False
+        added = True
+    if "summary_state_json" not in cols:
+        conn.execute("ALTER TABLE trace_runs ADD COLUMN summary_state_json TEXT")
+        added = True
+    return added
 
 
 def _init_schema(conn: sqlite3.Connection) -> None:
@@ -366,20 +493,17 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     _run_write_tx(conn, _create)
 
 
-def _ensure_initialized(db_path: Path, conn: sqlite3.Connection) -> None:
-    try:
-        ino = db_path.stat().st_ino
-    except OSError:
-        ino = 0
-    key = (str(db_path), ino)
-    if ino and key in _initialized_dbs:
-        return
+def _ensure_initialized(db_path: Path, conn: sqlite3.Connection, *, ino: int | None = None) -> int:
+    resolved_ino = _stat_inode(db_path) if ino is None else ino
+    key = (str(db_path), resolved_ino)
+    if resolved_ino and key in _initialized_dbs:
+        return resolved_ino
 
     with _init_lock:
-        if ino and key in _initialized_dbs:
-            return
+        if resolved_ino and key in _initialized_dbs:
+            return resolved_ino
         needs_init = True
-        if ino:
+        if resolved_ino:
             try:
                 row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
                 if row is not None and row["value"] == SCHEMA_VERSION:
@@ -388,12 +512,10 @@ def _ensure_initialized(db_path: Path, conn: sqlite3.Connection) -> None:
                 needs_init = True
         if needs_init:
             _init_schema(conn)
-        try:
-            final_ino = db_path.stat().st_ino
-        except OSError:
-            final_ino = 0
+        final_ino = _stat_inode(db_path)
         if final_ino:
             _initialized_dbs.add((str(db_path), final_ino))
+        return final_ino
 
 
 def _read_meta(conn: sqlite3.Connection) -> dict[str, str]:
@@ -420,6 +542,479 @@ def _valid_record(rec: Any, workspace_id: str) -> TypeGuard[dict[str, Any]]:
     return isinstance(rec, dict) and bool(rec.get("run_id")) and rec.get("workspace_id", workspace_id) == workspace_id
 
 
+def _new_run_summary_state(run_id: str, first_seq: int) -> dict[str, Any]:
+    """Create an empty compact incremental summary state for a single ``run_id``."""
+    return {
+        "v": 1,
+        "rid": run_id,
+        "fseq": first_seq,
+        "n": 0,
+        "cid": "",
+        "lf": "",
+        "ts": None,
+        "deliv": None,
+        "wf": None,
+        "rd": None,
+        "cb": None,
+        "uc03": None,
+        "tc": 0,
+        "api_u": 0,
+        "tkt_t": False,
+        "tkt_b": False,
+        "cmp": False,
+        "t_err": False,
+        "t_fail": False,
+        "t_ret": False,
+        "r_err": False,
+        "r_flg": False,
+        "r_deg": False,
+        "r_pnd": False,
+        "ws_u": False,
+        "llm_e": False,
+        "mg_r": False,
+        "tk_wf": None,
+        "tk_cb": None,
+        "tk_rv_b": None,
+        "tk_rv_s": None,
+        "tk_rs_b": None,
+        "tk_rs_s": None,
+        "emb_t": 0,
+        "emb_c": 0.0,
+    }
+
+
+def _preview_if_truthy(value: Any, preview_fn: Callable[[Any], str]) -> str | None:
+    if not value:
+        return None
+    return preview_fn(value)
+
+
+def _fold_record_into_state(state: dict[str, Any], rec: dict[str, Any]) -> None:
+    """Fold a single trace record into compact per-run summary state in O(1) time.
+
+    Preserves exact output parity with ``services.trace_explorer.summarize``,
+    ``_by_kind``, ``_merge_callback_records``, ``_tokens``, ``flags``, ``_status``,
+    ``_tool_calls``, and ``_tool_result_status``.
+    """
+    from services.trace_explorer import (
+        OK_TOOL_STATUSES,
+        TICKET_TOOLS,
+        _kind,
+        _preview,
+        _tool_result_status,
+    )
+
+    if state["n"] == 0:
+        state["cid"] = str(rec.get("conversation_id") or "")
+    state["n"] += 1
+
+    if not state["lf"]:
+        raw_lf = rec.get("langfuse_trace_id")
+        if isinstance(raw_lf, str) and raw_lf.strip():
+            state["lf"] = raw_lf.strip()
+
+    ts = str(rec.get("timestamp") or "")
+    if state["ts"] is None or ts < state["ts"]:
+        state["ts"] = ts
+
+    kind = _kind(rec)
+
+    # All-records monotone flags and counters
+    if rec.get("ticket_branch"):
+        state["tkt_b"] = True
+    if rec.get("compaction"):
+        state["cmp"] = True
+
+    rec_status = rec.get("status")
+    if rec_status == TraceStatus.ERROR.value or rec.get("error"):
+        state["r_err"] = True
+    if rec_status == TraceStatus.FLAGGED.value:
+        state["r_flg"] = True
+    if rec_status == TraceStatus.DEGRADED.value:
+        state["r_deg"] = True
+    if rec_status == TraceStatus.PENDING_REVIEW.value:
+        state["r_pnd"] = True
+    if rec.get("workspace_unavailable"):
+        state["ws_u"] = True
+
+    retrieval_val = rec.get("retrieval")
+    if (isinstance(retrieval_val, dict) and retrieval_val.get("reason") in ("llm_error", "agent_error")) or bool(
+        rec.get("llm_errors")
+    ):
+        state["llm_e"] = True
+
+    mg_val = rec.get("money_guard")
+    if isinstance(mg_val, dict) and bool(mg_val.get("reply_replaced")):
+        state["mg_r"] = True
+
+    # Tool calls and channel_send deliveries
+    for call in rec.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        state["tc"] += 1
+        if call.get("tool_name") in TICKET_TOOLS:
+            state["tkt_t"] = True
+        call_status = call.get("status")
+        res_status = _tool_result_status(call)
+        if call_status == "error":
+            state["t_err"] = True
+            state["t_fail"] = True
+        elif (res_status or "ok") not in OK_TOOL_STATUSES:
+            state["t_fail"] = True
+        if res_status == "api_unavailable":
+            state["api_u"] += 1
+        output = call.get("output")
+        if isinstance(output, dict):
+            attempts = output.get("attempts")
+            if isinstance(attempts, int) and attempts > 1:
+                state["t_ret"] = True
+            if kind == "channel_send":
+                state["deliv"] = output.get("status")
+
+    # Embedding calls totals
+    for emb_call in rec.get("embedding_calls") or []:
+        if not isinstance(emb_call, dict):
+            continue
+        p = int(emb_call.get("prompt_tokens") or 0)
+        t = int(emb_call.get("total_tokens") or p)
+        state["emb_t"] += t
+        state["emb_c"] += float(emb_call.get("estimated_cost_usd") or 0.0)
+
+    # Token usage buckets
+    usage = rec.get("token_usage")
+    if isinstance(usage, dict):
+        t = int(usage.get("total_tokens") or 0)
+        usd = round(float(usage.get("estimated_cost_usd") or 0.0), 6)
+        emb_t = int(usage.get("embedding_tokens") or 0)
+        emb_usd = float(usage.get("embedding_cost_usd") or 0.0)
+        entry = [t, usd, emb_t, emb_usd]
+        phase = rec.get("phase")
+        if kind == "workflow":
+            cur_best = state["tk_wf"]
+            if cur_best is None or t > cur_best[0]:
+                state["tk_wf"] = entry
+        elif kind == "review_decision":
+            cur_best = state["tk_rv_b"]
+            if cur_best is None or t > cur_best[0]:
+                state["tk_rv_b"] = entry
+            cur_sum = state["tk_rv_s"]
+            if cur_sum is None:
+                state["tk_rv_s"] = list(entry)
+            else:
+                cur_sum[0] += t
+                cur_sum[1] += usd
+                cur_sum[2] += emb_t
+                cur_sum[3] += emb_usd
+        elif kind == "callback" and phase == "review_resume":
+            cur_best = state["tk_rs_b"]
+            if cur_best is None or t > cur_best[0]:
+                state["tk_rs_b"] = entry
+            cur_sum = state["tk_rs_s"]
+            if cur_sum is None:
+                state["tk_rs_s"] = list(entry)
+            else:
+                cur_sum[0] += t
+                cur_sum[1] += usd
+                cur_sum[2] += emb_t
+                cur_sum[3] += emb_usd
+        else:
+            cur_best = state["tk_cb"]
+            if cur_best is None or t > cur_best[0]:
+                state["tk_cb"] = entry
+
+    # Kind-specific views matching _by_kind / _merge_callback_records
+    if kind == "workflow":
+        reviewer = rec.get("uc08_review") or {}
+        uc08_blocked = False
+        uc08_revised = False
+        if reviewer:
+            rounds = reviewer.get("rounds") or []
+            first_draft = (rounds[0] or {}).get("draft") if rounds else None
+            if reviewer.get("final_verdict") not in (None, "approve"):
+                uc08_blocked = True
+            elif first_draft is not None and reviewer.get("final_reply") != first_draft:
+                uc08_revised = True
+        ret = rec.get("retrieval") or {}
+        rev = rec.get("review")
+        state["wf"] = {
+            "h": rec.get("handler") or "",
+            "ik": "intent" in rec,
+            "cl": any(isinstance(n, dict) and n.get("node") == "classify" for n in rec.get("nodes") or []),
+            "pi": (rec.get("intent") or {}).get("primary_intent"),
+            "hr": bool(rec.get("retrieval")),
+            "ni": bool(ret.get("no_info")),
+            "rr": (ret.get("attempts") or 0) > 1,
+            "ht": bool((rec.get("memory") or {}).get("history_turns")),
+            "hu": bool(rec.get("uc08_review")),
+            "uv": reviewer.get("final_verdict") or rec.get("review_verdict"),
+            "ub": uc08_blocked,
+            "ur": uc08_revised,
+            "rs": (rev or {}).get("status"),
+            "lat": rec.get("total_latency_ms"),
+            "in": _preview_if_truthy(rec.get("input_message"), _preview),
+            "rp": _preview_if_truthy(rec.get("final_response"), _preview),
+        }
+    elif kind == "review_decision":
+        rev = rec.get("review")
+        state["rd"] = {
+            "h": rec.get("handler", ""),
+            "hr": bool(rev),
+            "rs": (rev or {}).get("status"),
+            "rp": _preview_if_truthy(rec.get("final_response"), _preview),
+        }
+    elif kind == "uc03":
+        state["uc03"] = {
+            "ik": "intent_classification" in rec,
+            "pi": (rec.get("intent_classification") or {}).get("primary_intent"),
+            "lat": rec.get("total_latency_ms"),
+            "in": _preview_if_truthy(rec.get("input_message"), _preview),
+        }
+    elif kind == "callback":
+        cb = state["cb"]
+        if cb is None:
+            list_sig = False
+            nonlist_sig = False
+            for f in ("tool_calls", "ticket_branch", "confirmations"):
+                v = rec.get(f)
+                if isinstance(v, list):
+                    if v:
+                        list_sig = True
+                elif v:
+                    nonlist_sig = True
+            ic_val = rec.get("intent_classification")
+            mg = rec.get("money_guard")
+            fp = rec.get("fast_path")
+            lat = rec.get("total_latency_ms")
+            in_msg = rec.get("input_message")
+            state["cb"] = {
+                "n0": rec.get("node") is None,
+                "ls": list_sig,
+                "nls": nonlist_sig,
+                "mgs": mg is not None,
+                "mgt": bool(mg),
+                "fps": fp is not None,
+                "fpt": bool(fp),
+                "ik": "intent_classification" in rec,
+                "ics": ic_val is not None,
+                "pi": (ic_val or {}).get("primary_intent") if isinstance(ic_val, dict) else None,
+                "lats": lat is not None,
+                "lat": lat,
+                "ins": in_msg is not None,
+                "in": _preview_if_truthy(in_msg, _preview),
+            }
+        else:
+            # Subsequent callback merge follows _merge_callback_records semantics:
+            # list fields concatenate (turning non-list into []), preserve fields keep first non-None.
+            cb["nls"] = False
+            for f in ("tool_calls", "ticket_branch", "confirmations"):
+                v = rec.get(f)
+                if isinstance(v, list) and v:
+                    cb["ls"] = True
+            if not cb["mgs"] and rec.get("money_guard") is not None:
+                cb["mgs"] = True
+                cb["mgt"] = bool(rec["money_guard"])
+            if not cb["fps"] and rec.get("fast_path") is not None:
+                cb["fps"] = True
+                cb["fpt"] = bool(rec["fast_path"])
+            if "intent_classification" in rec:
+                cb["ik"] = True
+            if not cb["ics"] and rec.get("intent_classification") is not None:
+                cb["ics"] = True
+                ic_val = rec["intent_classification"]
+                cb["pi"] = ic_val.get("primary_intent") if isinstance(ic_val, dict) else None
+            if not cb["lats"] and rec.get("total_latency_ms") is not None:
+                cb["lats"] = True
+                cb["lat"] = rec["total_latency_ms"]
+            if not cb["ins"] and rec.get("input_message") is not None:
+                cb["ins"] = True
+                cb["in"] = _preview_if_truthy(rec["input_message"], _preview)
+
+
+def _state_to_run_row_params(state: dict[str, Any]) -> tuple[Any, ...]:
+    """Derive ``trace_runs`` row parameters directly from compact incremental state."""
+    from observability.tracer import run_id_to_langfuse_trace_id
+    from schemas.ticket import conversation_channel
+
+    run_id = str(state["rid"])
+    first_seq = int(state["fseq"])
+    wf = state["wf"]
+    rd = state["rd"]
+    cb_raw = state["cb"]
+    uc03_raw = state["uc03"]
+    cb = cb_raw if cb_raw is not None else uc03_raw
+
+    has_wf = wf is not None
+    if has_wf:
+        standalone_uc03 = False
+    elif uc03_raw is not None:
+        standalone_uc03 = True
+    elif cb_raw is not None:
+        standalone_uc03 = bool(cb_raw["n0"] or cb_raw["ls"] or cb_raw["nls"] or cb_raw["mgt"] or cb_raw["fpt"])
+    else:
+        standalone_uc03 = False
+
+    wf_handler = wf["h"] if wf is not None else ""
+    uc_handler = wf_handler or ("uc03" if standalone_uc03 else "")
+    handler = wf_handler or ("uc03" if standalone_uc03 else (rd["h"] if rd is not None else ""))
+
+    # use_cases
+    found_uc: list[str] = []
+    if wf is not None and (wf["pi"] or wf["cl"]):
+        found_uc.append("UC-01")
+    if uc_handler == "uc02" or (wf is not None and wf["hr"]):
+        found_uc.append("UC-02")
+    if uc_handler == "uc03" or standalone_uc03:
+        found_uc.append("UC-03")
+    if state["tkt_t"] or state["tkt_b"]:
+        found_uc.append("UC-04")
+    if (wf is not None and wf["ht"]) or state["cmp"]:
+        found_uc.append("UC-06")
+    if wf is not None and wf["hu"]:
+        found_uc.append("UC-08")
+
+    # review
+    uc08_verdict = wf["uv"] if wf is not None else None
+    if rd is not None and rd["hr"]:
+        staff_status = rd["rs"]
+    elif wf is not None:
+        staff_status = wf["rs"]
+    else:
+        staff_status = None
+
+    # missing_intent
+    if has_wf:
+        missing_intent = (not bool(wf["pi"])) if (wf["ik"] or wf["cl"]) else False
+    elif cb is not None and cb["ik"]:
+        missing_intent = not bool(cb["pi"])
+    else:
+        missing_intent = False
+
+    # flags (exact order matching trace_explorer.flags)
+    out_flags: list[str] = []
+    if staff_status:
+        out_flags.append("staff_review")
+    if wf is not None:
+        if wf["ub"]:
+            out_flags.append("uc08_blocked")
+        elif wf["ur"]:
+            out_flags.append("uc08_revised")
+        if wf["ni"]:
+            out_flags.append("no_info")
+    if state["t_fail"]:
+        out_flags.append("tool_failed")
+    if state["t_ret"] or (wf is not None and wf["rr"]):
+        out_flags.append("retried")
+    if state["r_flg"]:
+        out_flags.append("flagged")
+    if state["llm_e"]:
+        out_flags.append("llm_error")
+    if missing_intent:
+        out_flags.append("missing_intent")
+    if state["api_u"] > 0:
+        out_flags.append("api_unavailable")
+    if state["mg_r"]:
+        out_flags.append("money_guard")
+
+    # status (exact priority ladder matching trace_explorer._status)
+    if state["r_err"] or state["llm_e"] or state["t_err"] or state["api_u"] > 0:
+        status = TraceStatus.ERROR.value
+    elif state["r_flg"]:
+        status = TraceStatus.FLAGGED.value
+    elif state["r_deg"] or missing_intent or state["mg_r"] or state["ws_u"]:
+        status = TraceStatus.DEGRADED.value
+    elif staff_status == "pending" or state["r_pnd"]:
+        status = TraceStatus.PENDING_REVIEW.value
+    else:
+        status = TraceStatus.SUCCESS.value
+
+    # tokens (exact 4-bucket deduplication + embedding delta matching trace_explorer._tokens)
+    selected: list[list[Any]] = []
+    tk_wf = state["tk_wf"]
+    tk_cb = state["tk_cb"]
+    if tk_wf is not None and tk_cb is not None:
+        selected.append(tk_wf if tk_wf[0] >= tk_cb[0] else tk_cb)
+    else:
+        if tk_wf is not None:
+            selected.append(tk_wf)
+        if tk_cb is not None:
+            selected.append(tk_cb)
+
+    tk_rv_b = state["tk_rv_b"]
+    tk_rs_b = state["tk_rs_b"]
+    if tk_rv_b is not None and tk_rs_b is not None:
+        selected.append(tk_rv_b if tk_rv_b[0] >= tk_rs_b[0] else tk_rs_b)
+    else:
+        if state["tk_rv_s"] is not None:
+            selected.append(state["tk_rv_s"])
+        if state["tk_rs_s"] is not None:
+            selected.append(state["tk_rs_s"])
+
+    total_tokens = sum(int(e[0]) for e in selected)
+    cost = sum(float(e[1]) for e in selected)
+    selected_emb_tokens = sum(int(e[2]) for e in selected)
+    selected_emb_cost = sum(float(e[3]) for e in selected)
+    emb_total = int(state["emb_t"])
+    emb_cost = float(state["emb_c"])
+    if emb_total > selected_emb_tokens:
+        total_tokens += emb_total - selected_emb_tokens
+        cost += max(0.0, emb_cost - selected_emb_cost)
+    estimated_cost_usd = round(cost, 6)
+
+    # intent, latency, previews, langfuse_trace_id, search_text
+    intent = (wf["pi"] if wf is not None else None) or (cb["pi"] if (not has_wf and cb is not None) else None)
+    latency_ms = (wf["lat"] if wf is not None else None) or (cb["lat"] if cb is not None else None)
+    input_preview = (wf["in"] if wf is not None else None) or (cb["in"] if cb is not None else None) or ""
+    reply_preview = (rd["rp"] if rd is not None else None) or (wf["rp"] if wf is not None else None) or ""
+
+    conversation_id = str(state["cid"] or "")
+    channel = str(conversation_channel(conversation_id))
+    langfuse_trace_id = str(state["lf"] or run_id_to_langfuse_trace_id(run_id))
+    timestamp = str(state["ts"] if state["ts"] is not None else "")
+    api_unavailable = int(state["api_u"])
+    search_text = "\x00".join(
+        (
+            run_id.lower(),
+            langfuse_trace_id.lower(),
+            conversation_id.lower(),
+            input_preview.lower(),
+            (str(intent) if intent else "").lower(),
+        )
+    )
+    summary_state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+    return (
+        run_id,
+        langfuse_trace_id,
+        first_seq,
+        conversation_id,
+        channel,
+        state["deliv"],
+        timestamp,
+        handler,
+        json.dumps(found_uc, ensure_ascii=False),
+        intent,
+        status,
+        latency_ms,
+        total_tokens,
+        estimated_cost_usd,
+        int(state["tc"]),
+        uc08_verdict,
+        staff_status,
+        json.dumps(out_flags, ensure_ascii=False),
+        input_preview,
+        reply_preview,
+        api_unavailable,
+        search_text,
+        summary_state_json,
+    )
+
+
+def _build_run_summary_state(run_id: str, first_seq: int, records: list[dict[str, Any]]) -> dict[str, Any]:
+    state = _new_run_summary_state(run_id, first_seq)
+    for rec in records:
+        _fold_record_into_state(state, rec)
+    return state
+
+
 def _run_row_params(run_id: str, first_seq: int, records: list[dict[str, Any]]) -> tuple[Any, ...]:
     from services.trace_explorer import _tool_calls, _tool_result_status, summarize
 
@@ -435,6 +1030,8 @@ def _run_row_params(run_id: str, first_seq: int, records: list[dict[str, Any]]) 
             (summary["intent"] or "").lower(),
         )
     )
+    state = _build_run_summary_state(run_id, first_seq, records)
+    summary_state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
     return (
         summary["run_id"],
         langfuse_trace_id,
@@ -458,6 +1055,7 @@ def _run_row_params(run_id: str, first_seq: int, records: list[dict[str, Any]]) 
         summary["reply_preview"],
         api_unavailable,
         search_text,
+        summary_state_json,
     )
 
 
@@ -472,6 +1070,40 @@ def _rebuild_run_summary(conn: sqlite3.Connection, run_id: str) -> None:
     records = [json.loads(row["record_json"]) for row in rows]
     first_seq = int(rows[0]["seq"])
     conn.execute(_UPSERT_RUN_SQL, _run_row_params(run_id, first_seq, records))
+
+
+def _update_run_summary_incremental(
+    conn: sqlite3.Connection,
+    run_id: str,
+    seq: int,
+    record: dict[str, Any],
+) -> None:
+    """Fold ``record`` into ``trace_runs`` in O(1), falling back to full rebuild when state is absent."""
+    row = conn.execute(
+        "SELECT summary_state_json FROM trace_runs WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        state = _new_run_summary_state(run_id, seq)
+        _fold_record_into_state(state, record)
+        conn.execute(_UPSERT_RUN_SQL, _state_to_run_row_params(state))
+        return
+
+    raw_state = row["summary_state_json"]
+    if not isinstance(raw_state, str) or not raw_state:
+        _rebuild_run_summary(conn, run_id)
+        return
+    try:
+        state = json.loads(raw_state)
+    except json.JSONDecodeError:
+        _rebuild_run_summary(conn, run_id)
+        return
+    if not isinstance(state, dict) or state.get("v") != 1:
+        _rebuild_run_summary(conn, run_id)
+        return
+
+    _fold_record_into_state(state, record)
+    conn.execute(_UPSERT_RUN_SQL, _state_to_run_row_params(state))
 
 
 def _import_legacy_jsonl_in_tx(
@@ -560,12 +1192,25 @@ def _import_legacy_jsonl_in_tx(
     return imported
 
 
-def _ensure_legacy_imported(conn: sqlite3.Connection, workspace_id: str, trace_file: Path) -> None:
+def _ensure_legacy_imported(
+    conn: sqlite3.Connection,
+    workspace_id: str,
+    trace_file: Path,
+    *,
+    db_path: Path | None = None,
+    ino: int = 0,
+) -> None:
     """Automatically migrate legacy ``trace.jsonl`` into SQLite on first workspace open."""
+    cache_key = (str(db_path), ino) if db_path is not None and ino else None
+    if cache_key is not None and cache_key in _legacy_imported_dbs:
+        return
     if not trace_file.is_file():
         return
     meta = _read_meta(conn)
     if meta.get("legacy_jsonl_imported") == "1":
+        if cache_key is not None:
+            with _init_lock:
+                _legacy_imported_dbs.add(cache_key)
         return
 
     def _migrate() -> int:
@@ -576,6 +1221,9 @@ def _ensure_legacy_imported(conn: sqlite3.Connection, workspace_id: str, trace_f
         return _import_legacy_jsonl_in_tx(conn, workspace_id, trace_file, fresh_stat)
 
     imported = _run_write_tx(conn, _migrate)
+    if cache_key is not None:
+        with _init_lock:
+            _legacy_imported_dbs.add(cache_key)
     if imported:
         logger.info(
             "Imported %d legacy JSONL trace record(s) into SQLite for workspace_id=%s",
@@ -601,12 +1249,12 @@ def append_trace_record(
     run_id = str(record.get("run_id") or "")
     ts, ws_val = _extract_record_metadata(record)
 
-    with closing(_connect(db_path)) as conn:
-        _ensure_initialized(db_path, conn)
-        _ensure_legacy_imported(conn, workspace_id, trace_file)
+    with _cached_connection(db_path) as (conn, ino):
+        final_ino = _ensure_initialized(db_path, conn, ino=ino)
+        _ensure_legacy_imported(conn, workspace_id, trace_file, db_path=db_path, ino=final_ino)
 
         def _insert() -> None:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id)
                 VALUES (?, ?, NULL, ?, ?)
@@ -614,7 +1262,8 @@ def append_trace_record(
                 (run_id, json_line, ts, ws_val),
             )
             if run_id and _valid_record(record, workspace_id):
-                _rebuild_run_summary(conn, run_id)
+                seq = int(cur.lastrowid or 0)
+                _update_run_summary_incremental(conn, run_id, seq, record)
 
         _run_write_tx(conn, _insert)
 
@@ -622,19 +1271,33 @@ def append_trace_record(
 
 
 def _open_for_read(workspace_id: str, ws_dir: Path) -> sqlite3.Connection | None:
-    """Open the canonical workspace SQLite store for reading, importing legacy JSONL if present."""
+    """Open a dedicated workspace SQLite connection for streaming reads, importing legacy JSONL if present."""
     trace_file = _trace_path(ws_dir)
     db_path = _index_path(ws_dir)
     if not db_path.is_file() and not trace_file.is_file():
         return None
     conn = _connect(db_path)
     try:
-        _ensure_initialized(db_path, conn)
-        _ensure_legacy_imported(conn, workspace_id, trace_file)
+        final_ino = _ensure_initialized(db_path, conn)
+        _ensure_legacy_imported(conn, workspace_id, trace_file, db_path=db_path, ino=final_ino)
         return conn
     except BaseException:
         conn.close()
         raise
+
+
+@contextmanager
+def _cached_read_connection(workspace_id: str, ws_dir: Path) -> Generator[sqlite3.Connection | None, None, None]:
+    """Yield a thread-local reused SQLite connection for read queries (or ``None`` if no store exists)."""
+    trace_file = _trace_path(ws_dir)
+    db_path = _index_path(ws_dir)
+    if not db_path.is_file() and not trace_file.is_file():
+        yield None
+        return
+    with _cached_connection(db_path) as (conn, ino):
+        final_ino = _ensure_initialized(db_path, conn, ino=ino)
+        _ensure_legacy_imported(conn, workspace_id, trace_file, db_path=db_path, ino=final_ino)
+        yield conn
 
 
 def _open_synced(workspace_id: str, ws_dir: Path) -> sqlite3.Connection | None:
@@ -669,13 +1332,18 @@ def _resolve_retention_policy(
     return eff_days, eff_max_runs
 
 
-def _reclaim_freed_pages(conn: sqlite3.Connection) -> tuple[int, int]:
-    """Reclaim freed SQLite pages using incremental vacuum (upgrading auto_vacuum=NONE once if needed)."""
+def _reclaim_freed_pages(
+    conn: sqlite3.Connection,
+    *,
+    max_vacuum_pages: int = _INCREMENTAL_VACUUM_MAX_PAGES,
+) -> tuple[int, int]:
+    """Reclaim freed SQLite pages using bounded incremental vacuum and non-blocking passive WAL checkpoint."""
     before_row = conn.execute("PRAGMA freelist_count").fetchone()
     freelist_before = int(before_row[0]) if before_row is not None else 0
 
     av_row = conn.execute("PRAGMA auto_vacuum").fetchone()
     auto_vacuum_mode = int(av_row[0]) if av_row is not None else 0
+    vacuum_pages = max(1, int(max_vacuum_pages))
 
     for attempt in range(_WRITE_RETRIES):
         try:
@@ -684,8 +1352,8 @@ def _reclaim_freed_pages(conn: sqlite3.Connection) -> tuple[int, int]:
                 conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
                 conn.execute("VACUUM")
             elif freelist_before > 0:
-                conn.execute("PRAGMA incremental_vacuum")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute(f"PRAGMA incremental_vacuum({vacuum_pages})")
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             break
         except sqlite3.OperationalError as exc:
             if not _is_busy_error(exc) or attempt == _WRITE_RETRIES - 1:
@@ -697,6 +1365,41 @@ def _reclaim_freed_pages(conn: sqlite3.Connection) -> tuple[int, int]:
     return freelist_before, freelist_after
 
 
+def _delete_orphaned_records_bounded(
+    conn: sqlite3.Connection,
+    *,
+    batch_size: int = _ORPHAN_DELETE_BATCH_SIZE,
+) -> int:
+    """Delete orphaned ``trace_records`` in bounded indexed ``NOT EXISTS`` batches."""
+    limit = max(1, int(batch_size))
+    total_deleted = 0
+    while True:
+
+        def _delete_batch() -> int:
+            cur = conn.execute(
+                """
+                DELETE FROM trace_records
+                WHERE seq IN (
+                    SELECT tr.seq
+                    FROM trace_records AS tr
+                    WHERE tr.run_id != ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM trace_runs AS r WHERE r.run_id = tr.run_id
+                      )
+                    LIMIT ?
+                )
+                """,
+                (limit,),
+            )
+            return max(0, cur.rowcount)
+
+        deleted = int(_run_write_tx(conn, _delete_batch))
+        total_deleted += deleted
+        if deleted < limit:
+            break
+    return total_deleted
+
+
 def prune_workspace_traces(
     workspace_id: str,
     ws_dir: Path,
@@ -704,6 +1407,7 @@ def prune_workspace_traces(
     max_age_days: int | None = None,
     max_runs: int | None = None,
     reclaim_space: bool = True,
+    cleanup_orphans: bool = False,
 ) -> dict[str, int]:
     """Enforce per-workspace trace retention by age and max run count and reclaim freed pages."""
     db_path = _index_path(ws_dir)
@@ -723,65 +1427,78 @@ def prune_workspace_traces(
     now = datetime.now(UTC)
     cutoff_iso = (now - timedelta(days=eff_days)).isoformat()
 
-    with closing(_connect(db_path)) as conn:
-        _ensure_initialized(db_path, conn)
+    with _cached_connection(db_path) as (conn, ino):
+        _ensure_initialized(db_path, conn, ino=ino)
 
-        def _delete_expired() -> tuple[int, int]:
-            expired_ids: set[str] = set()
-
-            # 1. Runs older than the configured retention age window
+        def _find_expired_ids() -> set[str]:
+            expired: set[str] = set()
+            # 1. Runs older than the configured retention age window (range scan on idx_trace_runs_ts)
             for row in conn.execute(
-                "SELECT run_id FROM trace_runs WHERE timestamp != '' AND timestamp < ?",
+                "SELECT run_id FROM trace_runs WHERE timestamp > '' AND timestamp < ?",
                 (cutoff_iso,),
             ).fetchall():
-                expired_ids.add(str(row["run_id"]))
+                expired.add(str(row["run_id"]))
 
-            # 2. Oldest runs exceeding the configured max_runs cap
-            remaining_rows = conn.execute(
-                """
-                SELECT run_id FROM trace_runs
-                WHERE timestamp = '' OR timestamp >= ?
-                ORDER BY timestamp DESC, first_seq DESC
-                LIMIT -1 OFFSET ?
-                """,
-                (cutoff_iso, eff_max_runs),
-            ).fetchall()
-            for row in remaining_rows:
-                expired_ids.add(str(row["run_id"]))
+            # 2. Oldest runs exceeding the configured max_runs cap (skip sort when under cap)
+            total_row = conn.execute("SELECT COUNT(*) FROM trace_runs").fetchone()
+            total_runs = int(total_row[0]) if total_row is not None else 0
+            if total_runs - len(expired) > eff_max_runs:
+                remaining_rows = conn.execute(
+                    """
+                    SELECT run_id FROM trace_runs
+                    WHERE timestamp = '' OR timestamp >= ?
+                    ORDER BY timestamp DESC, first_seq DESC
+                    LIMIT -1 OFFSET ?
+                    """,
+                    (cutoff_iso, eff_max_runs),
+                ).fetchall()
+                for row in remaining_rows:
+                    expired.add(str(row["run_id"]))
+            return expired
 
-            deleted_runs = 0
-            deleted_records = 0
-            if expired_ids:
-                expired_list = list(expired_ids)
-                chunk_size = 500
-                for idx in range(0, len(expired_list), chunk_size):
-                    chunk = expired_list[idx : idx + chunk_size]
-                    placeholders = ",".join("?" for _ in chunk)
-                    cur_rec = conn.execute(
-                        f"DELETE FROM trace_records WHERE run_id IN ({placeholders})",
-                        chunk,
-                    )
-                    deleted_records += max(0, cur_rec.rowcount)
-                    cur_run = conn.execute(
-                        f"DELETE FROM trace_runs WHERE run_id IN ({placeholders})",
-                        chunk,
-                    )
-                    deleted_runs += max(0, cur_run.rowcount)
+        expired_ids = _find_expired_ids()
+        if not expired_ids and not cleanup_orphans:
+            return {
+                "deleted_runs": 0,
+                "deleted_records": 0,
+                "freelist_pages_before": 0,
+                "freelist_pages_after": 0,
+            }
 
-            # 3. Clean up any orphaned trace_records whose run_id no longer exists in trace_runs
-            cur_orphan = conn.execute(
-                """
-                DELETE FROM trace_records
-                WHERE run_id != ''
-                  AND run_id NOT IN (SELECT run_id FROM trace_runs)
-                """
-            )
-            deleted_records += max(0, cur_orphan.rowcount)
+        deleted_runs = 0
+        deleted_records = 0
 
-            _write_meta(conn, {"last_prune_at": now.isoformat()})
-            return deleted_runs, deleted_records
+        if expired_ids:
 
-        deleted_runs, deleted_records = _run_write_tx(conn, _delete_expired)
+            def _delete_expired() -> tuple[int, int]:
+                tx_expired = _find_expired_ids()
+                tx_deleted_runs = 0
+                tx_deleted_records = 0
+                if tx_expired:
+                    expired_list = list(tx_expired)
+                    chunk_size = 500
+                    for idx in range(0, len(expired_list), chunk_size):
+                        chunk = expired_list[idx : idx + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cur_rec = conn.execute(
+                            f"DELETE FROM trace_records WHERE run_id IN ({placeholders})",
+                            chunk,
+                        )
+                        tx_deleted_records += max(0, cur_rec.rowcount)
+                        cur_run = conn.execute(
+                            f"DELETE FROM trace_runs WHERE run_id IN ({placeholders})",
+                            chunk,
+                        )
+                        tx_deleted_runs += max(0, cur_run.rowcount)
+                _write_meta(conn, {"last_prune_at": now.isoformat()})
+                return tx_deleted_runs, tx_deleted_records
+
+            deleted_runs, deleted_records = _run_write_tx(conn, _delete_expired)
+
+        if cleanup_orphans:
+            deleted_records += _delete_orphaned_records_bounded(conn)
+            if not expired_ids:
+                _run_write_tx(conn, lambda: _write_meta(conn, {"last_prune_at": now.isoformat()}))
 
         freelist_before = 0
         freelist_after = 0
@@ -836,11 +1553,9 @@ def query_workspace_records(
     until: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read canonical trace records for a workspace from SQLite in chronological order."""
-    conn = _open_for_read(workspace_id, ws_dir)
-    if conn is None:
-        return []
-
-    with closing(conn):
+    with _cached_read_connection(workspace_id, ws_dir) as conn:
+        if conn is None:
+            return []
         sql, params = _build_workspace_records_query(
             workspace_id,
             since=since,
@@ -870,10 +1585,9 @@ def query_latest_run_record(
     run_id: str,
 ) -> dict[str, Any] | None:
     """Return the most recent canonical trace record for a single ``run_id``."""
-    conn = _open_for_read(workspace_id, ws_dir)
-    if conn is None:
-        return None
-    with closing(conn):
+    with _cached_read_connection(workspace_id, ws_dir) as conn:
+        if conn is None:
+            return None
         row = conn.execute(
             "SELECT record_json FROM trace_records WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
             (run_id,),
@@ -974,11 +1688,9 @@ def query_runs(
     from observability.tracer import run_id_to_langfuse_trace_id
     from services.trace_explorer import _load_langfuse_config, build_langfuse_trace_url
 
-    conn = _open_synced(workspace_id, ws_dir)
-    if conn is None:
-        return {"workspace_id": workspace_id, "total": 0, "runs": []}
-
-    with closing(conn):
+    with _cached_read_connection(workspace_id, ws_dir) as conn:
+        if conn is None:
+            return {"workspace_id": workspace_id, "total": 0, "runs": []}
         where_clauses: list[str] = []
         params: list[Any] = []
         if conversation_id:
@@ -1051,10 +1763,9 @@ def query_runs(
 
 def query_run_records(workspace_id: str, ws_dir: Path, run_id: str) -> list[dict[str, Any]] | None:
     """Direct indexed lookup of all PII-masked records for a single ``run_id``."""
-    conn = _open_synced(workspace_id, ws_dir)
-    if conn is None:
-        return None
-    with closing(conn):
+    with _cached_read_connection(workspace_id, ws_dir) as conn:
+        if conn is None:
+            return None
         rows = conn.execute(
             "SELECT record_json FROM trace_records WHERE run_id = ? ORDER BY seq ASC",
             (run_id,),
@@ -1073,43 +1784,42 @@ def query_dashboard_aggregates(
 ) -> dict[str, Any]:
     """Indexed SQLite aggregates for ``trace_explorer.dashboard``."""
     start = (datetime.now(UTC) - timedelta(days=days - 1)).date()
-    conn = _open_synced(workspace_id, ws_dir)
-    if conn is None:
-        return {
-            "totals": {
-                "runs": 0,
-                "conversations": 0,
-                "avg_latency_ms": None,
-                "p95_latency_ms": None,
-                "total_tokens": 0,
-                "avg_tokens_per_run": None,
-                "estimated_cost_usd": 0.0,
-                "errors": 0,
-                "flagged": 0,
-                "degraded": 0,
-                "pending_reviews": 0,
-                "api_unavailable_tool_calls": 0,
-            },
-            "by_status": {},
-            "by_flag": {},
-            "by_handler": {},
-            "by_use_case": {},
-            "by_intent": {},
-            "by_channel": {},
-            "uc08_verdicts": {},
-            "staff_reviews": {},
-            "series": [
-                {
-                    "date": (start + timedelta(days=i)).isoformat(),
+    with _cached_read_connection(workspace_id, ws_dir) as conn:
+        if conn is None:
+            return {
+                "totals": {
                     "runs": 0,
                     "conversations": 0,
-                    "cost_usd": 0.0,
-                }
-                for i in range(days)
-            ],
-        }
+                    "avg_latency_ms": None,
+                    "p95_latency_ms": None,
+                    "total_tokens": 0,
+                    "avg_tokens_per_run": None,
+                    "estimated_cost_usd": 0.0,
+                    "errors": 0,
+                    "flagged": 0,
+                    "degraded": 0,
+                    "pending_reviews": 0,
+                    "api_unavailable_tool_calls": 0,
+                },
+                "by_status": {},
+                "by_flag": {},
+                "by_handler": {},
+                "by_use_case": {},
+                "by_intent": {},
+                "by_channel": {},
+                "uc08_verdicts": {},
+                "staff_reviews": {},
+                "series": [
+                    {
+                        "date": (start + timedelta(days=i)).isoformat(),
+                        "runs": 0,
+                        "conversations": 0,
+                        "cost_usd": 0.0,
+                    }
+                    for i in range(days)
+                ],
+            }
 
-    with closing(conn):
         cur = conn.cursor()
         cur.row_factory = None
         totals_row = cur.execute(

@@ -207,6 +207,7 @@ def prune_workspace_traces(
     max_runs: int | None = None,
     base_dir: str | None = None,
     reclaim_space: bool = True,
+    cleanup_orphans: bool = False,
 ) -> dict[str, int]:
     """Enforce retention limits and reclaim space for a workspace with strict tenant isolation."""
     _assert_same_workspace(requester_workspace_id, target_workspace_id)
@@ -218,4 +219,5 @@ def prune_workspace_traces(
         max_age_days=max_age_days,
         max_runs=max_runs,
         reclaim_space=reclaim_space,
+        cleanup_orphans=cleanup_orphans,
     )

@@ -132,6 +132,9 @@ class ManagedTraceWriter:
             # All completed tasks were already awaited by flush(); wait=False ensures a stalled
             # worker cannot hang process exit beyond the bounded timeout.
             executor.shutdown(wait=False, cancel_futures=not drained)
+        from observability.trace_index import close_cached_connections
+
+        close_cached_connections()
         if not drained:
             logger.warning("Trace writer shutdown timed out after %.2fs with pending writes", timeout)
         return drained
