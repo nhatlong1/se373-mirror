@@ -1,10 +1,38 @@
 import React, { Profiler } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as portalLabels from "@/config/portalLabels";
 import { staffConversationService } from "@/services/staffConversationService";
 import { staffReviewService } from "@/services/staffReviewService";
 import { ReviewListResult, StaffReview } from "@/types/staffReview";
+import type { StaffReviewCardProps } from "./StaffReviewCard";
 import { StaffReviewsPanel } from "./StaffReviewsPanel";
+
+const cardProfilerState: {
+  onRender: React.ProfilerOnRenderCallback | null;
+  onParentRender: ((reviewId: string) => void) | null;
+} = {
+  onRender: null,
+  onParentRender: null,
+};
+
+vi.mock("./StaffReviewCard", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./StaffReviewCard")>();
+  return {
+    ...actual,
+    StaffReviewCard: (props: StaffReviewCardProps) => {
+      cardProfilerState.onParentRender?.(props.review.review_id);
+      if (!cardProfilerState.onRender) {
+        return <actual.StaffReviewCard {...props} />;
+      }
+      return (
+        <Profiler id={`card:${props.review.review_id}`} onRender={cardProfilerState.onRender}>
+          <actual.StaffReviewCard {...props} />
+        </Profiler>
+      );
+    },
+  };
+});
 
 function listResult(
   items: StaffReview[],
@@ -72,6 +100,8 @@ const DECIDED_REVIEW: StaffReview = {
 
 describe("StaffReviewsPanel accessibility", () => {
   afterEach(() => {
+    cardProfilerState.onRender = null;
+    cardProfilerState.onParentRender = null;
     vi.restoreAllMocks();
   });
 
@@ -497,5 +527,174 @@ describe("StaffReviewsPanel accessibility", () => {
     await screen.findByText("Chờ —");
     expect(screen.getByLabelText("Ghi chú nội bộ (tuỳ chọn)")).toHaveValue("");
     expect(screen.queryByText(/Duyệt lúc/)).not.toBeInTheDocument();
+  });
+
+  it("isolates draft and note typing to the active card without rerendering StaffReviewsPanel, sibling cards, or expanded ConversationContextPanel", async () => {
+    const firstPending: StaffReview = {
+      ...PENDING_REVIEW,
+      review_id: "rev-001",
+      session_id: "sess-1",
+      reason: "complaint",
+    };
+    const secondPending: StaffReview = {
+      ...makeReview(2, "pending"),
+      review_id: "rev-002",
+      session_id: "sess-2",
+      reason: "policy",
+    };
+
+    vi.spyOn(staffReviewService, "list").mockResolvedValue(
+      listResult([firstPending, secondPending])
+    );
+    vi.spyOn(staffConversationService, "getContext").mockResolvedValue({
+      session_id: "sess-1",
+      workspace_id: "ws-1",
+      turns: [
+        {
+          role: "customer",
+          content: "Đơn hoa của mình đâu rồi shop?",
+          timestamp: "2026-01-01T08:05:00Z",
+        },
+      ],
+      total_turns: 1,
+      has_more: false,
+    });
+
+    const cardProfilerCounts: Record<string, number> = {};
+    const parentRenderCalls: string[] = [];
+    cardProfilerState.onRender = (id) => {
+      cardProfilerCounts[id] = (cardProfilerCounts[id] ?? 0) + 1;
+    };
+    cardProfilerState.onParentRender = (reviewId) => {
+      parentRenderCalls.push(reviewId);
+    };
+
+    render(<StaffReviewsPanel workspaceId="ws-1" />);
+
+    const textareas = await screen.findAllByLabelText("Bản nháp của agent");
+    const noteInputs = screen.getAllByLabelText("Ghi chú nội bộ (tuỳ chọn)");
+    const contextToggles = screen.getAllByRole("button", { name: /Ngữ cảnh hội thoại/ });
+
+    // Expand ConversationContextPanel on card 1 before typing
+    fireEvent.click(contextToggles[0]);
+    await screen.findByText("Đơn hoa của mình đâu rồi shop?");
+
+    // Reset counters after initial load and transcript expansion
+    parentRenderCalls.length = 0;
+    const card1Before = cardProfilerCounts["card:rev-001"] ?? 0;
+    const card2Before = cardProfilerCounts["card:rev-002"] ?? 0;
+    const reasonSpy = vi.spyOn(portalLabels, "getReviewReasonLabel");
+    const turnTimeSpy = vi.spyOn(Date.prototype, "toLocaleTimeString");
+
+    // Type multiple keystrokes into card 1's draft textarea and internal note input
+    fireEvent.change(textareas[0], { target: { value: "Bản nháp đã sửa lần 1" } });
+    fireEvent.change(textareas[0], { target: { value: "Bản nháp đã sửa lần 2" } });
+    fireEvent.change(noteInputs[0], { target: { value: "Ghi chú nội bộ 1" } });
+    fireEvent.change(noteInputs[0], { target: { value: "Ghi chú nội bộ 2" } });
+
+    // Only card 1 rerendered; parent StaffReviewsPanel and sibling card 2 had zero rerenders
+    expect(parentRenderCalls).toHaveLength(0);
+    expect(cardProfilerCounts["card:rev-001"]).toBeGreaterThan(card1Before);
+    expect(cardProfilerCounts["card:rev-002"]).toBe(card2Before);
+    expect(reasonSpy).not.toHaveBeenCalledWith("policy");
+    // Expanded ConversationContextPanel on card 1 stayed memoized (zero turn time re-formatting)
+    expect(turnTimeSpy).not.toHaveBeenCalled();
+
+    // Submitting card 1 updates busy state on parent without rerendering sibling card 2
+    let resolveDecide!: (value: StaffReview) => void;
+    const decidePromise = new Promise<StaffReview>((resolve) => {
+      resolveDecide = resolve;
+    });
+    const decideSpy = vi
+      .spyOn(staffReviewService, "decide")
+      .mockReturnValueOnce(decidePromise);
+
+    reasonSpy.mockClear();
+    const approveButtons = screen.getAllByRole("button", { name: /Gửi bản đã sửa|Duyệt & gửi/ });
+    fireEvent.click(approveButtons[0]);
+
+    await waitFor(() => {
+      expect(decideSpy).toHaveBeenCalledWith(
+        "ws-1",
+        "rev-001",
+        "edit",
+        "Bản nháp đã sửa lần 2",
+        "Ghi chú nội bộ 2"
+      );
+    });
+    // Sibling card 2 skipped reconciliation while card 1 entered busy state
+    expect(reasonSpy).toHaveBeenCalledWith("complaint");
+    expect(reasonSpy).not.toHaveBeenCalledWith("policy");
+
+    await act(async () => {
+      resolveDecide({ ...firstPending, status: "edited" });
+      await decidePromise;
+    });
+    // Internal note on card 1 is cleared after a successful decision
+    await waitFor(() => {
+      expect(screen.getAllByLabelText("Ghi chú nội bộ (tuỳ chọn)")[0]).toHaveValue("");
+    });
+  });
+
+  it("filters and clears search on page 2 without resetting page or calling staffReviewService.list", async () => {
+    const page1Items = Array.from({ length: 10 }, (_, idx) => makeReview(idx + 1));
+    const page2Items = Array.from({ length: 5 }, (_, idx) => makeReview(idx + 11));
+
+    const listSpy = vi
+      .spyOn(staffReviewService, "list")
+      .mockImplementation(async (_ws, _status, options) => {
+        if (options?.offset === 10) {
+          return listResult(page2Items, { total: 15, pendingCount: 15, etag: 'W/"p2"' });
+        }
+        return listResult(page1Items, { total: 15, pendingCount: 15, etag: 'W/"p1"' });
+      });
+
+    render(<StaffReviewsPanel workspaceId="ws-1" />);
+    await screen.findByText("Tin nhắn khách #1");
+
+    // Navigate to page 2
+    fireEvent.click(screen.getByRole("button", { name: /Sau/ }));
+    await screen.findByText("Tin nhắn khách #11");
+    expect(screen.getByText("Trang 2 / 2")).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+
+    // Type search query on page 2 -> client-side filter only, zero new fetches
+    const searchInput = screen.getByLabelText("Tìm kiếm phản hồi chờ duyệt");
+    fireEvent.change(searchInput, { target: { value: "sess-13" } });
+
+    expect(screen.getByText("Tin nhắn khách #13")).toBeInTheDocument();
+    expect(screen.queryByText("Tin nhắn khách #11")).not.toBeInTheDocument();
+    expect(screen.getByText("Trang 2 / 2")).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+
+    // Clear search via the clear button -> stays on page 2 with zero new fetches
+    fireEvent.click(screen.getByRole("button", { name: "Xoá từ khoá tìm kiếm phản hồi" }));
+    expect(screen.getByText("Tin nhắn khách #11")).toBeInTheDocument();
+    expect(screen.getByText("Tin nhắn khách #13")).toBeInTheDocument();
+    expect(screen.getByText("Trang 2 / 2")).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("resets unsaved card draft and note edits when switching status tabs", async () => {
+    vi.spyOn(staffReviewService, "list").mockResolvedValue(listResult([PENDING_REVIEW]));
+
+    render(<StaffReviewsPanel workspaceId="ws-1" />);
+    const textarea = await screen.findByLabelText("Bản nháp của agent");
+    const noteInput = screen.getByLabelText("Ghi chú nội bộ (tuỳ chọn)");
+
+    fireEvent.change(textarea, { target: { value: "Nháp chưa lưu ở tab Chờ duyệt" } });
+    fireEvent.change(noteInput, { target: { value: "Ghi chú chưa lưu" } });
+    expect(textarea).toHaveValue("Nháp chưa lưu ở tab Chờ duyệt");
+    expect(noteInput).toHaveValue("Ghi chú chưa lưu");
+
+    const filterGroup = screen.getByRole("group", { name: "Lọc trạng thái duyệt" });
+    const allBtn = Array.from(filterGroup.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Tất cả"
+    )!;
+    fireEvent.click(allBtn);
+
+    const remountedTextarea = await screen.findByLabelText("Bản nháp của agent");
+    expect(remountedTextarea).toHaveValue(PENDING_REVIEW.draft_reply);
+    expect(screen.getByLabelText("Ghi chú nội bộ (tuỳ chọn)")).toHaveValue("");
   });
 });

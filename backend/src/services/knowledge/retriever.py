@@ -1,6 +1,8 @@
 """Knowledge base retriever supporting hybrid search and dense relevance gating."""
 
+import asyncio
 import logging
+import math
 import time
 from collections.abc import Sequence
 from typing import Any, Literal
@@ -277,16 +279,16 @@ def coalesce_retrieved_chunks(
 def _extract_candidate_dense_vector(
     point: Any,
     expected_dim: int,
-) -> list[float] | None:
-    """Validate and extract the named dense vector coordinates from a Qdrant ScoredPoint.
+) -> np.ndarray | None:
+    """Validate and extract the named dense vector coordinates as a 1D float64 NumPy array.
 
     Args:
         point: Qdrant scored point carrying the named "dense" vector.
         expected_dim: Query vector dimension the candidate must match.
 
     Returns:
-        Dense coordinates as floats, or None when the vector is missing,
-        non-numeric, or dimensionally incompatible.
+        1D float64 NumPy array of dense coordinates, or None when the vector is missing,
+        contains boolean/non-numeric/non-finite values, or is dimensionally incompatible.
     """
     point_id = getattr(point, "id", None)
     if not isinstance(point.vector, dict) or "dense" not in point.vector:
@@ -312,29 +314,138 @@ def _extract_candidate_dense_vector(
         )
         return None
 
-    if len(raw_dense) != expected_dim:
+    if isinstance(raw_dense, np.ndarray):
+        if raw_dense.ndim != 1 or raw_dense.shape[0] != expected_dim:
+            got_dim = raw_dense.shape[0] if raw_dense.ndim == 1 else raw_dense.shape
+            logger.warning(
+                "Skipping candidate point '%s': dense vector dimension %s does not match query dimension %d",
+                point_id,
+                got_dim,
+                expected_dim,
+            )
+            return None
+        if raw_dense.dtype.kind == "b":
+            logger.warning(
+                "Skipping candidate point '%s': dense vector coordinates contain boolean values",
+                point_id,
+            )
+            return None
+        if raw_dense.dtype.kind == "O":
+            elem_types = set(map(type, raw_dense))
+            if any(
+                t is bool or t is np.bool_ or not issubclass(t, int | float | np.integer | np.floating)
+                for t in elem_types
+            ):
+                logger.warning(
+                    "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                    point_id,
+                )
+                return None
+        elif raw_dense.dtype.kind not in ("i", "u", "f"):
+            logger.warning(
+                "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                point_id,
+            )
+            return None
+        arr = np.asarray(raw_dense, dtype=np.float64)
+    else:
+        if len(raw_dense) != expected_dim:
+            logger.warning(
+                "Skipping candidate point '%s': dense vector dimension %d does not match query dimension %d",
+                point_id,
+                len(raw_dense),
+                expected_dim,
+            )
+            return None
+        elem_types = set(map(type, raw_dense))
+        if any(
+            t is bool or t is np.bool_ or not issubclass(t, int | float | np.integer | np.floating) for t in elem_types
+        ):
+            logger.warning(
+                "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                point_id,
+            )
+            return None
+        try:
+            arr = np.asarray(raw_dense, dtype=np.float64)
+        except (ValueError, TypeError):
+            logger.warning(
+                "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                point_id,
+            )
+            return None
+        if arr.ndim != 1 or arr.shape[0] != expected_dim:
+            logger.warning(
+                "Skipping candidate point '%s': dense vector dimension %s does not match query dimension %d",
+                point_id,
+                arr.shape,
+                expected_dim,
+            )
+            return None
+
+    if not bool(np.all(np.isfinite(arr))):
         logger.warning(
-            "Skipping candidate point '%s': dense vector dimension %d does not match query dimension %d",
+            "Skipping candidate point '%s': dense vector coordinates contain non-finite values",
             point_id,
-            len(raw_dense),
-            expected_dim,
         )
         return None
 
-    try:
-        candidate_dense: list[float] = []
-        for coord in raw_dense:
-            if isinstance(coord, int | float | np.number):
-                candidate_dense.append(float(coord))
-            else:
-                raise TypeError("dense coordinate must be numeric")
-        return candidate_dense
-    except (ValueError, TypeError):
+    return arr
+
+
+def _extract_dense_point_score(point: Any) -> float | None:
+    """Validate and clamp a Qdrant Cosine similarity score from a dense-query ScoredPoint.
+
+    Args:
+        point: Qdrant scored point returned by a Cosine dense search.
+
+    Returns:
+        Cosine similarity clamped to [-1.0, 1.0], or None if point.score is missing,
+        boolean, non-numeric, or non-finite.
+    """
+    point_id = getattr(point, "id", None)
+    raw_score = getattr(point, "score", None)
+    if (
+        raw_score is None
+        or isinstance(raw_score, bool | np.bool_)
+        or not isinstance(raw_score, int | float | np.integer | np.floating)
+    ):
         logger.warning(
-            "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+            "Skipping candidate point '%s': dense query score is missing or non-numeric (%r)",
             point_id,
+            raw_score,
         )
         return None
+
+    score = float(raw_score)
+    if not math.isfinite(score):
+        logger.warning(
+            "Skipping candidate point '%s': dense query score is non-finite (%r)",
+            point_id,
+            raw_score,
+        )
+        return None
+
+    return max(-1.0, min(1.0, score))
+
+
+def _compute_cosine_similarity_precomputed(
+    query_arr: np.ndarray,
+    query_norm: float,
+    candidate_arr: np.ndarray,
+) -> float:
+    """Compute cosine similarity against a precomputed query array and norm, clamped to [-1.0, 1.0]."""
+    if query_norm == 0.0 or not math.isfinite(query_norm) or query_arr.shape != candidate_arr.shape:
+        return 0.0
+    candidate_norm = float(np.linalg.norm(candidate_arr))
+    if candidate_norm == 0.0 or not math.isfinite(candidate_norm):
+        return 0.0
+    if np.array_equal(query_arr, candidate_arr):
+        return 1.0
+    if np.array_equal(query_arr, -candidate_arr):
+        return -1.0
+    val = float(np.dot(query_arr, candidate_arr) / (query_norm * candidate_norm))
+    return float(np.clip(val, -1.0, 1.0))
 
 
 def compute_cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
@@ -511,6 +622,7 @@ class KnowledgeRetriever:
                         workspace_id=valid_ws,
                         dense_vector=dense_query_vec,
                         limit=prefetch_limit,
+                        with_vectors=False,
                         **doc_id_kwargs,
                     )
                 elif method == "sparse":
@@ -524,6 +636,7 @@ class KnowledgeRetriever:
                         workspace_id=valid_ws,
                         sparse_vector=sparse_query_vec,
                         limit=prefetch_limit,
+                        with_vectors=["dense"] if relevance_threshold > 0.0 else False,
                         **doc_id_kwargs,
                     )
                 else:  # hybrid
@@ -577,17 +690,32 @@ class KnowledgeRetriever:
                 )
                 raise
 
+            query_arr: np.ndarray | None = None
+            query_norm = 0.0
+            query_dim = 0
+            if method != "dense" and dense_query_vec is not None:
+                query_arr = np.asarray(dense_query_vec, dtype=np.float64)
+                query_norm = float(np.linalg.norm(query_arr))
+                query_dim = len(dense_query_vec)
+
             kept_chunks: list[RetrievedChunk] = []
             for fused_rank, point in enumerate(candidates):
-                if dense_query_vec is None:
+                if method == "dense":
+                    dense_score = _extract_dense_point_score(point)
+                    if dense_score is None:
+                        continue
+                    similarity = dense_score
+                    if similarity < relevance_threshold:
+                        continue
+                elif query_arr is None:
                     # Pure CPU sparse mode (method="sparse", relevance_threshold=0.0):
                     # bypass dense cosine gating and keep similarity bounded at 0.0.
                     similarity = 0.0
                 else:
-                    candidate_dense = _extract_candidate_dense_vector(point, len(dense_query_vec))
+                    candidate_dense = _extract_candidate_dense_vector(point, query_dim)
                     if candidate_dense is None:
                         continue
-                    similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
+                    similarity = _compute_cosine_similarity_precomputed(query_arr, query_norm, candidate_dense)
                     if similarity < relevance_threshold:
                         continue
 
@@ -658,6 +786,54 @@ class KnowledgeRetriever:
             status=status,
             relevance_threshold=relevance_threshold,
             chunks=final_chunks,
+        )
+
+    async def aquery(
+        self,
+        workspace_id: str,
+        query_text: str,
+        top_k: int = 5,
+        relevance_threshold: float | None = None,
+        prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+        method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+        task: str = "search",
+        coalesce: bool = True,
+        max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+        doc_ids: list[str] | None = None,
+        trace_callback: Any = None,
+    ) -> KnowledgeQueryResult:
+        """Async non-blocking knowledge query offloading Qdrant and embedder I/O via asyncio.to_thread."""
+        return await asyncio.to_thread(
+            self.query,
+            workspace_id=workspace_id,
+            query_text=query_text,
+            top_k=top_k,
+            relevance_threshold=relevance_threshold,
+            prefetch_limit=prefetch_limit,
+            method=method,
+            task=task,
+            coalesce=coalesce,
+            max_chunks_per_doc=max_chunks_per_doc,
+            doc_ids=doc_ids,
+            trace_callback=trace_callback,
+        )
+
+    async def aread_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        start_chunk: int = 0,
+        limit: int = DEFAULT_READ_CHUNKS_LIMIT,
+        trace_callback: Any = None,
+    ) -> ChunkReadResult:
+        """Async non-blocking ordered chunk read offloading Qdrant I/O via asyncio.to_thread."""
+        return await asyncio.to_thread(
+            self.read_chunks,
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            start_chunk=start_chunk,
+            limit=limit,
+            trace_callback=trace_callback,
         )
 
     def read_chunks(

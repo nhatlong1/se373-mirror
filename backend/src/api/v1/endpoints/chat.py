@@ -29,6 +29,7 @@ from api.deps import (
     require_widget_session,
     resolve_widget_session_scope,
 )
+from core.async_utils import acall_maybe_async
 from core.base_schema import BaseSchema
 from core.config import ConfigError, require_configured_workspace
 from core.exceptions import AppException, BadRequestError, ForbiddenError
@@ -265,7 +266,7 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
 
 
 @router.post("/chat/message", response_model=ChatResponse)
-def send_chat_message(
+async def send_chat_message(
     payload: ChatRequest,
     widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
 ) -> ChatResponse:
@@ -281,7 +282,10 @@ def send_chat_message(
         assert_tenant_access(thread_id, workspace_id)
         logger.info("Chat message ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
 
-        result = get_orchestrator(workspace_id).handle(
+        orchestrator = await asyncio.to_thread(get_orchestrator, workspace_id)
+        result = await acall_maybe_async(
+            getattr(orchestrator, "ahandle", None),
+            orchestrator.handle,
             message=payload.message,
             session_id=session_id,
             run_id=run_id,
@@ -339,19 +343,21 @@ async def stream_chat_message(
             ),
         )
 
-    def run_turn() -> None:
+    async def run_turn_async() -> None:
         turn_trace_token = trace_id_var.set(run_id)
         turn_ws_token = workspace_id_var.set(workspace_id)
         try:
+            ahandle = getattr(orchestrator, "ahandle", None)
+            target = ahandle if ahandle is not None else orchestrator.handle
             handle_kwargs: dict[str, Any] = {
                 "message": payload.message,
                 "session_id": session_id,
                 "run_id": run_id,
                 "on_status": push_status,
             }
-            if supports_kwarg(orchestrator.handle, "on_part"):
+            if supports_kwarg(target, "on_part"):
                 handle_kwargs["on_part"] = push_part
-            result = orchestrator.handle(**handle_kwargs)
+            result = await acall_maybe_async(ahandle, orchestrator.handle, **handle_kwargs)
             response = _build_chat_response(result, thread_id)
             loop.call_soon_threadsafe(
                 queue.put_nowait,
@@ -390,7 +396,7 @@ async def stream_chat_message(
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     async def event_generator() -> AsyncIterator[str]:
-        worker = asyncio.create_task(asyncio.to_thread(run_turn))
+        worker = asyncio.create_task(run_turn_async())
         try:
             while True:
                 try:

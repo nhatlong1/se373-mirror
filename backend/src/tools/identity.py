@@ -12,6 +12,7 @@ Every verification (successful or not) is stored in SQLite so the trace / conver
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import threading
@@ -110,3 +111,12 @@ class IdentityGuard:
                 (workspace_id, conversation_id),
             ).fetchall()
         return [VerificationAttempt.model_validate_json(body) for (body,) in rows]
+
+    async def aattempts_left(self, ctx: TurnContext, limit: int) -> int:
+        return await asyncio.to_thread(self.attempts_left, ctx, limit)
+
+    async def arecord(self, ctx: TurnContext, tool_name: str, code: str, *, verified: bool, limit: int) -> int:
+        return await asyncio.to_thread(self.record, ctx, tool_name, code, verified=verified, limit=limit)
+
+    async def ahistory(self, workspace_id: str, conversation_id: str) -> list[VerificationAttempt]:
+        return await asyncio.to_thread(self.history, workspace_id, conversation_id)

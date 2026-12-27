@@ -174,6 +174,10 @@ def invalidate_widget_security_cache(workspace_id: str) -> None:
             _workspace_config_cache.pop(clean_ws, None)
 
 
+# Backwards-compatible alias for callers using the previous invalidation name.
+invalidate_workspace_security_config = invalidate_widget_security_cache
+
+
 def clear_widget_security_caches() -> None:
     """Clear all cached widget security configs, local signing keys, and warning state."""
     global _cache_generation
@@ -195,7 +199,10 @@ def _load_workspace_security_config_from_disk(clean_ws: str) -> tuple[bool, Work
         return False, None
     if not path.is_file():
         return True, None
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return False, None
     public_key = str(data.get("public_key") or "").strip()
     # No key = widget not activated yet: the owner gets one on the portal (S8)
     if not public_key:
@@ -362,22 +369,23 @@ def _load_or_create_local_signing_key() -> bytes:
     base = get_checkpoint_base_dir()
     path = base / WIDGET_SESSION_KEY_FILE
     resolved_path = str(path.resolve())
-    try:
-        key = path.read_bytes().strip()
-        should_warn = False
-        with _cache_lock:
-            if resolved_path not in _warned_signing_key_paths:
-                _warned_signing_key_paths.add(resolved_path)
-                should_warn = True
-        if should_warn:
-            logger.warning(
-                "%s is unset; using existing local widget signing key file at %s",
-                WIDGET_SESSION_SECRET_ENV,
-                path,
-            )
-        return key
-    except FileNotFoundError:
-        pass
+    if path.is_file():
+        try:
+            key = path.read_bytes().strip()
+            should_warn = False
+            with _cache_lock:
+                if resolved_path not in _warned_signing_key_paths:
+                    _warned_signing_key_paths.add(resolved_path)
+                    should_warn = True
+            if should_warn:
+                logger.warning(
+                    "%s is unset; using existing local widget signing key file at %s",
+                    WIDGET_SESSION_SECRET_ENV,
+                    path,
+                )
+            return key
+        except FileNotFoundError:
+            pass
 
     base.mkdir(parents=True, exist_ok=True)
     try:
@@ -574,10 +582,11 @@ def verify_widget_session_token(
     if current_ts >= raw_exp + grace:
         raise UnauthorizedError(detail="Phiên widget đã hết hạn. Vui lòng khởi tạo lại phiên.")
 
-    if workspace_config is not None and workspace_config.workspace_id == workspace_id:
-        config: WorkspaceSecurityConfig | None = workspace_config
-    else:
-        config = get_workspace_security_config(workspace_id)
+    config = (
+        workspace_config
+        if workspace_config is not None and workspace_config.workspace_id == workspace_id
+        else get_workspace_security_config(workspace_id)
+    )
     if config is None:
         raise UnauthorizedError(detail="Workspace không tồn tại hoặc widget đã bị tắt.")
 

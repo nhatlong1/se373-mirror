@@ -242,6 +242,7 @@ class DocumentStore:
         max_pool_connections: int = 10,
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        use_shared_index_cache: bool = False,
     ) -> None:
         """Initialize the S3 client backing tenant document storage.
 
@@ -253,6 +254,7 @@ class DocumentStore:
             max_pool_connections: Minimum connection pool size, clamped to at least 10.
             timeout: Connect and read timeout in seconds.
             max_attempts: Maximum standard retry attempts per S3 request.
+            use_shared_index_cache: Whether ``get_index`` should use the shared L1/L2 index cache.
 
         Raises:
             ValueError: If endpoint, credentials, or region resolve to empty.
@@ -284,7 +286,7 @@ class DocumentStore:
         )
         self._s3.meta.events.register("needs-retry.s3.*", self._on_s3_retry)
         self._index_cache: DocumentIndexCache | None = None
-        self._use_shared_index_cache: bool = False
+        self._use_shared_index_cache: bool = bool(use_shared_index_cache)
 
     def _get_active_index_cache(self) -> DocumentIndexCache | None:
         """Return the index cache bound to this store, or None for uncached direct S3 reads."""
@@ -2072,9 +2074,8 @@ def get_shared_document_store() -> DocumentStore:
         cached = _SHARED_DOCUMENT_STORE
         if cached is not None and type(cached) is DocumentStore:
             return cached
-        store = DocumentStore(timeout=1.5, max_attempts=1)
+        store = DocumentStore(timeout=1.5, max_attempts=1, use_shared_index_cache=True)
         if type(store) is DocumentStore:
-            store._use_shared_index_cache = True
             _SHARED_DOCUMENT_STORE = store
         return store
 

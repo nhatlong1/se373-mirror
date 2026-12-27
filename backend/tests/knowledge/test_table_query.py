@@ -564,30 +564,128 @@ def test_table_query_lru_cache_version_invalidation_and_bounds(
     _seed_active_csv(store, ws, "t1.csv", "sku,gia\nA1,10000\n", version=1)
     _seed_active_csv(store, ws, "t2.csv", "sku,gia\nB1,20000\n", version=1)
 
+    manifest_calls: list[str] = []
+    meta_calls: list[str] = []
     reads: list[str] = []
+    orig_get_manifest = store.get_manifest
+    orig_get_meta = store.get_version_metadata
     orig_read_tables = store.read_version_tables
+
+    def spy_get_manifest(workspace_id: str, doc_key: str):
+        manifest_calls.append(f"{workspace_id}:{doc_key}")
+        return orig_get_manifest(workspace_id, doc_key)
+
+    def spy_get_meta(workspace_id: str, doc_key: str, version: int):
+        meta_calls.append(f"{workspace_id}:{doc_key}:v{version}")
+        return orig_get_meta(workspace_id, doc_key, version)
 
     def spy_read_tables(workspace_id: str, doc_id: str, version: int) -> dict[str, Any] | None:
         reads.append(f"{doc_id}:v{version}")
         return orig_read_tables(workspace_id, doc_id, version)
 
+    monkeypatch.setattr(store, "get_manifest", spy_get_manifest)
+    monkeypatch.setattr(store, "get_version_metadata", spy_get_meta)
     monkeypatch.setattr(store, "read_version_tables", spy_read_tables)
 
     svc = TableQueryService(store, max_cached_tables=1)
-    svc.query(ws, QueryTableInput(doc_id="t1.csv"))
-    svc.query(ws, QueryTableInput(doc_id="t1.csv"))
-    assert reads == ["t1.csv:v1"]  # Cache hit
+    res_cold = svc.query(ws, QueryTableInput(doc_id="t1.csv"))
+    assert len(manifest_calls) == 1
+    assert len(meta_calls) == 1
+    assert reads == ["t1.csv:v1"]
 
-    # New version of t1.csv invalidates by content_sha256
+    # Warm cache hit must execute zero S3 calls (no manifest, metadata, or tables read)
+    res_warm = svc.query(ws, QueryTableInput(doc_id="t1.csv"))
+    assert res_warm == res_cold
+    assert len(manifest_calls) == 1
+    assert len(meta_calls) == 1
+    assert reads == ["t1.csv:v1"]
+
+    # New version of t1.csv invalidates immediately via index invalidation hook
     _seed_active_csv(store, ws, "t1.csv", "sku,gia\nA1,10000\nA2,15000\n", version=2)
+    manifest_calls.clear()
+    meta_calls.clear()
     res_v2 = svc.query(ws, QueryTableInput(doc_id="t1.csv"))
     assert res_v2.total_rows == 2
+    assert res_v2.version == 2
+    assert len(manifest_calls) == 1
+    assert len(meta_calls) == 1
+    assert reads == ["t1.csv:v1", "t1.csv:v2"]
+
+    # Second query on v2 is warm -> zero S3 calls
+    res_v2_warm = svc.query(ws, QueryTableInput(doc_id="t1.csv"))
+    assert res_v2_warm == res_v2
+    assert len(manifest_calls) == 1
+    assert len(meta_calls) == 1
     assert reads == ["t1.csv:v1", "t1.csv:v2"]
 
     # Eviction when max_cached_tables=1
     svc.query(ws, QueryTableInput(doc_id="t2.csv"))
     svc.query(ws, QueryTableInput(doc_id="t1.csv"))
     assert reads == ["t1.csv:v1", "t1.csv:v2", "t2.csv:v1", "t1.csv:v2"]
+
+
+def test_table_query_cache_invalidates_on_retract_delete_and_gc(
+    fake_s3: FakeS3Client,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import gc
+
+    from services.knowledge import index_cache as ic_mod
+    from services.knowledge import table_query as tq_mod
+
+    store = _make_store(fake_s3)
+    ws = "moc-mien-florist"
+    _seed_active_csv(store, ws, "retract_me.csv", "sku,gia\nA1,10000\n", version=1)
+    _seed_active_csv(store, ws, "delete_me.csv", "sku,gia\nB1,20000\n", version=1)
+
+    svc = TableQueryService(store)
+
+    # Warm both entries
+    assert svc.query(ws, QueryTableInput(doc_id="retract_me.csv")).total_rows == 1
+    assert svc.query(ws, QueryTableInput(doc_id="delete_me.csv")).total_rows == 1
+
+    # Retracting invalidates the workspace cache immediately
+    store.retract(ws, "retract_me.csv", actor="tester")
+    with pytest.raises(ValueError, match="active"):
+        svc.query(ws, QueryTableInput(doc_id="retract_me.csv"))
+
+    # Re-warm delete_me.csv, then retract + delete it -> immediate invalidation
+    assert svc.query(ws, QueryTableInput(doc_id="delete_me.csv")).total_rows == 1
+    store.retract(ws, "delete_me.csv", actor="tester")
+    store.delete_document(ws, "delete_me.csv", actor="tester")
+    with pytest.raises(ValueError, match="state=DELETED"):
+        svc.query(ws, QueryTableInput(doc_id="delete_me.csv"))
+
+    # MAX_TABLE_BYTES rejection on cache miss never calls read_version_tables
+    big_doc_id = "oversized.csv"
+    _seed_active_csv(store, ws, big_doc_id, "sku,gia\nC1,30000\n", version=1)
+    doc_key = store.get_doc_key(big_doc_id)
+    bucket = store.get_workspace_bucket(ws)
+    meta_key = store.get_meta_key(doc_key, 1)
+    meta_json = json.loads(fake_s3.buckets[bucket][meta_key].decode("utf-8"))
+    meta_json["size_bytes"] = MAX_TABLE_BYTES + 1
+    fake_s3.buckets[bucket][meta_key] = json.dumps(meta_json).encode("utf-8")
+
+    table_reads: list[str] = []
+    orig_read_tables = store.read_version_tables
+
+    def spy_read_tables(workspace_id: str, doc_id: str, version: int) -> dict[str, Any] | None:
+        table_reads.append(doc_id)
+        return orig_read_tables(workspace_id, doc_id, version)
+
+    monkeypatch.setattr(store, "read_version_tables", spy_read_tables)
+    with pytest.raises(ValueError, match="size"):
+        svc.query(ws, QueryTableInput(doc_id=big_doc_id))
+    assert table_reads == []
+
+    # Short-lived TableQueryService instances do not leak invalidation hooks or WeakSet entries
+    hooks_before = len(ic_mod._INVALIDATION_HOOKS)
+    ephemeral = TableQueryService(store)
+    assert ephemeral in tq_mod._LIVE_TABLE_QUERY_SERVICES
+    assert len(ic_mod._INVALIDATION_HOOKS) == hooks_before
+    del ephemeral
+    gc.collect()
+    assert len(ic_mod._INVALIDATION_HOOKS) == hooks_before
 
 
 def test_table_query_sort_desc_mixed_types_and_ragged_rows(fake_s3: FakeS3Client):

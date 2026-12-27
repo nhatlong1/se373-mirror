@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, RotateCcw, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
 import { UI_TEXT } from "@/config/constants";
@@ -300,7 +300,7 @@ interface MessageBubbleProps {
  * written note on white paper. System notices stay as a quiet accent line
  * unless marked as an error variant.
  */
-export function MessageBubble({
+function MessageBubbleComponent({
   message,
   assistantName,
   isLatest = true,
@@ -318,6 +318,20 @@ export function MessageBubble({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  const hasCitations = !isUser && !isSystem && Boolean(message.citations && message.citations.length > 0);
+  const time = useMemo(
+    () => (isSystem ? "" : formatMessageTime(message.timestamp)),
+    [isSystem, message.timestamp]
+  );
+  const bodyText = useMemo(
+    () => (hasCitations ? stripPlainCitationsFooter(message.text) : message.text),
+    [hasCitations, message.text]
+  );
+  const formattedContent = useMemo(
+    () => (isUser || isSystem ? null : renderFormattedText(bodyText)),
+    [isUser, isSystem, bodyText]
+  );
 
   if (isSystem) {
     const isError = message.variant === "error";
@@ -338,9 +352,7 @@ export function MessageBubble({
     );
   }
 
-  const time = formatMessageTime(message.timestamp);
-  const citations = !isUser && message.citations && message.citations.length > 0 ? message.citations : [];
-  const bodyText = citations.length > 0 ? stripPlainCitationsFooter(message.text) : message.text;
+  const citations = hasCitations && message.citations ? message.citations : [];
   const rawTicketId = !isUser && typeof message.ticket_id === "string" ? message.ticket_id.trim() : "";
   const normalizedTicketId = rawTicketId.replace(/^#+/, "");
   const ticketTag = normalizedTicketId ? `#${normalizedTicketId}` : "";
@@ -437,7 +449,7 @@ export function MessageBubble({
             )}
           </div>
         )}
-        <div>{isUser ? bodyText : renderFormattedText(bodyText)}</div>
+        <div>{isUser ? bodyText : formattedContent}</div>
 
         {showConfirmationActions && (
           <div
@@ -539,3 +551,6 @@ export function MessageBubble({
     </div>
   );
 }
+
+export const MessageBubble = React.memo(MessageBubbleComponent);
+MessageBubble.displayName = "MessageBubble";

@@ -1162,3 +1162,81 @@ async def test_default_document_store_s3_pool_sized_for_both_executors():
     async with KnowledgeService(pipeline=injected_pipeline, max_workers=15, query_max_workers=15) as injected_service:
         assert injected_service.document_store is custom_store
         assert injected_service.document_store.max_pool_connections == 12
+        assert injected_service.document_store._use_shared_index_cache is False
+
+
+@pytest.mark.asyncio
+async def test_default_knowledge_service_uses_shared_index_cache_and_invalidates_on_write(
+    fake_s3,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Default KnowledgeService enables shared index caching and reuses cached DirectoryIndex until writes."""
+    from services.knowledge.document_store import DocumentStore, get_shared_document_store, reset_shared_document_store
+    from services.knowledge.index_cache import reset_shared_index_cache
+
+    reset_shared_index_cache()
+    reset_shared_document_store()
+    try:
+        # Standalone DocumentStore keeps isolated default False; shared store opts in via keyword arg
+        isolated_store = DocumentStore(
+            endpoint_url="http://fake-s3:8333",
+            access_key="fake-key",
+            secret_key="fake-secret",  # pragma: allowlist secret
+            region_name="us-east-1",
+        )
+        assert isolated_store._use_shared_index_cache is False
+        assert get_shared_document_store()._use_shared_index_cache is True
+
+        ws = "ws-shared-cache"
+        async with KnowledgeService() as service:
+            assert service.document_store._use_shared_index_cache is True
+            service.document_store._s3 = fake_s3  # type: ignore[assignment]
+
+            service.document_store.store_document(
+                workspace_id=ws,
+                doc_id="doc1.md",
+                version=1,
+                filename="doc1.md",
+                content_bytes=b"# Doc 1",
+                actor="tester",
+                doc_type=DocType.MARKDOWN,
+                title="Doc 1",
+            )
+
+            s3_index_reads = 0
+            orig_get_index_from_s3 = service.document_store._get_index_from_s3
+
+            def spy_get_index_from_s3(workspace_id: str) -> DirectoryIndex:
+                nonlocal s3_index_reads
+                s3_index_reads += 1
+                return orig_get_index_from_s3(workspace_id)
+
+            monkeypatch.setattr(service.document_store, "_get_index_from_s3", spy_get_index_from_s3)
+
+            idx_first = await service.list_documents(ws)
+            idx_second = await service.list_documents(ws)
+            assert [d.doc_id for d in idx_first.documents] == ["doc1.md"]
+            assert [d.doc_id for d in idx_second.documents] == ["doc1.md"]
+            assert s3_index_reads == 1
+
+            # Writing a second document invalidates the shared index cache immediately
+            service.document_store.store_document(
+                workspace_id=ws,
+                doc_id="doc2.md",
+                version=1,
+                filename="doc2.md",
+                content_bytes=b"# Doc 2",
+                actor="tester",
+                doc_type=DocType.MARKDOWN,
+                title="Doc 2",
+            )
+
+            s3_index_reads = 0
+            idx_after_write = await service.list_documents(ws)
+            idx_after_write_cached = await service.list_documents(ws)
+            assert [d.doc_id for d in idx_after_write.documents] == ["doc1.md", "doc2.md"]
+            assert [d.doc_id for d in idx_after_write_cached.documents] == ["doc1.md", "doc2.md"]
+            assert s3_index_reads == 1
+    finally:
+        reset_shared_index_cache()
+        reset_shared_document_store()

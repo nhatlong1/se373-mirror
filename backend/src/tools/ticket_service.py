@@ -462,17 +462,25 @@ class TicketService:
             )
         )
 
-    def record_inbound(self, workspace_id: str, conversation_id: str, channel: Channel | None = None) -> None:
+    def record_inbound(
+        self,
+        workspace_id: str,
+        conversation_id: str,
+        channel: Channel | None = None,
+    ) -> datetime | None:
         """The customer just wrote: opens Messenger's 24-hour reply window. Never breaks the chat."""
+        now = self._clock()
         try:
             self.store.record_inbound(
                 workspace_id,
                 conversation_id,
                 channel or conversation_channel(conversation_id),
-                self._clock(),
+                now,
             )
         except TicketStoreUnavailable as err:
             logger.error("Could not record the customer's last message time: %s", err)
+            return None
+        return now
 
     # ------------------------------------------------------------------ internals
     def _customer_ticket(self, workspace_id: str, ticket_id: str, phone: str) -> Ticket | None:

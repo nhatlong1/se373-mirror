@@ -10,6 +10,8 @@ so it can fix them or ask the customer.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -66,8 +68,20 @@ def _tool(
             return service.run(ctx, endpoint, schema.model_validate(kwargs), callbacks=callbacks).dump()
         return service.run(ctx, endpoint, schema.model_validate(kwargs)).dump()
 
+    async def arun(**kwargs) -> dict:
+        service_arun = getattr(service, "arun", None)
+        if inspect.iscoroutinefunction(service_arun):
+            validated = schema.model_validate(kwargs)
+            if config is not None and supports_kwarg(service_arun, "config"):
+                return (await service_arun(ctx, endpoint, validated, callbacks=callbacks, config=config)).dump()
+            if callbacks is not None:
+                return (await service_arun(ctx, endpoint, validated, callbacks=callbacks)).dump()
+            return (await service_arun(ctx, endpoint, validated)).dump()
+        return await asyncio.to_thread(run, **kwargs)
+
     return StructuredTool.from_function(
         func=run,
+        coroutine=arun,
         name=str(endpoint),
         description=describe(endpoint, service.meta),
         args_schema=schema,
@@ -144,8 +158,13 @@ def _ticket_tool(name: str, schema: type[BaseModel], handler) -> BaseTool:
     def run(**kwargs) -> dict:
         return handler(schema.model_validate(kwargs)).dump()
 
+    async def arun(**kwargs) -> dict:
+        # TicketStore uses blocking SQLite; offload to a worker thread so the event loop never stalls.
+        return await asyncio.to_thread(run, **kwargs)
+
     return StructuredTool.from_function(
         func=run,
+        coroutine=arun,
         name=name,
         description=TICKET_DESCRIPTIONS[name],
         args_schema=schema,

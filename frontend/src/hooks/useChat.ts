@@ -21,7 +21,7 @@ import {
 import { PublicProfileOverride, getWorkspaceProfile, withPublicProfile } from "@/config/workspaces";
 import { chatService } from "@/services/chatService";
 import { ChatStreamPart } from "@/services/apiChatClient";
-import { loadChatSession, saveChatSession } from "@/services/chatStorage";
+import { loadChatSession, saveChatSession, StoredChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { useSendMessage } from "./useSendMessage";
@@ -44,6 +44,7 @@ export interface QueuedMessage {
 }
 
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
+const STREAM_SAVE_DEBOUNCE_MS = 1000;
 const emptySubscribe = () => () => {};
 
 interface CreateMessageExtras {
@@ -209,8 +210,10 @@ export function useChat({
   // Ref song song với state để đọc giá trị mới nhất mà không tạo stale closure.
   // Mọi thay đổi đi qua setQueue() nên effect dequeue không bao giờ thấy hàng đợi cũ.
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  const messagesRef = useRef<ChatMessage[]>(messages);
   const isOpenRef = useRef<boolean>(isOpen);
   const pendingReviewsRef = useRef<string[]>(pendingReviews);
+  const isSendPendingRef = useRef<boolean>(false);
   const deliveredNotificationIdsRef = useRef<Set<string>>(new Set());
   const deliveredReviewIdsRef = useRef<Set<string>>(new Set());
   const [typingStatus, setTypingStatus] = useState<string | null>(null);
@@ -226,6 +229,29 @@ export function useChat({
   // ID bong bóng trợ lý đang nhận các phần trả lời nối tiếp (SSE `event: part`) để ghép gọn khi `done` về.
   const streamingAgentMessageIdRef = useRef<string | null>(null);
   const streamingPartsRef = useRef<ChatStreamPart[]>([]);
+  // Deferred localStorage persistence refs during active streaming.
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasPendingSaveRef = useRef<boolean>(false);
+  const latestSessionRef = useRef<{ workspaceId: string; session: StoredChatSession } | null>(null);
+
+  const cancelPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    hasPendingSaveRef.current = false;
+  }, []);
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!hasPendingSaveRef.current || !latestSessionRef.current) return;
+    hasPendingSaveRef.current = false;
+    const { workspaceId: wsId, session } = latestSessionRef.current;
+    saveChatSession(wsId, session);
+  }, []);
 
   const setQueue = useCallback(
     (next: QueuedMessage[] | ((prev: QueuedMessage[]) => QueuedMessage[])) => {
@@ -244,9 +270,10 @@ export function useChat({
       const streamingId = streamingAgentMessageIdRef.current;
       streamingAgentMessageIdRef.current = null;
       streamingPartsRef.current = [];
+      cancelPendingSave();
       setMessages((prev) => {
         const cleared = clearPendingConfirmations(prev).map((m) =>
-          m.id === activeId ? { ...m, status: "sent" as const } : m
+          m.id === activeId && m.status !== "sent" ? { ...m, status: "sent" as const } : m
         );
         const finalMsg = createMessage(
           "agent",
@@ -275,9 +302,11 @@ export function useChat({
       streamingPartsRef.current = [];
       // Khách chủ động dừng trả lời: interruptAnswer đã báo "Đã dừng trả lời." nên im lặng ở đây.
       if (error.name === "AbortError") {
+        flushPendingSave();
         setMessages((prev) => clearSendingStatus(prev, activeId));
         return;
       }
+      cancelPendingSave();
       const errObj = error as Error & { status?: number };
       let notice: string = CHAT_TEXT.SEND_ERROR;
       if (errObj.status === 429) {
@@ -306,10 +335,20 @@ export function useChat({
     },
   });
 
+  const {
+    mutate: mutateSendMessage,
+    reset: resetSendMessage,
+    isPending: isSendPending,
+  } = sendMessageMutation;
+
   // Giữ tham chiếu mới nhất tới reset() (không tạo phụ thuộc vòng khi khai báo mutation)
   useEffect(() => {
-    resetMutationStateRef.current = sendMessageMutation.reset;
-  }, [sendMessageMutation.reset]);
+    resetMutationStateRef.current = resetSendMessage;
+  }, [resetSendMessage]);
+
+  useEffect(() => {
+    isSendPendingRef.current = isSendPending;
+  }, [isSendPending]);
 
   const isHydrated = useSyncExternalStore(
     emptySubscribe,
@@ -414,7 +453,11 @@ export function useChat({
     });
   }, [isReady, resolvedWorkspaceId, publicKey, hostDomain, workspace.publicKey]);
 
-  // Keep refs synchronized so SSE and fallback polling callbacks read latest state.
+  // Keep refs synchronized so callbacks, SSE, and fallback polling read latest state.
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
   useEffect(() => {
     isOpenRef.current = isOpen;
   }, [isOpen]);
@@ -522,17 +565,71 @@ export function useChat({
     };
   }, [shouldStream, effectiveSseConnected, resolvedWorkspaceId, sessionId, applyNotifications]);
 
-  // W3: Lưu lại mỗi khi phiên thay đổi (survives reloads)
+  // W3: Lưu lại mỗi khi phiên thay đổi (survives reloads).
+  // Trong lúc đang stream (`onPartial`), trì hoãn ghi localStorage bằng debounce để tránh
+  // JSON.stringify + setItem đồng bộ ở mỗi chunk; mọi thay đổi khác lưu ngay lập tức.
   useEffect(() => {
     if (!isReady) return;
-    saveChatSession(resolvedWorkspaceId, {
+    if (
+      hasPendingSaveRef.current &&
+      latestSessionRef.current &&
+      latestSessionRef.current.workspaceId !== resolvedWorkspaceId
+    ) {
+      flushPendingSave();
+    }
+    const snapshot: StoredChatSession = {
       sessionId,
       messages,
       isOpen,
       pendingReviews,
       unreadCount,
-    });
-  }, [isReady, resolvedWorkspaceId, sessionId, messages, isOpen, pendingReviews, unreadCount]);
+    };
+    latestSessionRef.current = { workspaceId: resolvedWorkspaceId, session: snapshot };
+
+    if (streamingAgentMessageIdRef.current !== null) {
+      hasPendingSaveRef.current = true;
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        flushPendingSave();
+      }, STREAM_SAVE_DEBOUNCE_MS);
+      return;
+    }
+
+    cancelPendingSave();
+    saveChatSession(resolvedWorkspaceId, snapshot);
+  }, [
+    isReady,
+    resolvedWorkspaceId,
+    sessionId,
+    messages,
+    isOpen,
+    pendingReviews,
+    unreadCount,
+    cancelPendingSave,
+    flushPendingSave,
+  ]);
+
+  // Flush any pending deferred streaming write when the page hides or the hook unmounts.
+  useEffect(() => {
+    const handlePageHide = () => {
+      flushPendingSave();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushPendingSave();
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
 
   // One-shot catch-up on restored session mount so returning customers receive replies/notifications missed while away.
   useEffect(() => {
@@ -610,7 +707,7 @@ export function useChat({
       if (!trimmed || !isReady) return;
 
       // Trợ lý còn đang trả lời tin trước → xếp câu hỏi vào hàng đợi thay vì bỏ mất
-      if (sendMessageMutation.isPending || inFlightRef.current) {
+      if (isSendPendingRef.current || inFlightRef.current) {
         setQueue((prev) => [...prev, { id: createId(), text: trimmed }]);
         return;
       }
@@ -633,7 +730,7 @@ export function useChat({
       streamingAgentMessageIdRef.current = null;
       streamingPartsRef.current = [];
       setTypingStatus(null);
-      sendMessageMutation.mutate({
+      mutateSendMessage({
         payload,
         signal: controller.signal,
         onStatus: ({ message }) => setTypingStatus(message),
@@ -675,14 +772,14 @@ export function useChat({
         },
       });
     },
-    [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation, setQueue]
+    [resolvedWorkspaceId, sessionId, isReady, mutateSendMessage, setQueue]
   );
 
   // Khách bấm "Thử lại" trên tin nhắn lỗi: xoá bong bóng lỗi + thông báo lỗi đi kèm và gửi lại nội dung gốc.
   const retryMessage = useCallback(
     (messageId: string) => {
       if (!isReady) return;
-      const target = messages.find(
+      const target = messagesRef.current.find(
         (m) => m.id === messageId && m.sender === "user" && m.status === "error"
       );
       if (!target) return;
@@ -708,7 +805,7 @@ export function useChat({
 
       sendMessage(target.text);
     },
-    [isReady, messages, sendMessage]
+    [isReady, sendMessage]
   );
 
   // Khách bấm "Dừng trả lời": huỷ lượt đang chạy và báo nhẹ trong khung chat.
@@ -718,17 +815,18 @@ export function useChat({
     activeUserMessageIdRef.current = null;
     streamingAgentMessageIdRef.current = null;
     streamingPartsRef.current = [];
+    cancelPendingSave();
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
     setTypingStatus(null);
     if (controller) controller.abort();
-    sendMessageMutation.reset();
+    resetSendMessage();
     setMessages((prev) => [
       ...clearSendingStatus(prev, activeId),
       createMessage("system", "Đã dừng trả lời.", undefined, undefined, { variant: "info" }),
     ]);
-  }, [sendMessageMutation]);
+  }, [resetSendMessage, cancelPendingSave]);
 
   // Gửi tiếp câu hỏi đang chờ ngay khi lượt trước kết thúc (thành công hay lỗi).
   // Guard `inFlightRef` đảm bảo chỉ một tin được gửi tại một thời điểm, kể cả dưới StrictMode.
@@ -806,12 +904,13 @@ export function useChat({
     activeUserMessageIdRef.current = null;
     streamingAgentMessageIdRef.current = null;
     streamingPartsRef.current = [];
+    cancelPendingSave();
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
     setTypingStatus(null);
     if (controller) controller.abort();
-    sendMessageMutation.reset();
+    resetSendMessage();
     const newId = createId();
     setSessionId(newId);
     // Xoá mọi câu hỏi còn xếp hàng, lượt chờ duyệt và số tin chưa đọc của phiên cũ
@@ -828,7 +927,7 @@ export function useChat({
       pendingReviews: [],
       unreadCount: 0,
     });
-  }, [workspace, resolvedWorkspaceId, setQueue, sendMessageMutation]);
+  }, [workspace, resolvedWorkspaceId, setQueue, resetSendMessage, cancelPendingSave]);
 
   const openChat = useCallback(() => {
     isOpenRef.current = true;
