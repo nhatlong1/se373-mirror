@@ -50,7 +50,7 @@ def _normalize_csv_text(raw_content: str) -> str:
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
         delimiter = dialect.delimiter
-    except Exception as exc:  # noqa: BLE001
+    except csv.Error as exc:
         logger.debug("CSV delimiter sniffing failed (%s); defaulting to comma", type(exc).__name__)
         delimiter = ","
 

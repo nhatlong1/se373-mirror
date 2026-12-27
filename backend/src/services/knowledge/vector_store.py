@@ -286,6 +286,29 @@ class VectorStore:
         return bool(self._client.collection_exists(collection_name))
 
     @_retry_transport
+    def delete_collection(self, workspace_id: str) -> bool:
+        """Delete the workspace Qdrant collection if it exists and evict it from the index cache.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            True if the collection existed and was deleted, otherwise False.
+        """
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            with self._index_cache_lock:
+                self._indexed_collections.discard(collection_name)
+            logger.debug("Qdrant collection '%s' does not exist; skipping deletion", collection_name)
+            return False
+
+        deleted = bool(self._client.delete_collection(collection_name=collection_name, timeout=self.timeout))
+        with self._index_cache_lock:
+            self._indexed_collections.discard(collection_name)
+        logger.info("Deleted Qdrant collection '%s' (deleted=%s)", collection_name, deleted)
+        return deleted
+
+    @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs.
 

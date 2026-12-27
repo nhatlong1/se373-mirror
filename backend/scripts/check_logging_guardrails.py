@@ -1,6 +1,6 @@
 """AST-based CI guardrail for backend runtime logging coverage and broad exception hygiene.
 
-Enforces three invariants across ``backend/src``:
+Enforces four invariants across ``backend/src``:
   1. Runtime module logging coverage is at least ``MIN_COVERAGE_PCT`` (80.0%) of
      non-``__init__.py`` runtime modules. Pure data-definition modules (Pydantic
      schemas, static prompt modules, constant tables, Protocol interfaces, and
@@ -12,13 +12,18 @@ Enforces three invariants across ``backend/src``:
        - omit both a log call and a re-raise unless annotated with an explicit
          inline opt-out pragma including a reason:
          ``# logging-guardrail: ignore[broad-except]: <reason>``, or
-       - emit ``warning`` / ``error`` / ``critical`` / ``log`` calls without
-         preserving stack traces via ``exc_info=True`` (or ``logger.exception``)
-         unless the handler re-raises.
+       - emit ``debug`` / ``info`` / ``warning`` / ``error`` / ``critical`` /
+         ``log`` calls without preserving stack traces via ``exc_info=True``
+         (or ``logger.exception``) unless the handler re-raises or is annotated
+         with ``# logging-guardrail: ignore[broad-except]: <reason>``.
   3. ``await asyncio.gather(..., return_exceptions=True)`` must not discard its
      return value (bare expression statement or assignment to ``_``) unless
      annotated with an explicit inline opt-out pragma including a reason:
      ``# logging-guardrail: ignore[discarded-gather]: <reason>``.
+  4. ``asyncio.create_task(...)`` and ``*.submit(...)`` calls must not discard
+     their returned task/future (bare expression statement or assignment to
+     ``_``) unless annotated with an explicit inline opt-out pragma including a
+     reason: ``# logging-guardrail: ignore[discarded-task]: <reason>``.
 
 Run from the repo root:
     python backend/scripts/check_logging_guardrails.py
@@ -45,15 +50,17 @@ MIN_COVERAGE_PCT: float = 80.0
 
 PRAGMA_RULE_BROAD_EXCEPT = "broad-except"
 PRAGMA_RULE_DISCARDED_GATHER = "discarded-gather"
+PRAGMA_RULE_DISCARDED_TASK = "discarded-task"
 
 _PRAGMA_RE = re.compile(
     r"logging-guardrail:\s*ignore\[(?P<rule>[a-z-]+)\]\s*(?:(?::|-)\s*(?P<reason>.*))?$",
 )
 
+LOGGER_RECEIVER_NAMES: frozenset[str] = frozenset({"logger", "_logger", "log", "logging"})
 LOG_EMIT_METHODS: frozenset[str] = frozenset(
     {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
 )
-STACK_REQUIRED_METHODS: frozenset[str] = frozenset({"warning", "warn", "error", "critical", "log"})
+STACK_REQUIRED_METHODS: frozenset[str] = frozenset({"debug", "info", "warning", "warn", "error", "critical", "log"})
 
 # Pure data-definition, static prompt, constant, interface, and logging-setup modules
 # excluded from the runtime coverage denominator.
@@ -112,9 +119,9 @@ def _is_logger_call(node: ast.Call, methods: frozenset[str]) -> bool:
     if not isinstance(func, ast.Attribute) or func.attr not in methods:
         return False
     value = func.value
-    if isinstance(value, ast.Name) and "log" in value.id.lower():
+    if isinstance(value, ast.Name) and value.id.lower() in LOGGER_RECEIVER_NAMES:
         return True
-    if isinstance(value, ast.Attribute) and "log" in value.attr.lower():
+    if isinstance(value, ast.Attribute) and value.attr.lower() in LOGGER_RECEIVER_NAMES:
         return True
     return False
 
@@ -271,15 +278,23 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
         if has_stack_preserving_call:
             continue
 
+        header_end = max(node.lineno, (node.body[0].lineno - 1) if node.body else node.lineno)
+        if _has_pragma_in_range(pragmas, PRAGMA_RULE_BROAD_EXCEPT, node.lineno, header_end):
+            continue
+
         stack_required_calls = [c for c in log_calls if _is_logger_call(c, STACK_REQUIRED_METHODS)]
         for call in stack_required_calls:
+            call_end = call.end_lineno or call.lineno
+            if _has_pragma_in_range(pragmas, PRAGMA_RULE_BROAD_EXCEPT, call.lineno, call_end):
+                continue
             findings.append(
                 Finding(
                     path=shown,
                     line=call.lineno,
                     message=(
                         "Broad exception handler logs without stack trace; "
-                        "pass exc_info=True or use logger.exception(...)"
+                        "pass exc_info=True, use logger.exception(...), or annotate with "
+                        "`# logging-guardrail: ignore[broad-except]: <reason>`"
                     ),
                 )
             )
@@ -318,6 +333,58 @@ def check_discarded_gather_file(path: Path, root: Path = SRC) -> list[Finding]:
                     "Discarded `await asyncio.gather(..., return_exceptions=True)` swallows child exceptions; "
                     "inspect and log returned exceptions or annotate with "
                     "`# logging-guardrail: ignore[discarded-gather]: <reason>`"
+                ),
+            )
+        )
+
+    return findings
+
+
+def _is_discarded_task_call(call: ast.Call) -> str | None:
+    """Return a display label if ``call`` schedules a background task/future via create_task or submit."""
+    func = call.func
+    if isinstance(func, ast.Attribute) and func.attr == "create_task":
+        return "asyncio.create_task(...)"
+    if isinstance(func, ast.Name) and func.id == "create_task":
+        return "create_task(...)"
+    if isinstance(func, ast.Attribute) and func.attr == "submit":
+        return "*.submit(...)"
+    return None
+
+
+def check_discarded_task_file(path: Path, root: Path = SRC) -> list[Finding]:
+    """Check a single Python file for discarded ``asyncio.create_task(...)`` or ``*.submit(...)`` calls."""
+    shown = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    pragmas = _extract_pragmas(source)
+    findings: list[Finding] = []
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Expr, ast.Assign)):
+            continue
+        if isinstance(node, ast.Assign) and not (
+            node.targets and all(isinstance(t, ast.Name) and t.id == "_" for t in node.targets)
+        ):
+            continue
+        if not isinstance(node.value, ast.Call):
+            continue
+        label = _is_discarded_task_call(node.value)
+        if label is None:
+            continue
+
+        end_line = node.end_lineno or node.lineno
+        if _has_pragma_in_range(pragmas, PRAGMA_RULE_DISCARDED_TASK, node.lineno, end_line):
+            continue
+
+        findings.append(
+            Finding(
+                path=shown,
+                line=node.lineno,
+                message=(
+                    f"Discarded `{label}` swallows unhandled background exceptions; "
+                    "retain the task/future and attach a done callback or annotate with "
+                    "`# logging-guardrail: ignore[discarded-task]: <reason>`"
                 ),
             )
         )
@@ -368,6 +435,7 @@ def run(
             continue
         findings.extend(check_broad_except_file(path, root=src))
         findings.extend(check_discarded_gather_file(path, root=src))
+        findings.extend(check_discarded_task_file(path, root=src))
     if report.coverage_pct < min_coverage_pct:
         findings.append(
             Finding(
