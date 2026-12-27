@@ -47,8 +47,10 @@ from agents.uc01_intent_extraction.tools import BusinessLookup
 from agents.uc01_intent_extraction.workflow import TicketCreator, UC01Workflow, default_ticket_creator
 from agents.uc03_agent.agent import UC03Agent
 from agents.uc08_reviewer import (
+    CoordinationTrace,
     ReviewContext,
     ReviewerAgent,
+    extract_brand_voice_rules,
     make_reviewer_llm,
     run_review_loop,
     validate_revision_integrity,
@@ -2011,7 +2013,7 @@ class BizCareOrchestrator:
         except Exception:  # progress emission must never fail a turn
             logger.debug("Progress callback failed on stage %s", stage, exc_info=True)
 
-    def _branch_passes_partial_gate(
+    def _evaluate_branch_partial_gate(
         self,
         state: TurnState,
         text: str,
@@ -2025,8 +2027,8 @@ class BizCareOrchestrator:
         awaiting_confirmation: bool = False,
         no_info: bool = False,
         config: RunnableConfig | None = None,
-    ) -> bool:
-        """Verify a completed multi-intent branch passes staff-review and UC-08 gates before eager streaming."""
+    ) -> tuple[bool, float]:
+        """Verify a multi-intent branch passes staff-review and UC-08 gates, returning (passed, latency_ms)."""
         branch_ungrounded = list(ungrounded_facts or [])
         if branch_ungrounded and not awaiting_confirmation:
             inp = self._input(state)
@@ -2054,10 +2056,10 @@ class BizCareOrchestrator:
             awaiting_confirmation=awaiting_confirmation,
             triggers=review_triggers,
         ):
-            return False
+            return False, 0.0
 
         if not self.enable_reviewer:
-            return True
+            return True, 0.0
 
         inp = self._input(state)
         ctx = ReviewContext(
@@ -2071,6 +2073,7 @@ class BizCareOrchestrator:
             conversation_history=list(inp.get("history") or []),
             no_info=no_info,
         )
+        started = time.perf_counter()
         try:
             if config is not None and supports_kwarg(self.reviewer.review_context, "config"):
                 review = self.reviewer.review_context(ctx, config=config)
@@ -2078,8 +2081,40 @@ class BizCareOrchestrator:
                 review = self.reviewer.review_context(ctx)
         except Exception:  # fail closed so unreviewed text is never streamed
             logger.debug("Branch-scoped UC-08 partial check failed", exc_info=True)
-            return False
-        return review.verdict == "approve"
+            return False, 0.0
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        return review.verdict == "approve", latency_ms
+
+    def _branch_passes_partial_gate(
+        self,
+        state: TurnState,
+        text: str,
+        *,
+        intent: dict[str, Any],
+        review_triggers: frozenset[str] | None,
+        rag_chunks: list[Any] | None = None,
+        tool_outputs: list[Any] | None = None,
+        verified_info: dict[str, Any] | None = None,
+        ungrounded_facts: list[str] | None = None,
+        awaiting_confirmation: bool = False,
+        no_info: bool = False,
+        config: RunnableConfig | None = None,
+    ) -> bool:
+        """Verify a completed multi-intent branch passes staff-review and UC-08 gates before eager streaming."""
+        passed, _ = self._evaluate_branch_partial_gate(
+            state,
+            text,
+            intent=intent,
+            review_triggers=review_triggers,
+            rag_chunks=rag_chunks,
+            tool_outputs=tool_outputs,
+            verified_info=verified_info,
+            ungrounded_facts=ungrounded_facts,
+            awaiting_confirmation=awaiting_confirmation,
+            no_info=no_info,
+            config=config,
+        )
+        return passed
 
     def _multi_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         """Run multi-group plans sequentially in plan order, calling each group at most once."""
@@ -2096,6 +2131,8 @@ class BizCareOrchestrator:
         review_triggers = self._review_triggers() if part_cb is not None else None
         partial_suppressed = bool(review_reason(intent, triggers=review_triggers)) if part_cb is not None else True
         emitted_part_index = 0
+        approved_texts: list[str] = []
+        approved_latencies_ms: list[float] = []
 
         def emit_part(
             text: str,
@@ -2113,7 +2150,7 @@ class BizCareOrchestrator:
             cleaned = (text or "").strip()
             if part_cb is None or partial_suppressed or not cleaned:
                 return
-            if not self._branch_passes_partial_gate(
+            passed, reviewer_latency_ms = self._evaluate_branch_partial_gate(
                 state,
                 cleaned,
                 intent=intent,
@@ -2125,8 +2162,12 @@ class BizCareOrchestrator:
                 awaiting_confirmation=awaiting_confirmation,
                 no_info=no_info,
                 config=child_config,
-            ):
+            )
+            if not passed:
                 return
+            if self.enable_reviewer:
+                approved_texts.append(cleaned)
+                approved_latencies_ms.append(reviewer_latency_ms)
             payload: dict[str, Any] = {
                 "index": emitted_part_index,
                 "handler": handler_label,
@@ -2336,6 +2377,12 @@ class BizCareOrchestrator:
 
         draft = _join_multi_parts(parts)
         details["groups_executed"] = groups_executed
+        if self.enable_reviewer and draft and approved_texts and _join_multi_parts(approved_texts) == draft:
+            details["uc08_pre_approved"] = {
+                "approved": True,
+                "branch_count": len(approved_texts),
+                "total_reviewer_latency_ms": round(sum(approved_latencies_ms), 3),
+            }
         offer = _offer_value(skipped_all) if skipped_all else None
         awaiting = bool(details.get("awaiting_confirmation"))
         if offer:
@@ -2358,26 +2405,12 @@ class BizCareOrchestrator:
     def _uc08_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
         details = dict(state.get("details") or {})
+        pre_approved = details.pop("uc08_pre_approved", None)
         draft = state.get("draft") or ""
         if not draft:
             return {"draft": draft, "details": details}
 
         rag_meta = details.get("rag") or {}
-        # `rag.retrieved` is deliberately text-free for the trace, so the reviewer would have no
-        # evidence to ground figures in. `evidence` carries the full chunks, and the verified
-        # citation quotes are source passages too, so both are safe grounding evidence.
-        rag_chunks = _rag_evidence(details)
-        ctx = ReviewContext(
-            workspace_id=self.workspace_id,
-            session_id=state["session_id"],
-            customer_message=self._input(state)["message"],
-            draft=draft,
-            rag_chunks=list(rag_chunks),
-            tool_outputs=list(details.get("tool_outputs") or []),
-            verified_info=dict(details.get("verified_info") or {}),
-            conversation_history=list(self._input(state).get("history") or []),
-            no_info=bool(rag_meta.get("no_info", False)),
-        )
         child_config = propagate_config(config)
         review_mode = "llm" if self.reviewer.llm is not None else "deterministic"
         with langfuse_observation(
@@ -2398,6 +2431,79 @@ class BizCareOrchestrator:
             },
             trace_callback=child_config,
         ) as review_obs:
+            if isinstance(pre_approved, Mapping) and pre_approved.get("approved") is True:
+                exceeds_max_chars = False
+                try:
+                    voice_rules = extract_brand_voice_rules(
+                        self.workspace_id,
+                        session_id=state["session_id"],
+                        llm=self.reviewer.llm,
+                        config=child_config,
+                    )
+                    exceeds_max_chars = voice_rules.max_chars is not None and len(draft.strip()) > voice_rules.max_chars
+                except Exception:  # fail closed to full review if brand-voice rule lookup fails
+                    logger.debug("Brand-voice max_chars check failed during UC-08 short-circuit", exc_info=True)
+                    exceeds_max_chars = True
+
+                if not exceeds_max_chars:
+                    reviewer_role = getattr(getattr(self.reviewer, "permissions", None), "role", "uc08_reply_reviewer")
+                    total_latency_ms = max(0.0, round(float(pre_approved.get("total_reviewer_latency_ms") or 0.0), 3))
+                    trace = CoordinationTrace(
+                        reviewer_role=str(reviewer_role),
+                        read_only_enforced=True,
+                        max_rounds=2,
+                        rounds_used=0,
+                        rounds=[],
+                        final_verdict="approve",
+                        final_reply=draft,
+                        used_fallback=False,
+                        total_reviewer_latency_ms=total_latency_ms,
+                    )
+                    details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
+                    update_langfuse_observation(
+                        review_obs,
+                        output={
+                            "final_verdict": "approve",
+                            "agent_halted": False,
+                            "send_permitted": True,
+                            "revised": False,
+                        },
+                        metadata={
+                            "review_mode": review_mode,
+                            "final_verdict": "approve",
+                            "rounds_used": 0,
+                            "total_reviewer_latency_ms": trace.total_reviewer_latency_ms,
+                            "integrity_failed": False,
+                            "confirmation_disarmed": False,
+                            "escalation_reason": None,
+                            "agent_halted": False,
+                            "send_permitted": True,
+                            "reused_branch_reviews": True,
+                            "branch_count": int(pre_approved.get("branch_count") or 0),
+                        },
+                    )
+                    return {
+                        "draft": draft,
+                        "details": details,
+                        "review_verdict": "approve",
+                        "send_permitted": True,
+                    }
+
+            # `rag.retrieved` is deliberately text-free for the trace, so the reviewer would have no
+            # evidence to ground figures in. `evidence` carries the full chunks, and the verified
+            # citation quotes are source passages too, so both are safe grounding evidence.
+            rag_chunks = _rag_evidence(details)
+            ctx = ReviewContext(
+                workspace_id=self.workspace_id,
+                session_id=state["session_id"],
+                customer_message=self._input(state)["message"],
+                draft=draft,
+                rag_chunks=list(rag_chunks),
+                tool_outputs=list(details.get("tool_outputs") or []),
+                verified_info=dict(details.get("verified_info") or {}),
+                conversation_history=list(self._input(state).get("history") or []),
+                no_info=bool(rag_meta.get("no_info", False)),
+            )
             try:
                 trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
             except Exception as exc:
