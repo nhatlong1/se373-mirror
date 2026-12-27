@@ -561,3 +561,181 @@ describe("MessageBubble ticket and review metadata badges", () => {
     expect(screen.getByText("Auto verified")).toBeInTheDocument();
   });
 });
+
+describe("MessageBubble memoization and streaming render-count performance", () => {
+  it("renders historical MessageBubble instances zero times on streaming chunks 2 through N in a 50-message thread", () => {
+    if (!Element.prototype.scrollTo) {
+      Element.prototype.scrollTo = vi.fn();
+    }
+
+    const memoBubble = MessageBubble as unknown as {
+      $$typeof?: symbol;
+      type?: (props: React.ComponentProps<typeof MessageBubble>) => React.ReactNode;
+    };
+    expect(memoBubble.$$typeof).toBe(Symbol.for("react.memo"));
+    expect(typeof memoBubble.type).toBe("function");
+
+    const originalType = memoBubble.type!;
+    const renderCounts = new Map<string, number>();
+    memoBubble.type = (props) => {
+      renderCounts.set(props.message.id, (renderCounts.get(props.message.id) ?? 0) + 1);
+      return originalType(props);
+    };
+
+    try {
+      const history: ChatMessage[] = Array.from({ length: 50 }, (_, idx) => ({
+        id: `hist-${idx}`,
+        sender: idx % 2 === 0 ? "user" : "agent",
+        timestamp: `2026-12-19T10:${String(idx % 60).padStart(2, "0")}:00Z`,
+        text:
+          idx % 2 === 0
+            ? `Tin nhắn lịch sử số ${idx}`
+            : `Phản hồi **lịch sử** số ${idx}\n- Mục ${idx}`,
+      }));
+
+      const onConfirm = vi.fn();
+      const onRetry = vi.fn();
+
+      const { rerender } = render(
+        <MessageList
+          messages={history}
+          isLoading={false}
+          assistantName="Trợ lý Mộc Miên"
+          onConfirmAction={onConfirm}
+          onRetryMessage={onRetry}
+        />
+      );
+
+      // Chunk 1: append new streaming agent bubble and flip isLoading -> true
+      const streamingId = "stream-agent-1";
+      let currentMessages: ChatMessage[] = [
+        ...history,
+        {
+          id: streamingId,
+          sender: "agent",
+          timestamp: "2026-12-19T11:00:00Z",
+          text: "Phần 1 của câu trả lời.",
+        },
+      ];
+
+      rerender(
+        <MessageList
+          messages={currentMessages}
+          isLoading={true}
+          assistantName="Trợ lý Mộc Miên"
+          onConfirmAction={onConfirm}
+          onRetryMessage={onRetry}
+        />
+      );
+
+      // Reset render counts after chunk 1 so we measure chunks 2..N strictly
+      renderCounts.clear();
+
+      // Chunks 2 through 5 replace the messages array while preserving historical item references
+      for (let chunk = 2; chunk <= 5; chunk += 1) {
+        currentMessages = currentMessages.map((m) =>
+          m.id === streamingId
+            ? { ...m, text: `${m.text}\n\nPhần ${chunk} đang truyền tới.` }
+            : m
+        );
+        rerender(
+          <MessageList
+            messages={currentMessages}
+            isLoading={true}
+            assistantName="Trợ lý Mộc Miên"
+            onConfirmAction={onConfirm}
+            onRetryMessage={onRetry}
+          />
+        );
+      }
+
+      for (const msg of history) {
+        expect(renderCounts.get(msg.id) ?? 0).toBe(0);
+      }
+      expect(renderCounts.get(streamingId)).toBe(4);
+
+      // Stream completes (isLoading: true -> false) with no pending confirmation:
+      // historical bubbles must still skip rerendering because isSubmitting stays false.
+      renderCounts.clear();
+      rerender(
+        <MessageList
+          messages={currentMessages}
+          isLoading={false}
+          assistantName="Trợ lý Mộc Miên"
+          onConfirmAction={onConfirm}
+          onRetryMessage={onRetry}
+        />
+      );
+
+      for (const msg of history) {
+        expect(renderCounts.get(msg.id) ?? 0).toBe(0);
+      }
+      expect(renderCounts.get(streamingId) ?? 0).toBe(0);
+    } finally {
+      memoBubble.type = originalType;
+    }
+  });
+
+  it("scopes isSubmitting only to the latest agent message with awaiting_confirmation", () => {
+    if (!Element.prototype.scrollTo) {
+      Element.prototype.scrollTo = vi.fn();
+    }
+
+    const memoBubble = MessageBubble as unknown as {
+      type?: (props: React.ComponentProps<typeof MessageBubble>) => React.ReactNode;
+    };
+    const originalType = memoBubble.type!;
+    const renderCounts = new Map<string, number>();
+    memoBubble.type = (props) => {
+      renderCounts.set(props.message.id, (renderCounts.get(props.message.id) ?? 0) + 1);
+      return originalType(props);
+    };
+
+    try {
+      const messages: ChatMessage[] = [
+        {
+          id: "older-msg",
+          sender: "user",
+          timestamp: "2026-12-19T10:00:00Z",
+          text: "Hủy lịch giúp em",
+        },
+        {
+          id: "confirm-msg",
+          sender: "agent",
+          timestamp: "2026-12-19T10:01:00Z",
+          text: "Anh/chị xác nhận hủy lịch nhé?",
+          awaiting_confirmation: true,
+        },
+      ];
+      const onConfirm = vi.fn();
+      const onRetry = vi.fn();
+
+      const { rerender } = render(
+        <MessageList
+          messages={messages}
+          isLoading={false}
+          onConfirmAction={onConfirm}
+          onRetryMessage={onRetry}
+        />
+      );
+
+      expect(screen.getByRole("button", { name: "Đồng ý" })).toBeEnabled();
+      renderCounts.clear();
+
+      rerender(
+        <MessageList
+          messages={messages}
+          isLoading={true}
+          onConfirmAction={onConfirm}
+          onRetryMessage={onRetry}
+        />
+      );
+
+      expect(screen.getByRole("button", { name: "Đồng ý" })).toBeDisabled();
+      expect(renderCounts.get("older-msg") ?? 0).toBe(0);
+      expect(renderCounts.get("confirm-msg")).toBe(1);
+    } finally {
+      memoBubble.type = originalType;
+    }
+  });
+});

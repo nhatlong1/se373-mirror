@@ -1097,3 +1097,354 @@ describe("useChat backend contract alignment (tickets, notifications, reviews, S
     });
   });
 });
+
+describe("useChat streaming performance: callback stability and deferred storage", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    vi.spyOn(chatService, "registerWidgetBootstrap").mockImplementation(() => {});
+    vi.spyOn(chatService, "getWidgetSession").mockReturnValue({
+      workspaceId: WORKSPACE_ID,
+      sessionId: "sess-stream-perf",
+      token: "tok-stream",
+    });
+    vi.spyOn(chatService, "onWidgetSessionChange").mockReturnValue(() => {});
+    vi.spyOn(chatService, "bootstrapWidgetSession").mockResolvedValue(null);
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValue([]);
+    vi.spyOn(chatService, "fetchUpdates").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    window.localStorage.clear();
+  });
+
+  it("persists sending user message immediately, skips synchronous localStorage writes per intermediate chunk, and writes once on completion", async () => {
+    let emitPartial:
+      | ((part: {
+          index: number;
+          handler: string;
+          text: string;
+          citations?: { index: number; doc_id: string; title: string }[];
+        }) => void)
+      | undefined;
+    let resolveTurn:
+      | ((value: {
+          reply: string;
+          timestamp: string;
+        }) => void)
+      | undefined;
+
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, _signal, _onStatus, onPartial) => {
+        emitPartial = onPartial;
+        return new Promise((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+    );
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    setItemSpy.mockClear();
+
+    // Sending user message must persist immediately with status: "sending" so reload restores retry state
+    act(() => {
+      result.current.sendMessage("Kiểm tra đơn MM10002");
+    });
+
+    await waitFor(() => expect(emitPartial).toBeDefined());
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    const restoredBeforeStream = loadChatSession(WORKSPACE_ID);
+    const persistedUserMsg = restoredBeforeStream?.messages.find(
+      (m) => m.sender === "user" && m.text === "Kiểm tra đơn MM10002"
+    );
+    expect(persistedUserMsg?.status).toBe("error");
+
+    // Intermediate streaming chunks must perform zero synchronous localStorage writes
+    setItemSpy.mockClear();
+
+    act(() => {
+      emitPartial?.({ index: 0, handler: "uc02", text: "Phần 1." });
+    });
+    act(() => {
+      emitPartial?.({ index: 1, handler: "uc03", text: "Phần 2." });
+    });
+    act(() => {
+      emitPartial?.({ index: 2, handler: "uc03", text: "Phần 3." });
+    });
+
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // Completing the stream flushes exactly once with the final reply
+    act(() => {
+      resolveTurn?.({
+        reply: "Phần 1.\n\nPhần 2.\n\nPhần 3.",
+        timestamp: "2026-12-24T12:00:00.000Z",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+    const restoredAfterDone = loadChatSession(WORKSPACE_ID);
+    expect(
+      restoredAfterDone?.messages[restoredAfterDone.messages.length - 1]?.text
+    ).toBe("Phần 1.\n\nPhần 2.\n\nPhần 3.");
+  });
+
+  it("keeps sendMessage and retryMessage callback identities stable across streaming chunks and retries failed messages accurately", async () => {
+    let emitPartial:
+      | ((part: { index: number; handler: string; text: string }) => void)
+      | undefined;
+    let resolveTurn: ((value: { reply: string; timestamp: string }) => void) | undefined;
+
+    const sendSpy = vi
+      .spyOn(chatService, "sendMessage")
+      .mockImplementationOnce((_payload, _signal, _onStatus, onPartial) => {
+        emitPartial = onPartial;
+        return new Promise((resolve) => {
+          resolveTurn = resolve;
+        });
+      })
+      .mockRejectedValueOnce(new Error("Temporary network error"))
+      .mockResolvedValueOnce({
+        reply: "Đã gửi lại thành công ạ.",
+        timestamp: "2026-12-24T12:05:00.000Z",
+      });
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    const initialSendMessage = result.current.sendMessage;
+    const initialRetryMessage = result.current.retryMessage;
+
+    act(() => {
+      result.current.sendMessage("Câu hỏi streaming");
+    });
+    await waitFor(() => expect(emitPartial).toBeDefined());
+    expect(result.current.sendMessage).toBe(initialSendMessage);
+    expect(result.current.retryMessage).toBe(initialRetryMessage);
+
+    act(() => {
+      emitPartial?.({ index: 0, handler: "uc02", text: "Đoạn 1" });
+    });
+    expect(result.current.sendMessage).toBe(initialSendMessage);
+    expect(result.current.retryMessage).toBe(initialRetryMessage);
+
+    act(() => {
+      emitPartial?.({ index: 1, handler: "uc02", text: "Đoạn 2" });
+    });
+    expect(result.current.sendMessage).toBe(initialSendMessage);
+    expect(result.current.retryMessage).toBe(initialRetryMessage);
+
+    act(() => {
+      resolveTurn?.({
+        reply: "Đoạn 1\n\nĐoạn 2",
+        timestamp: "2026-12-24T12:01:00.000Z",
+      });
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.sendMessage).toBe(initialSendMessage);
+    expect(result.current.retryMessage).toBe(initialRetryMessage);
+
+    // Send a second message that fails, then retry using the stable callback
+    act(() => {
+      result.current.sendMessage("Tin nhắn cần thử lại");
+    });
+    await waitFor(() => {
+      expect(
+        result.current.messages.some(
+          (m) => m.sender === "user" && m.text === "Tin nhắn cần thử lại" && m.status === "error"
+        )
+      ).toBe(true);
+    });
+    expect(result.current.retryMessage).toBe(initialRetryMessage);
+
+    const failedMsg = result.current.messages.find(
+      (m) => m.sender === "user" && m.status === "error"
+    )!;
+
+    act(() => {
+      initialRetryMessage(failedMsg.id);
+    });
+
+    await waitFor(() => {
+      expect(result.current.messages.some((m) => m.text === "Đã gửi lại thành công ạ.")).toBe(true);
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+    expect(sendSpy.mock.calls[2][0].message).toBe("Tin nhắn cần thử lại");
+    expect(result.current.messages.some((m) => m.id === failedMsg.id)).toBe(false);
+    expect(result.current.messages.some((m) => m.sender === "system" && m.variant === "error")).toBe(
+      false
+    );
+  });
+
+  it("flushes deferred streaming writes on pagehide, visibilitychange to hidden, and hook unmount", async () => {
+    let emitPartial:
+      | ((part: { index: number; handler: string; text: string }) => void)
+      | undefined;
+
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, _signal, _onStatus, onPartial) => {
+        emitPartial = onPartial;
+        return new Promise(() => {});
+      }
+    );
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    const { result, unmount } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    act(() => {
+      result.current.sendMessage("Hỏi đang stream");
+    });
+    await waitFor(() => expect(emitPartial).toBeDefined());
+
+    setItemSpy.mockClear();
+
+    // Stream chunk 1 -> deferred (0 writes), then pagehide flushes immediately
+    act(() => {
+      emitPartial?.({ index: 0, handler: "uc02", text: "Nội dung trước pagehide." });
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(loadChatSession(WORKSPACE_ID)?.messages.at(-1)?.text).toBe("Nội dung trước pagehide.");
+
+    // Stream chunk 2 -> deferred (0 writes), then visibilitychange -> hidden flushes immediately
+    setItemSpy.mockClear();
+    act(() => {
+      emitPartial?.({ index: 1, handler: "uc03", text: "Nội dung trước hidden." });
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(loadChatSession(WORKSPACE_ID)?.messages.at(-1)?.text).toBe(
+      "Nội dung trước pagehide.\n\nNội dung trước hidden."
+    );
+
+    // Stream chunk 3 -> deferred (0 writes), then unmount flushes immediately
+    setItemSpy.mockClear();
+    act(() => {
+      emitPartial?.({ index: 2, handler: "uc03", text: "Nội dung trước unmount." });
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    unmount();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(loadChatSession(WORKSPACE_ID)?.messages.at(-1)?.text).toBe(
+      "Nội dung trước pagehide.\n\nNội dung trước hidden.\n\nNội dung trước unmount."
+    );
+  });
+
+  it("flushes immediately on interruptAnswer and startNewChat and cancels stale debounce timers", async () => {
+    vi.useFakeTimers();
+    let emitPartial:
+      | ((part: { index: number; handler: string; text: string }) => void)
+      | undefined;
+
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, signal, _onStatus, onPartial) => {
+        emitPartial = onPartial;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }
+    );
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.isReady).toBe(true);
+
+    // 1. interruptAnswer mid-stream flushes stop notice immediately without stale debounce writes
+    act(() => {
+      result.current.sendMessage("Câu hỏi sẽ dừng");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    setItemSpy.mockClear();
+    act(() => {
+      emitPartial?.({ index: 0, handler: "uc02", text: "Phần trả lời dở dang." });
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      result.current.interruptAnswer();
+    });
+    expect(loadChatSession(WORKSPACE_ID)?.messages.at(-1)?.text).toBe("Đã dừng trả lời.");
+
+    setItemSpy.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    // 2. startNewChat mid-stream flushes new session immediately and cancels stale debounce timer
+    act(() => {
+      result.current.sendMessage("Câu hỏi trước khi tạo chat mới");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    setItemSpy.mockClear();
+    act(() => {
+      emitPartial?.({ index: 0, handler: "uc02", text: "Phần trả lời phiên cũ." });
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      result.current.startNewChat();
+    });
+    const newSessionId = result.current.sessionId;
+    expect(loadChatSession(WORKSPACE_ID)?.sessionId).toBe(newSessionId);
+
+    setItemSpy.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(0);
+    expect(loadChatSession(WORKSPACE_ID)?.sessionId).toBe(newSessionId);
+  });
+});
