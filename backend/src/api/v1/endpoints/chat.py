@@ -358,6 +358,22 @@ async def stream_chat_message(
                 ("done", response.model_dump(mode="json")),
             )
         except AppException as exc:
+            log_level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
+            logger.log(
+                log_level,
+                "Chat stream application error %d (%s) ws=%s run=%s: %s",
+                exc.status_code,
+                exc.title,
+                workspace_id,
+                run_id,
+                exc.detail or exc.title,
+                extra={
+                    "workspace_id": workspace_id,
+                    "run_id": run_id,
+                    "status_code": exc.status_code,
+                    "detail": exc.detail,
+                },
+            )
             loop.call_soon_threadsafe(
                 queue.put_nowait,
                 ("error", {"detail": exc.detail, "status_code": exc.status_code}),

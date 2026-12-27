@@ -214,6 +214,7 @@ class MessengerQueueStats:
     dead_lettered: int
     dropped: int
     pending: int
+    failed: int = 0
 
 
 @dataclass
@@ -283,6 +284,7 @@ class MessengerJobQueue:
         self._in_flight_entries: set[str] = set()
         self._enqueued_count = 0
         self._succeeded_count = 0
+        self._failed_count = 0
         self._retried_count = 0
         self._dead_lettered_count = 0
         self._dropped_count = 0
@@ -353,6 +355,7 @@ class MessengerJobQueue:
                 dead_lettered=self._dead_lettered_count,
                 dropped=self._dropped_count,
                 pending=self._pending_count,
+                failed=self._failed_count,
             )
 
     def start_sync(self) -> None:
@@ -695,6 +698,8 @@ class MessengerJobQueue:
                     raise ValueError(f"Unsupported Messenger job type: {job.job_type}")
             except Exception as exc:  # retry or dead-letter without crashing worker thread
                 exec_duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
+                with self._state_lock:
+                    self._failed_count += 1
                 logger.exception(
                     "Messenger queue job failed (type=%s workspace=%s conversation=%s entry_id=%s attempt=%d "
                     "queue_wait_ms=%s exec_duration_ms=%.1f)",
