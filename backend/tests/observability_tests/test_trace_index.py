@@ -7,6 +7,8 @@ import json
 import multiprocessing
 import sqlite3
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1256,6 +1258,524 @@ def test_export_and_query_filter_combinations_chronological_and_tenant_isolation
         assert streamed == queried
 
 
+def _fetch_trace_run_columns(db_path: Path, run_id: str) -> dict[str, Any]:
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM trace_runs WHERE run_id = ?", (run_id,)).fetchone()
+        assert row is not None
+        result = dict(row)
+        result.pop("summary_state_json", None)
+        return result
+
+
+def test_incremental_summary_folding_matches_rebuild_across_complex_scenarios(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-incr-parity"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC)
+
+    scenarios: dict[str, list[dict[str, Any]]] = {
+        # 1. Multi-callback merge (preserve-first vs list-concat) + workflow + review_decision + channel_send
+        "run-full-lifecycle": [
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "callback",
+                "phase": "turn",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-1",
+                "timestamp": (now - timedelta(seconds=30)).isoformat(),
+                "input_message": "First callback input",
+                "total_latency_ms": 111,
+                "tool_calls": [
+                    {"tool_name": "get_order", "status": "success", "output": {"status": "ok", "attempts": 2}},
+                ],
+                "token_usage": {
+                    "prompt_tokens": 200,
+                    "completion_tokens": 50,
+                    "total_tokens": 250,
+                    "estimated_cost_usd": 0.00025,
+                },
+            },
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "callback",
+                "phase": "turn",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-ignored",
+                "timestamp": (now - timedelta(seconds=25)).isoformat(),
+                "langfuse_trace_id": "lf-custom-trace-123",
+                "input_message": "Second callback input should NOT override first",
+                "total_latency_ms": 999,
+                "tool_calls": [
+                    {"tool_name": "create_ticket", "status": "success", "output": {"status": "ok"}},
+                ],
+                "embedding_calls": [
+                    {
+                        "model_name": "text-embedding-3-small",
+                        "prompt_tokens": 120,
+                        "total_tokens": 120,
+                        "estimated_cost_usd": 0.00002,
+                    }
+                ],
+                "token_usage": {
+                    "prompt_tokens": 300,
+                    "completion_tokens": 60,
+                    "total_tokens": 360,
+                    "estimated_cost_usd": 0.00036,
+                },
+            },
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-1",
+                "timestamp": (now - timedelta(seconds=40)).isoformat(),  # earlier timestamp -> min wins
+                "handler": "uc03",
+                "status": "pending_review",
+                "total_latency_ms": 420.5,
+                "input_message": "Workflow input message",
+                "final_response": "Draft pending staff review",
+                "intent": {"primary_intent": "order_status"},
+                "nodes": [{"node": "classify", "status": "success"}],
+                "uc08_review": {
+                    "final_verdict": "approve",
+                    "final_reply": "Revised reply",
+                    "rounds": [{"draft": "Initial draft"}],
+                },
+                "review": {"status": "pending", "reason": "Manual check"},
+                "memory": {"history_turns": 2},
+                "token_usage": {
+                    "prompt_tokens": 280,
+                    "completion_tokens": 50,
+                    "total_tokens": 330,
+                    "estimated_cost_usd": 0.00033,
+                },
+            },
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "review_decision",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-1",
+                "timestamp": (now - timedelta(seconds=10)).isoformat(),
+                "review": {"status": "approved", "reason": "LGTM"},
+                "final_response": "Approved final answer",
+                "token_usage": {
+                    "prompt_tokens": 40,
+                    "completion_tokens": 10,
+                    "total_tokens": 50,
+                    "estimated_cost_usd": 0.00005,
+                },
+            },
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "callback",
+                "phase": "review_resume",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-1",
+                "timestamp": (now - timedelta(seconds=9)).isoformat(),
+                "token_usage": {
+                    "prompt_tokens": 80,
+                    "completion_tokens": 20,
+                    "total_tokens": 100,
+                    "estimated_cost_usd": 0.0001,
+                },
+            },
+            {
+                "run_id": "run-full-lifecycle",
+                "node": "channel_send",
+                "workspace_id": ws,
+                "conversation_id": "fb:page:u-1",
+                "timestamp": (now - timedelta(seconds=5)).isoformat(),
+                "tool_calls": [
+                    {
+                        "tool_name": "send_message",
+                        "arguments": {"kind": "reply"},
+                        "output": {"status": "blocked", "detail": "24h window"},
+                    },
+                    {
+                        "tool_name": "send_message",
+                        "arguments": {"kind": "retry"},
+                        "output": {"status": "sent", "detail": "ok"},
+                    },
+                ],
+            },
+        ],
+        # 2. Single-bucket review_decision multiple entries (must sum all when no callback_resume)
+        "run-multi-review-tokens": [
+            {
+                "run_id": "run-multi-review-tokens",
+                "node": "review_decision",
+                "workspace_id": ws,
+                "conversation_id": "web:u-2",
+                "timestamp": now.isoformat(),
+                "handler": "uc02",
+                "review": {"status": "pending"},
+                "token_usage": {"total_tokens": 40, "estimated_cost_usd": 0.00004},
+            },
+            {
+                "run_id": "run-multi-review-tokens",
+                "node": "review_decision",
+                "workspace_id": ws,
+                "conversation_id": "web:u-2",
+                "timestamp": (now + timedelta(seconds=1)).isoformat(),
+                "review": {"status": "edited"},
+                "final_response": "Edited answer",
+                "token_usage": {"total_tokens": 60, "estimated_cost_usd": 0.00006},
+            },
+        ],
+        # 3. Standalone legacy node-less UC-03 callback + degraded signals (missing_intent + money_guard)
+        "run-standalone-degraded": [
+            {
+                "run_id": "run-standalone-degraded",
+                "workspace_id": ws,
+                "conversation_id": "web:u-3",
+                "timestamp": now.isoformat(),
+                "input_message": "Can I get a refund?",
+                "intent_classification": {},
+                "money_guard": {"reply_replaced": True},
+                "compaction": {"summary": "compacted"},
+            },
+        ],
+        # 4. Error + api_unavailable + uc08_blocked + no_info + flagged
+        "run-error-signals": [
+            {
+                "run_id": "run-error-signals",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": "web:u-4",
+                "timestamp": now.isoformat(),
+                "handler": "uc02",
+                "status": "flagged",
+                "retrieval": {"no_info": True, "reason": "llm_error", "attempts": 2},
+                "uc08_review": {"final_verdict": "block", "final_reply": "Safe fallback"},
+                "tool_calls": [
+                    {"tool_name": "get_order", "status": "error", "output": {"status": "api_unavailable"}},
+                ],
+            },
+        ],
+    }
+
+    db_path = ws_dir / trace_index.INDEX_FILE
+    for run_id, recs in scenarios.items():
+        for rec in recs:
+            trace_index.append_trace_record(ws, ws_dir, rec)
+        incremental_row = _fetch_trace_run_columns(db_path, run_id)
+
+        # Force full rebuild and compare every column for exact parity.
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            trace_index._rebuild_run_summary(conn, run_id)
+            conn.commit()
+        rebuilt_row = _fetch_trace_run_columns(db_path, run_id)
+        assert incremental_row == rebuilt_row, f"Mismatch for {run_id}"
+
+    # 5. Fallback test: NULL summary_state_json triggers _rebuild_run_summary and repopulates state.
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE trace_runs SET summary_state_json = NULL WHERE run_id = ?", ("run-full-lifecycle",))
+        conn.commit()
+
+    followup_rec = {
+        "run_id": "run-full-lifecycle",
+        "node": "channel_send",
+        "workspace_id": ws,
+        "conversation_id": "fb:page:u-1",
+        "timestamp": (now - timedelta(seconds=1)).isoformat(),
+        "tool_calls": [{"tool_name": "send_message", "output": {"status": "failed"}}],
+    }
+    trace_index.append_trace_record(ws, ws_dir, followup_rec)
+    after_fallback = _fetch_trace_run_columns(db_path, "run-full-lifecycle")
+    assert after_fallback["delivery"] == "failed"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        state_row = conn.execute(
+            "SELECT summary_state_json FROM trace_runs WHERE run_id = ?",
+            ("run-full-lifecycle",),
+        ).fetchone()
+        assert state_row is not None and isinstance(state_row["summary_state_json"], str)
+        trace_index._rebuild_run_summary(conn, "run-full-lifecycle")
+        conn.commit()
+    assert after_fallback == _fetch_trace_run_columns(db_path, "run-full-lifecycle")
+
+
+def test_append_50_events_to_single_run_uses_o1_json_loads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-o1-append"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC)
+
+    loads_calls = 0
+    orig_loads = trace_index.json.loads
+
+    def _counting_loads(*args: Any, **kwargs: Any) -> Any:
+        nonlocal loads_calls
+        loads_calls += 1
+        return orig_loads(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index.json, "loads", _counting_loads)
+        for i in range(50):
+            trace_index.append_trace_record(
+                ws,
+                ws_dir,
+                {
+                    "run_id": "run-50-o1",
+                    "node": "callback" if i < 49 else "workflow",
+                    "phase": "turn",
+                    "workspace_id": ws,
+                    "conversation_id": "conv-50",
+                    "timestamp": (now + timedelta(milliseconds=i)).isoformat(),
+                    "handler": "uc03",
+                    "status": "success",
+                    "tool_calls": [{"tool_name": "get_order", "status": "success", "output": {"status": "ok"}}],
+                    "token_usage": {"total_tokens": 100 + i, "estimated_cost_usd": 0.0001},
+                },
+            )
+
+    # First append needs 0 json.loads; each subsequent append parses only compact state (1 json.loads).
+    assert loads_calls <= 50
+    assert loads_calls == 49
+
+    db_path = ws_dir / trace_index.INDEX_FILE
+    incremental_row = _fetch_trace_run_columns(db_path, "run-50-o1")
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        trace_index._rebuild_run_summary(conn, "run-50-o1")
+        conn.commit()
+    assert incremental_row == _fetch_trace_run_columns(db_path, "run-50-o1")
+
+
+def test_noop_prune_skips_trace_records_delete_and_active_prune_uses_passive_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-gated-prune"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC)
+
+    for i in range(10):
+        trace_index.append_trace_record(
+            ws,
+            ws_dir,
+            {
+                "run_id": f"run-live-{i:02d}",
+                "node": "workflow",
+                "workspace_id": ws,
+                "conversation_id": f"conv-{i}",
+                "timestamp": (now - timedelta(minutes=i)).isoformat(),
+                "handler": "uc02",
+                "status": "success",
+                "input_message": f"msg {i}",
+                "final_response": "ok",
+            },
+        )
+
+    db_path = ws_dir / trace_index.INDEX_FILE
+    # Attach SQL trace callback to the cached connection on this thread.
+    conn, _ = trace_index._get_cached_connection(db_path)
+    executed_sql: list[str] = []
+    conn.set_trace_callback(executed_sql.append)
+    try:
+        # 1. No-op prune: zero expired runs -> must NOT run DELETE on trace_records or BEGIN IMMEDIATE.
+        noop_res = trace_index.prune_workspace_traces(ws, ws_dir, max_age_days=30, max_runs=100, reclaim_space=True)
+        assert noop_res["deleted_runs"] == 0
+        assert noop_res["deleted_records"] == 0
+        assert not any("DELETE FROM trace_records" in sql for sql in executed_sql)
+        assert not any("BEGIN IMMEDIATE" in sql for sql in executed_sql)
+
+        # 2. Explicit orphan cleanup: insert orphaned rows and verify bounded NOT EXISTS delete (no NOT IN).
+        executed_sql.clear()
+        conn.executemany(
+            "INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id) "
+            "VALUES (?, ?, NULL, ?, ?)",
+            [
+                (f"orphan-{i}", json.dumps({"run_id": f"orphan-{i}", "workspace_id": ws}), now.isoformat(), ws)
+                for i in range(5)
+            ],
+        )
+        orphan_res = trace_index.prune_workspace_traces(
+            ws,
+            ws_dir,
+            max_age_days=30,
+            max_runs=100,
+            reclaim_space=False,
+            cleanup_orphans=True,
+        )
+        assert orphan_res["deleted_runs"] == 0
+        assert orphan_res["deleted_records"] == 5
+        assert any("NOT EXISTS" in sql for sql in executed_sql)
+        assert not any("NOT IN" in sql for sql in executed_sql)
+
+        # 3. Active prune with reclaim_space=True -> must use PASSIVE checkpoint & bounded incremental_vacuum.
+        executed_sql.clear()
+        active_res = trace_index.prune_workspace_traces(ws, ws_dir, max_age_days=30, max_runs=5, reclaim_space=True)
+        assert active_res["deleted_runs"] == 5
+        assert active_res["deleted_records"] == 5
+        assert any("PRAGMA wal_checkpoint(PASSIVE)" in sql for sql in executed_sql)
+        assert not any("wal_checkpoint(TRUNCATE)" in sql for sql in executed_sql)
+        assert not any("PRAGMA incremental_vacuum" in sql and "(" not in sql for sql in executed_sql)
+    finally:
+        conn.set_trace_callback(None)
+
+
+def test_connection_reuse_inode_invalidation_and_writer_shutdown_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from observability.trace_writer import ManagedTraceWriter
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-conn-reuse"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    connect_calls = 0
+    orig_connect = trace_index._connect
+
+    def _counting_connect(db_path: Path) -> sqlite3.Connection:
+        nonlocal connect_calls
+        connect_calls += 1
+        return orig_connect(db_path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index, "_connect", _counting_connect)
+        trace_index.append_trace_record(
+            ws,
+            ws_dir,
+            {"run_id": "run-c1", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
+        )
+        for _ in range(15):
+            rec = trace_index.query_latest_run_record(ws, ws_dir, "run-c1")
+            assert rec is not None and rec["run_id"] == "run-c1"
+        assert connect_calls == 1
+
+        # Deleting and recreating the DB file (inode change) transparently reopens a new handle.
+        db_path = ws_dir / trace_index.INDEX_FILE
+        db_path.unlink()
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+        trace_index.append_trace_record(
+            ws,
+            ws_dir,
+            {"run_id": "run-c2", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
+        )
+        assert connect_calls == 2
+        assert trace_index.query_latest_run_record(ws, ws_dir, "run-c2") is not None
+
+    # ManagedTraceWriter.shutdown closes cached thread-local connections across worker threads.
+    writer = ManagedTraceWriter(max_workers=2, thread_name_prefix="test-conn-cleanup")
+    writer.set_sync_mode(False)
+    for i in range(4):
+        writer.submit(
+            trace_index.append_trace_record,
+            ws,
+            ws_dir,
+            {"run_id": f"run-w-{i}", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
+        )
+    assert writer.flush(timeout=5.0) is True
+    assert len(trace_index._all_cached_conns) > 0
+    assert writer.shutdown(timeout=5.0) is True
+    assert len(trace_index._all_cached_conns) == 0
+
+
+def test_v5_to_v6_schema_migration_backfills_summary_state_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-v5-migrate"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    db_path = ws_dir / trace_index.INDEX_FILE
+    now = datetime.now(UTC).isoformat()
+
+    rec = {
+        "run_id": "run-v5-001",
+        "node": "workflow",
+        "workspace_id": ws,
+        "conversation_id": "conv-v5",
+        "timestamp": now,
+        "handler": "uc02",
+        "status": "success",
+        "input_message": "Hello v5",
+        "final_response": "Hi",
+    }
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("INSERT INTO index_meta (key, value) VALUES ('schema_version', '5')")
+        conn.execute(
+            """
+            CREATE TABLE trace_records (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                byte_offset INTEGER UNIQUE,
+                timestamp TEXT,
+                workspace_id TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE trace_runs (
+                run_id TEXT PRIMARY KEY,
+                langfuse_trace_id TEXT,
+                first_seq INTEGER NOT NULL,
+                conversation_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                delivery TEXT,
+                timestamp TEXT NOT NULL,
+                handler TEXT NOT NULL,
+                use_cases_json TEXT NOT NULL,
+                intent TEXT,
+                status TEXT NOT NULL,
+                latency_ms NUMERIC,
+                total_tokens INTEGER NOT NULL,
+                estimated_cost_usd REAL NOT NULL,
+                tool_calls_count INTEGER NOT NULL,
+                uc08_verdict TEXT,
+                staff_review TEXT,
+                flags_json TEXT NOT NULL,
+                input_preview TEXT NOT NULL,
+                reply_preview TEXT NOT NULL,
+                api_unavailable_tool_calls INTEGER NOT NULL DEFAULT 0,
+                search_text TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id) "
+            "VALUES (?, ?, NULL, ?, ?)",
+            ("run-v5-001", json.dumps(rec), now, ws),
+        )
+        conn.commit()
+
+    trace_index._initialized_dbs.clear()
+    trace_index.close_cached_connections()
+
+    listed = trace_explorer.list_runs(ws)
+    assert listed["total"] == 1
+    assert listed["runs"][0]["run_id"] == "run-v5-001"
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        ver = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        assert ver is not None and ver["value"] == trace_index.SCHEMA_VERSION
+        row = conn.execute("SELECT summary_state_json FROM trace_runs WHERE run_id = 'run-v5-001'").fetchone()
+        assert row is not None and isinstance(row["summary_state_json"], str)
+        parsed_state = json.loads(row["summary_state_json"])
+        assert parsed_state["v"] == 1 and parsed_state["rid"] == "run-v5-001"
+
+
 def _read_dashboard_version(db_path: Path) -> int:
     with sqlite3.connect(str(db_path)) as conn:
         row = conn.execute(
@@ -1299,7 +1819,7 @@ def test_dashboard_cache_hit_skips_aggregate_queries_and_returns_defensive_copie
     )
 
     executed_sql: list[str] = []
-    real_open = trace_index._open_synced
+    real_cached_read = trace_index._cached_read_connection
 
     class _SpyCursor:
         def __init__(self, inner: sqlite3.Cursor) -> None:
@@ -1327,13 +1847,14 @@ def test_dashboard_cache_hit_skips_aggregate_queries_and_returns_defensive_copie
         def close(self) -> None:
             self._inner.close()
 
+    @contextmanager
+    def _spy_cached_read(w: str, d: Path) -> Generator[Any, None, None]:
+        with real_cached_read(w, d) as conn:
+            yield _SpyConn(conn) if conn is not None else None
+
     since = (now - timedelta(days=14)).isoformat()
     with monkeypatch.context() as mp:
-        mp.setattr(
-            trace_index,
-            "_open_synced",
-            lambda w, d: _SpyConn(conn) if (conn := real_open(w, d)) is not None else None,
-        )
+        mp.setattr(trace_index, "_cached_read_connection", _spy_cached_read)
         first = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
         first_trace_run_queries = [s for s in executed_sql if "trace_runs" in s]
         assert len(first_trace_run_queries) == 11
