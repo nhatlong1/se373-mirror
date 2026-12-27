@@ -21,7 +21,9 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit
 
+from core.config import AgentConfig, ConfigError, load_agent_config
 from observability.status import TraceStatus
 from observability.storage import get_trace_root
 from observability.trace_index import (
@@ -30,6 +32,7 @@ from observability.trace_index import (
     query_runs,
     query_workspace_records,
 )
+from observability.tracer import run_id_to_langfuse_trace_id
 from schemas.ticket import conversation_channel
 
 logger = logging.getLogger(__name__)
@@ -78,6 +81,7 @@ _CALLBACK_LIST_FIELDS = (
 )
 
 _CALLBACK_PRESERVE_FIELDS = (
+    "langfuse_trace_id",
     "money_guard",
     "fast_path",
     "intent_classification",
@@ -86,6 +90,54 @@ _CALLBACK_PRESERVE_FIELDS = (
     "input_message",
     "total_latency_ms",
 )
+
+
+def _load_langfuse_config(workspace_id: str | None = None) -> AgentConfig | None:
+    try:
+        return load_agent_config(workspace_id)
+    except ConfigError:
+        try:
+            return load_agent_config()
+        except ConfigError:
+            return None
+
+
+def build_langfuse_trace_url(
+    langfuse_trace_id: str | None,
+    *,
+    workspace_id: str | None = None,
+    config: AgentConfig | None = None,
+) -> str | None:
+    """Build a safe http(s) deep link to a Langfuse trace when Langfuse is enabled."""
+    if not isinstance(langfuse_trace_id, str):
+        return None
+    trace_id = langfuse_trace_id.strip()
+    if not trace_id:
+        return None
+    cfg = config if config is not None else _load_langfuse_config(workspace_id)
+    if cfg is None or not cfg.langfuse_enabled:
+        return None
+    host = (cfg.langfuse_host or "").strip()
+    if not host:
+        return None
+    parsed = urlsplit(host)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    base_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+    safe_trace_id = quote(trace_id, safe="")
+    project_id = (cfg.langfuse_project_id or "").strip() if isinstance(cfg.langfuse_project_id, str) else ""
+    if project_id:
+        safe_project_id = quote(project_id, safe="")
+        return f"{base_url}/project/{safe_project_id}/traces/{safe_trace_id}"
+    return f"{base_url}/trace/{safe_trace_id}"
+
+
+def _resolve_langfuse_trace_id(run_id: str, records: list[dict[str, Any]]) -> str:
+    for rec in records:
+        raw = rec.get("langfuse_trace_id")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return run_id_to_langfuse_trace_id(run_id)
 
 
 def _kind(rec: dict[str, Any]) -> str:
@@ -488,7 +540,13 @@ def _status(records: list[dict[str, Any]], review: dict[str, Any]) -> str:
     return TraceStatus.SUCCESS.value
 
 
-def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(
+    run_id: str,
+    records: list[dict[str, Any]],
+    *,
+    workspace_id: str | None = None,
+    langfuse_config: AgentConfig | None = None,
+) -> dict[str, Any]:
     kinds = _by_kind(records)
     wf = kinds.get("workflow", {})
     cb = _callback_record(kinds)
@@ -501,8 +559,17 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
     )
     conversation_id = str(first.get("conversation_id") or "")
     deliveries = _deliveries(records)
+    langfuse_trace_id = _resolve_langfuse_trace_id(run_id, records)
+    resolved_ws = workspace_id or (str(first.get("workspace_id")) if first.get("workspace_id") else None)
+    langfuse_url = build_langfuse_trace_url(
+        langfuse_trace_id,
+        workspace_id=resolved_ws,
+        config=langfuse_config,
+    )
     return {
         "run_id": run_id,
+        "langfuse_trace_id": langfuse_trace_id,
+        "langfuse_url": langfuse_url,
         "conversation_id": conversation_id,
         "channel": str(conversation_channel(conversation_id)),
         # Messenger only: did the last answer of the run reach the customer (sent / blocked / failed).
@@ -545,7 +612,10 @@ def list_runs(
             limit=limit,
         )
     runs = group_runs(load_records(workspace_id))
-    summaries = [summarize(run_id, recs) for run_id, recs in runs.items()]
+    lf_cfg = _load_langfuse_config(workspace_id)
+    summaries = [
+        summarize(run_id, recs, workspace_id=workspace_id, langfuse_config=lf_cfg) for run_id, recs in runs.items()
+    ]
     summaries.sort(key=lambda s: s["timestamp"], reverse=True)
     if conversation_id:
         summaries = [s for s in summaries if s["conversation_id"] == conversation_id]
@@ -557,6 +627,7 @@ def list_runs(
             s
             for s in summaries
             if q in s["run_id"].lower()
+            or q in (s.get("langfuse_trace_id") or "").lower()
             or q in s["conversation_id"].lower()
             or q in (s["input_preview"] or "").lower()
             or q in (s["intent"] or "").lower()
@@ -600,8 +671,11 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
     wf = kinds.get("workflow", {})
     cb = _callback_record(kinds)
     classification = wf.get("intent") or cb.get("intent_classification") or None
+    summary = summarize(run_id, records, workspace_id=workspace_id)
     return {
-        "summary": summarize(run_id, records),
+        "summary": summary,
+        "langfuse_trace_id": summary["langfuse_trace_id"],
+        "langfuse_url": summary["langfuse_url"],
         "workspace_id": workspace_id,
         "nodes": _nodes(records),
         # Branch taken at each fork of the turn graph and why (classify -> uc02/uc03..., check_review -> ...)

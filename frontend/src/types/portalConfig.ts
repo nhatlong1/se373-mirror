@@ -202,6 +202,8 @@ export type RunStatus = "success" | "degraded" | "flagged" | "pending_review" | 
 
 export interface TraceRunSummary {
   run_id: string;
+  langfuse_trace_id?: string | null;
+  langfuse_url?: string | null;
   conversation_id: string;
   channel: "widget" | "messenger";
   timestamp: string;
@@ -360,6 +362,8 @@ export interface TraceFastPath {
 
 export interface TraceRunDetail {
   summary: TraceRunSummary;
+  langfuse_trace_id?: string | null;
+  langfuse_url?: string | null;
   workspace_id: string;
   nodes: TraceNode[];
   routing?: TraceRouting[];

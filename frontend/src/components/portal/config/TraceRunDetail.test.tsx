@@ -1,6 +1,6 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { RunStatus, TraceRunDetail as Detail } from "@/types/portalConfig";
 import { JsonBlock, TraceRunDetail } from "./TraceRunDetail";
 
@@ -527,5 +527,76 @@ describe("TraceRunDetail — observability parity", () => {
     expect(screen.queryByText("Chẩn đoán LLM & Embedding")).not.toBeInTheDocument();
     expect(screen.queryByText(/^Embedding/)).not.toBeInTheDocument();
     expect(screen.queryByText(/thiếu bảng giá/)).not.toBeInTheDocument();
+  });
+
+  it("renders copyable langfuse_trace_id and external Langfuse link when langfuse_url is present", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const lfId = "0123456789abcdef0123456789abcdef"; // pragma: allowlist secret
+    const lfUrl = `https://cloud.langfuse.com/project/proj-1/traces/${lfId}`;
+    const detailWithLangfuse: Detail = {
+      ...detail,
+      langfuse_trace_id: lfId,
+      langfuse_url: lfUrl,
+      summary: {
+        ...detail.summary,
+        langfuse_trace_id: lfId,
+        langfuse_url: lfUrl,
+      },
+    };
+
+    render(<TraceRunDetail detail={detailWithLangfuse} />);
+
+    expect(screen.getByText("Langfuse Trace ID:")).toBeInTheDocument();
+    expect(screen.getByText(lfId)).toBeInTheDocument();
+
+    const copyButton = screen.getByRole("button", { name: "Sao chép Langfuse Trace ID" });
+    expect(copyButton).toHaveAttribute("type", "button");
+    fireEvent.click(copyButton);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(lfId);
+      expect(screen.getByText("Đã sao chép")).toBeInTheDocument();
+    });
+
+    const link = screen.getByRole("link", { name: /Mở trên Langfuse/i });
+    expect(link).toHaveAttribute("href", lfUrl);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("hides external Langfuse link when langfuse_url is null or unsafe and preserves layout when absent", () => {
+    const lfId = "abcdef0123456789abcdef0123456789"; // pragma: allowlist secret
+
+    const { rerender } = render(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          langfuse_trace_id: lfId,
+          langfuse_url: null,
+        }}
+      />
+    );
+    expect(screen.getByText(lfId)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Mở trên Langfuse/i })).not.toBeInTheDocument();
+
+    rerender(
+      <TraceRunDetail
+        detail={{
+          ...detail,
+          langfuse_trace_id: lfId,
+          langfuse_url: "javascript:alert(1)",
+        }}
+      />
+    );
+    expect(screen.getByText(lfId)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Mở trên Langfuse/i })).not.toBeInTheDocument();
+
+    rerender(<TraceRunDetail detail={detail} />);
+    expect(screen.queryByText("Langfuse Trace ID:")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Mở trên Langfuse/i })).not.toBeInTheDocument();
   });
 });

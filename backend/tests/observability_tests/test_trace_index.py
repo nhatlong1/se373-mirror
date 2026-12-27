@@ -920,7 +920,7 @@ def test_v3_to_v4_schema_migration_backfills_columns_and_creates_ts_index(
     with sqlite3.connect(str(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         version_row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
-        assert version_row is not None and version_row["value"] == "4"
+        assert version_row is not None and version_row["value"] == trace_index.SCHEMA_VERSION
 
         cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(trace_records)").fetchall()}
         assert "timestamp" in cols and int(cols["timestamp"]["notnull"]) == 0
@@ -948,6 +948,127 @@ def test_v3_to_v4_schema_migration_backfills_columns_and_creates_ts_index(
     # Streamed JSONL export matches the same tenant-isolated, date-filtered record set.
     streamed = [json.loads(line) for line in trace_index.iter_workspace_records_jsonl(ws, ws_dir, since=t1, until=t2)]
     assert [r["run_id"] for r in streamed] == ["run-1", "run-2"]
+
+
+def test_v4_to_v5_schema_migration_populates_langfuse_trace_id_and_matches_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from observability.middleware import run_id_to_langfuse_trace_id
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-v4-migrate"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    db_path = ws_dir / trace_index.INDEX_FILE
+
+    now = datetime.now(UTC).isoformat()
+    historical_run_id = "run-hist-v4-001"
+    expected_lf_id = run_id_to_langfuse_trace_id(historical_run_id)
+    historical_record = {
+        "run_id": historical_run_id,
+        "node": "workflow",
+        "workspace_id": ws,
+        "conversation_id": "conv-v4-1",
+        "timestamp": now,
+        "handler": "uc02",
+        "status": "success",
+        "input_message": "Giờ mở cửa hôm nay?",
+        "final_response": "8h đến 21h ạ.",
+        "intent": {"primary_intent": "faq"},
+    }
+
+    # Build a genuine v4 SQLite DB lacking the langfuse_trace_id column on trace_runs.
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("INSERT INTO index_meta (key, value) VALUES ('schema_version', '4')")
+        conn.execute(
+            """
+            CREATE TABLE trace_records (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                byte_offset INTEGER UNIQUE,
+                timestamp TEXT,
+                workspace_id TEXT
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_trace_records_run_id_seq ON trace_records (run_id, seq)")
+        conn.execute("CREATE INDEX idx_trace_records_ts_seq ON trace_records (timestamp, seq)")
+        conn.execute(
+            """
+            CREATE TABLE trace_runs (
+                run_id TEXT PRIMARY KEY,
+                first_seq INTEGER NOT NULL,
+                conversation_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                delivery TEXT,
+                timestamp TEXT NOT NULL,
+                handler TEXT NOT NULL,
+                use_cases_json TEXT NOT NULL,
+                intent TEXT,
+                status TEXT NOT NULL,
+                latency_ms NUMERIC,
+                total_tokens INTEGER NOT NULL,
+                estimated_cost_usd REAL NOT NULL,
+                tool_calls_count INTEGER NOT NULL,
+                uc08_verdict TEXT,
+                staff_review TEXT,
+                flags_json TEXT NOT NULL,
+                input_preview TEXT NOT NULL,
+                reply_preview TEXT NOT NULL,
+                api_unavailable_tool_calls INTEGER NOT NULL DEFAULT 0,
+                search_text TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (historical_run_id, json.dumps(historical_record, ensure_ascii=False), None, now, ws),
+        )
+        conn.execute(
+            """
+            INSERT INTO trace_runs (
+                run_id, first_seq, conversation_id, channel, delivery, timestamp, handler,
+                use_cases_json, intent, status, latency_ms, total_tokens, estimated_cost_usd,
+                tool_calls_count, uc08_verdict, staff_review, flags_json, input_preview,
+                reply_preview, api_unavailable_tool_calls, search_text
+            ) VALUES (?, 1, 'conv-v4-1', 'widget', NULL, ?, 'uc02', '["UC-02"]', 'faq',
+                      'success', 100, 10, 0.0, 0, NULL, NULL, '[]', 'Giờ mở cửa', '8h', 0, 'run-hist-v4-001')
+            """,
+            (historical_run_id, now),
+        )
+        conn.commit()
+
+    trace_index._initialized_dbs.clear()
+
+    # Opening the v4 DB upgrades to v5, backfills langfuse_trace_id, and makes it searchable.
+    found = trace_explorer.list_runs(ws, query=expected_lf_id)
+    assert found["total"] == 1
+    assert len(found["runs"]) == 1
+    assert found["runs"][0]["run_id"] == historical_run_id
+    assert found["runs"][0]["langfuse_trace_id"] == expected_lf_id
+
+    # Prefix search also works case-insensitively.
+    found_prefix = trace_explorer.list_runs(ws, query=expected_lf_id[:12].upper())
+    assert found_prefix["total"] == 1
+    assert found_prefix["runs"][0]["run_id"] == historical_run_id
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        version_row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        assert version_row is not None and version_row["value"] == trace_index.SCHEMA_VERSION
+        run_row = conn.execute(
+            "SELECT langfuse_trace_id, search_text FROM trace_runs WHERE run_id = ?",
+            (historical_run_id,),
+        ).fetchone()
+        assert run_row is not None
+        assert run_row["langfuse_trace_id"] == expected_lf_id
+        assert expected_lf_id in run_row["search_text"]
 
 
 def test_date_range_export_uses_timestamp_seq_index(
