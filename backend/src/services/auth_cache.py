@@ -9,9 +9,8 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-import valkey
-
 from schemas.auth import User, UserRole
+from services.valkey_client import create_valkey_client, decode_valkey_str
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +33,6 @@ def session_cache_key(token: str) -> str:
 def user_sessions_index_key(user_id: str) -> str:
     """Return the Valkey SET key indexing cached token digests for a user."""
     return f"{USER_SESSIONS_KEY_PREFIX}{user_id}"
-
-
-def _decode_str(value: Any) -> str:
-    """Normalize bytes or str values returned by Valkey clients to str."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    return str(value)
 
 
 class AuthSessionCache:
@@ -68,25 +60,14 @@ class AuthSessionCache:
         socket_timeout_seconds: float = DEFAULT_SOCKET_TIMEOUT_SECONDS,
     ) -> AuthSessionCache:
         """Build an AuthSessionCache from a Valkey URL, returning a disabled cache if unset or invalid."""
-        cleaned_url = (url or "").strip()
-        if not cleaned_url:
-            return cls(client=None, cache_ttl_seconds=cache_ttl_seconds)
-
-        try:
-            client = valkey.Valkey.from_url(
-                cleaned_url,
-                decode_responses=True,
-                socket_connect_timeout=socket_timeout_seconds,
-                socket_timeout=socket_timeout_seconds,
-            )
-            return cls(client=client, cache_ttl_seconds=cache_ttl_seconds)
-        except Exception as exc:
-            logger.warning(
-                "Failed to initialize Valkey session cache client; falling back to SQLite: %s",
-                exc,
-                exc_info=True,
-            )
-            return cls(client=None, cache_ttl_seconds=cache_ttl_seconds)
+        client = create_valkey_client(
+            url,
+            socket_connect_timeout=socket_timeout_seconds,
+            socket_timeout=socket_timeout_seconds,
+            caller_logger=logger,
+            failure_message="Failed to initialize Valkey session cache client; falling back to SQLite: %s",
+        )
+        return cls(client=client, cache_ttl_seconds=cache_ttl_seconds)
 
     @property
     def enabled(self) -> bool:
@@ -114,7 +95,7 @@ class AuthSessionCache:
             return None
 
         try:
-            payload = json.loads(_decode_str(raw))
+            payload = json.loads(decode_valkey_str(raw))
             expires_at = datetime.fromisoformat(payload["expires_at"])
             if datetime.now(UTC) > expires_at:
                 self.evict_token(token, user_id=payload.get("user_id"))
@@ -231,7 +212,7 @@ class AuthSessionCache:
         keep_digest = token_cache_digest(keep_token) if keep_token else None
         try:
             raw_members = self._client.smembers(u_key)
-            members = [_decode_str(m) for m in (raw_members or ())]
+            members = [decode_valkey_str(m) for m in (raw_members or ())]
             digests_to_evict = [m for m in members if m != keep_digest]
 
             pipe = self._client.pipeline()
