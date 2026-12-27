@@ -2,7 +2,7 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # v0.17.8  # pragma: allowlist secret
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
         exclude: ^(vendor|backend/vendored)/
       - id: ruff-format
