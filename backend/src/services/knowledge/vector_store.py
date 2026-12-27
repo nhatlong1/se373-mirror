@@ -838,6 +838,7 @@ class VectorStore:
         dense_vector: list[float],
         limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] = False,
     ) -> list[models.ScoredPoint]:
         """Perform dense vector search against the workspace collection.
 
@@ -846,6 +847,8 @@ class VectorStore:
             dense_vector: Dense query vector coordinates (768d).
             limit: Number of nearest neighbor candidates to return.
             doc_ids: Optional document identifier filter. Empty list returns [].
+            with_vectors: Whether to return stored vectors (bool or list of named vectors).
+                Defaults to False because Qdrant returns Cosine similarity in point.score.
 
         Returns:
             List of ScoredPoint candidates ordered by cosine similarity descending.
@@ -853,7 +856,13 @@ class VectorStore:
         Raises:
             ValueError: If limit is not an integer >= 1 or the dense vector dimension is invalid.
         """
-        return self._dense_query(workspace_id, dense_vector, limit, doc_ids=doc_ids)
+        return self._dense_query(
+            workspace_id,
+            dense_vector,
+            limit,
+            doc_ids=doc_ids,
+            with_vectors=with_vectors,
+        )
 
     @_retry_transport
     def _dense_query(
@@ -862,6 +871,7 @@ class VectorStore:
         dense_vector: list[float],
         limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] = False,
     ) -> list[models.ScoredPoint]:
         """Run dense vector search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -884,7 +894,7 @@ class VectorStore:
                 query_filter=self._active_points_filter(normalized_doc_ids),
                 limit=limit,
                 with_payload=True,
-                with_vectors=["dense"],
+                with_vectors=with_vectors,
             )
             return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
@@ -902,6 +912,7 @@ class VectorStore:
         sparse_vector: SparseVector,
         limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] = False,
     ) -> list[models.ScoredPoint]:
         """Perform sparse BM25 search against the workspace collection.
 
@@ -910,6 +921,8 @@ class VectorStore:
             sparse_vector: Sparse query vector with indices and weights.
             limit: Number of top BM25 candidates to return.
             doc_ids: Optional document identifier filter. Empty list returns [].
+            with_vectors: Whether to return stored vectors (bool or list of named vectors).
+                Defaults to False; callers performing dense cosine gating pass ["dense"].
 
         Returns:
             List of ScoredPoint candidates ordered by BM25 score descending.
@@ -918,7 +931,13 @@ class VectorStore:
             ValueError: If limit is not an integer >= 1 or the workspace ID is invalid.
             TypeError: If sparse_vector is not a SparseVector instance.
         """
-        return self._sparse_query(workspace_id, sparse_vector, limit, doc_ids=doc_ids)
+        return self._sparse_query(
+            workspace_id,
+            sparse_vector,
+            limit,
+            doc_ids=doc_ids,
+            with_vectors=with_vectors,
+        )
 
     @_retry_transport
     def _sparse_query(
@@ -927,6 +946,7 @@ class VectorStore:
         sparse_vector: SparseVector,
         limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] = False,
     ) -> list[models.ScoredPoint]:
         """Run sparse BM25 search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -953,7 +973,7 @@ class VectorStore:
                 query_filter=self._active_points_filter(normalized_doc_ids),
                 limit=limit,
                 with_payload=True,
-                with_vectors=["dense"],
+                with_vectors=with_vectors,
             )
             return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
@@ -972,6 +992,7 @@ class VectorStore:
         sparse_vector: SparseVector,
         prefetch_limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Perform hybrid search using dense and sparse prefetch merged with RRF fusion.
 
@@ -981,6 +1002,8 @@ class VectorStore:
             sparse_vector: Sparse query vector with indices and values.
             prefetch_limit: Number of candidates to prefetch per branch and overall.
             doc_ids: Optional document identifier filter. Empty list returns [].
+            with_vectors: Whether to return stored vectors (bool or list of named vectors).
+                Defaults to ["dense"] when omitted or None.
 
         Returns:
             List of fused models.ScoredPoint candidates, or empty list if collection is missing.
@@ -991,7 +1014,14 @@ class VectorStore:
             TypeError: If sparse_vector is not a SparseVector instance.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
-        return self._hybrid_query(workspace_id, dense_vector, sparse_vector, prefetch_limit, doc_ids=doc_ids)
+        return self._hybrid_query(
+            workspace_id,
+            dense_vector,
+            sparse_vector,
+            prefetch_limit,
+            doc_ids=doc_ids,
+            with_vectors=with_vectors,
+        )
 
     @_retry_transport
     def _hybrid_query(
@@ -1001,6 +1031,7 @@ class VectorStore:
         sparse_vector: SparseVector,
         prefetch_limit: int = 50,
         doc_ids: list[str] | None = None,
+        with_vectors: bool | list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Run hybrid RRF fusion search through the transport retry seam."""
         if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
@@ -1022,6 +1053,7 @@ class VectorStore:
             values=sparse_vector.values,
         )
 
+        effective_with_vectors: bool | list[str] = ["dense"] if with_vectors is None else with_vectors
         active_filter = self._active_points_filter(normalized_doc_ids)
         try:
             response = self._client.query_points(
@@ -1044,7 +1076,7 @@ class VectorStore:
                 query_filter=active_filter,
                 limit=prefetch_limit,
                 with_payload=True,
-                with_vectors=["dense"],
+                with_vectors=effective_with_vectors,
             )
             return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:

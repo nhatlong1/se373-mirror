@@ -507,7 +507,7 @@ def test_vector_store_default_timeout_passes_to_qdrant_client(monkeypatch):
 
 
 def test_dense_query_calls_query_points_with_correct_parameters():
-    """dense_query sends dense vector query with payload and stored dense vectors."""
+    """dense_query sends dense vector query with payload and defaults to with_vectors=False."""
     mock_client = MagicMock()
     fake_point = MagicMock()
     mock_client.query_points.return_value = MagicMock(points=[fake_point])
@@ -530,8 +530,17 @@ def test_dense_query_calls_query_points_with_correct_parameters():
         query_filter=VectorStore._active_points_filter(),
         limit=25,
         with_payload=True,
+        with_vectors=False,
+    )
+
+    mock_client.query_points.reset_mock()
+    store.dense_query(
+        workspace_id="tenant-dense",
+        dense_vector=dense_vec,
+        limit=25,
         with_vectors=["dense"],
     )
+    assert mock_client.query_points.call_args.kwargs["with_vectors"] == ["dense"]
 
 
 def test_dense_query_missing_collection_returns_empty_and_500_raises():
@@ -556,7 +565,7 @@ def test_dense_query_missing_collection_returns_empty_and_500_raises():
 
 
 def test_sparse_query_calls_query_points_with_correct_parameters():
-    """sparse_query sends sparse vector query on 'sparse' index requesting stored dense vectors."""
+    """sparse_query sends sparse vector query on 'sparse' index defaulting to with_vectors=False."""
     mock_client = MagicMock()
     fake_point = MagicMock()
     mock_client.query_points.return_value = MagicMock(points=[fake_point])
@@ -578,10 +587,38 @@ def test_sparse_query_calls_query_points_with_correct_parameters():
     assert kwargs["using"] == "sparse"
     assert kwargs["limit"] == 30
     assert kwargs["with_payload"] is True
-    assert kwargs["with_vectors"] == ["dense"]
+    assert kwargs["with_vectors"] is False
     assert isinstance(kwargs["query"], models.SparseVector)
     assert kwargs["query"].indices == [7, 19]
     assert kwargs["query"].values == [1.5, 0.5]
+
+    mock_client.query_points.reset_mock()
+    store.sparse_query(
+        workspace_id="tenant-sparse",
+        sparse_vector=sparse_vec,
+        limit=30,
+        with_vectors=["dense"],
+    )
+    assert mock_client.query_points.call_args.kwargs["with_vectors"] == ["dense"]
+
+
+def test_hybrid_query_respects_explicit_with_vectors_override():
+    """hybrid_query defaults to with_vectors=['dense'] and forwards explicit overrides."""
+    mock_client = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[])
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[1], values=[1.0])
+
+    store.hybrid_query("tenant-hybrid", dense_vec, sparse_vec, with_vectors=False)
+    assert mock_client.query_points.call_args.kwargs["with_vectors"] is False
+
+    store.hybrid_query("tenant-hybrid", dense_vec, sparse_vec, with_vectors=True)
+    assert mock_client.query_points.call_args.kwargs["with_vectors"] is True
+
+    store.hybrid_query("tenant-hybrid", dense_vec, sparse_vec, with_vectors=["dense"])
+    assert mock_client.query_points.call_args.kwargs["with_vectors"] == ["dense"]
 
 
 def test_sparse_query_missing_collection_returns_empty_and_500_raises():
@@ -606,7 +643,7 @@ def test_sparse_query_missing_collection_returns_empty_and_500_raises():
 
 
 def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_store):
-    """dense_query and sparse_query retrieve stored chunks with dense vectors from in-memory Qdrant."""
+    """dense_query and sparse_query omit vectors by default and return dense vectors when requested."""
     ws = "tenant-single-branch"
     chunk = _make_chunk("c1", "doc1", "sha1", clean_text="Single branch search.")
     vector_store.upsert_chunks(ws, [chunk])
@@ -618,7 +655,17 @@ def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_s
     )
     assert len(dense_hits) == 1
     assert dense_hits[0].payload["doc_id"] == "doc1"
-    assert len(dense_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+    assert dense_hits[0].vector is None
+    assert dense_hits[0].score == pytest.approx(1.0, abs=1e-4)
+
+    dense_hits_with_vec = vector_store.dense_query(
+        workspace_id=ws,
+        dense_vector=[0.05] * TARGET_VECTOR_DIMENSION,
+        limit=5,
+        with_vectors=["dense"],
+    )
+    assert len(dense_hits_with_vec) == 1
+    assert len(dense_hits_with_vec[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
 
     sparse_hits = vector_store.sparse_query(
         workspace_id=ws,
@@ -627,7 +674,16 @@ def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_s
     )
     assert len(sparse_hits) == 1
     assert sparse_hits[0].payload["doc_id"] == "doc1"
-    assert len(sparse_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+    assert sparse_hits[0].vector is None
+
+    sparse_hits_with_vec = vector_store.sparse_query(
+        workspace_id=ws,
+        sparse_vector=SparseVector(indices=[100], values=[1.0]),
+        limit=5,
+        with_vectors=["dense"],
+    )
+    assert len(sparse_hits_with_vec) == 1
+    assert len(sparse_hits_with_vec[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
 
 
 def test_transport_failure_is_retried_once_on_the_same_client(monkeypatch):
