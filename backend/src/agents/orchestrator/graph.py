@@ -2171,25 +2171,128 @@ class BizCareOrchestrator:
             no_info=bool(rag_meta.get("no_info", False)),
         )
         child_config = propagate_config(config)
-        trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
-        details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
+        review_mode = "llm" if self.reviewer.llm is not None else "deterministic"
+        with langfuse_observation(
+            "bizcare.uc08.review",
+            as_type="guardrail",
+            input={
+                "workspace_id": self.workspace_id,
+                "session_id": state["session_id"],
+                "draft": draft,
+                "no_info": bool(rag_meta.get("no_info", False)),
+            },
+            metadata={
+                "workspace_id": self.workspace_id,
+                "session_id": state["session_id"],
+                "run_id": state.get("run_id"),
+                "review_mode": review_mode,
+                "max_rounds": 2,
+            },
+            trace_callback=child_config,
+        ) as review_obs:
+            try:
+                trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
+            except Exception as exc:
+                update_langfuse_observation(
+                    review_obs,
+                    level="ERROR",
+                    status_message=type(exc).__name__,
+                )
+                raise
+            details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
 
-        if trace.final_verdict == "approve":
-            integrity_errors = (
-                validate_revision_integrity(draft, trace.final_reply, ctx) if trace.final_reply != draft else []
-            )
-            if not integrity_errors:
-                if trace.final_reply != draft:
-                    self._replace_reply(state, draft, trace.final_reply)
+            if trace.final_verdict == "approve":
+                integrity_errors = (
+                    validate_revision_integrity(draft, trace.final_reply, ctx) if trace.final_reply != draft else []
+                )
+                if not integrity_errors:
+                    if trace.final_reply != draft:
+                        self._replace_reply(state, draft, trace.final_reply)
+                    update_langfuse_observation(
+                        review_obs,
+                        output={
+                            "final_verdict": "approve",
+                            "agent_halted": False,
+                            "send_permitted": True,
+                            "revised": trace.final_reply != draft,
+                        },
+                        metadata={
+                            "review_mode": review_mode,
+                            "final_verdict": "approve",
+                            "rounds_used": trace.rounds_used,
+                            "total_reviewer_latency_ms": trace.total_reviewer_latency_ms,
+                            "integrity_failed": False,
+                            "confirmation_disarmed": False,
+                            "escalation_reason": None,
+                            "agent_halted": False,
+                            "send_permitted": True,
+                        },
+                    )
+                    return {
+                        "draft": trace.final_reply,
+                        "details": details,
+                        "review_verdict": "approve",
+                        "send_permitted": True,
+                    }
+
+                reason = "post-edit integrity failed: " + "; ".join(integrity_errors)
+                logger.warning("UC-08 orchestrator post-edit integrity gate rejected revised draft: %s", reason)
+                disarmed = self._disarm_pending_confirmation(
+                    state,
+                    reason="[system_disarmed:uc08_halt]",
+                    config=child_config,
+                )
+                if disarmed:
+                    details["awaiting_confirmation"] = False
+                    details.pop("append_confirmation_reminder", None)
+                    halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
+                else:
+                    halted_reply = SAFE_FALLBACK_REPLY
+                trace = trace.model_copy(
+                    update={
+                        "final_verdict": "block",
+                        "final_reply": halted_reply,
+                        "used_fallback": True,
+                        "integrity_failed": True,
+                        "fallback_reason": reason,
+                    }
+                )
+                details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
+                details["human_review_escalation"] = True
+                details["uc08_escalation_reason"] = reason
+                self._replace_reply(state, draft, halted_reply)
+                update_langfuse_observation(
+                    review_obs,
+                    output={
+                        "final_verdict": "block",
+                        "agent_halted": True,
+                        "send_permitted": False,
+                        "used_fallback": True,
+                    },
+                    metadata={
+                        "review_mode": review_mode,
+                        "final_verdict": "block",
+                        "rounds_used": trace.rounds_used,
+                        "total_reviewer_latency_ms": trace.total_reviewer_latency_ms,
+                        "integrity_failed": True,
+                        "confirmation_disarmed": bool(disarmed),
+                        "escalation_reason": reason,
+                        "agent_halted": True,
+                        "send_permitted": False,
+                    },
+                    level="WARNING",
+                    status_message=reason,
+                )
                 return {
-                    "draft": trace.final_reply,
+                    "draft": halted_reply,
                     "details": details,
-                    "review_verdict": "approve",
-                    "send_permitted": True,
+                    "review_verdict": "block",
+                    "agent_halted": True,
+                    "send_permitted": False,
                 }
 
-            reason = "post-edit integrity failed: " + "; ".join(integrity_errors)
-            logger.warning("UC-08 orchestrator post-edit integrity gate rejected revised draft: %s", reason)
+            # EV-REVIEW-07 / Block / Revision failure: ngắt agent + câu an toàn mặc định đề nghị tạo ticket
+            # (BizCare §3.8.a, §3.8.c)
             disarmed = self._disarm_pending_confirmation(
                 state,
                 reason="[system_disarmed:uc08_halt]",
@@ -2201,53 +2304,44 @@ class BizCareOrchestrator:
                 halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
             else:
                 halted_reply = SAFE_FALLBACK_REPLY
-            trace = trace.model_copy(
-                update={
-                    "final_verdict": "block",
-                    "final_reply": halted_reply,
-                    "used_fallback": True,
-                    "integrity_failed": True,
-                    "fallback_reason": reason,
-                }
-            )
-            details["uc08_review"] = mask_payload_local(trace.model_dump(), workspace_id=self.workspace_id)
-            details["human_review_escalation"] = True
-            details["uc08_escalation_reason"] = reason
             self._replace_reply(state, draft, halted_reply)
+            escalated = bool(trace.integrity_failed or trace.fallback_reason)
+            escalation_reason: str | None = None
+            if escalated:
+                escalation_reason = trace.fallback_reason or "uc08_revision_failed"
+                details["human_review_escalation"] = True
+                details["uc08_escalation_reason"] = escalation_reason
+            send_permitted = not trace.integrity_failed
+            update_langfuse_observation(
+                review_obs,
+                output={
+                    "final_verdict": trace.final_verdict,
+                    "agent_halted": True,
+                    "send_permitted": send_permitted,
+                    "used_fallback": trace.used_fallback,
+                },
+                metadata={
+                    "review_mode": review_mode,
+                    "final_verdict": trace.final_verdict,
+                    "rounds_used": trace.rounds_used,
+                    "total_reviewer_latency_ms": trace.total_reviewer_latency_ms,
+                    "integrity_failed": bool(trace.integrity_failed),
+                    "confirmation_disarmed": bool(disarmed),
+                    "escalation_reason": escalation_reason,
+                    "agent_halted": True,
+                    "send_permitted": send_permitted,
+                },
+                level="WARNING",
+                status_message=escalation_reason or trace.final_verdict,
+            )
             return {
                 "draft": halted_reply,
                 "details": details,
-                "review_verdict": "block",
+                "review_verdict": trace.final_verdict,
                 "agent_halted": True,
-                "send_permitted": False,
+                # Never set send_permitted=True when a revised draft failed post-edit integrity validation.
+                "send_permitted": send_permitted,
             }
-
-        # EV-REVIEW-07 / Block / Revision failure: ngắt agent + câu an toàn mặc định đề nghị tạo ticket
-        # (BizCare §3.8.a, §3.8.c)
-        disarmed = self._disarm_pending_confirmation(
-            state,
-            reason="[system_disarmed:uc08_halt]",
-            config=child_config,
-        )
-        if disarmed:
-            details["awaiting_confirmation"] = False
-            details.pop("append_confirmation_reminder", None)
-            halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
-        else:
-            halted_reply = SAFE_FALLBACK_REPLY
-        self._replace_reply(state, draft, halted_reply)
-        escalated = bool(trace.integrity_failed or trace.fallback_reason)
-        if escalated:
-            details["human_review_escalation"] = True
-            details["uc08_escalation_reason"] = trace.fallback_reason or "uc08_revision_failed"
-        return {
-            "draft": halted_reply,
-            "details": details,
-            "review_verdict": trace.final_verdict,
-            "agent_halted": True,
-            # Never set send_permitted=True when a revised draft failed post-edit integrity validation.
-            "send_permitted": not trace.integrity_failed,
-        }
 
     def _check_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         if state.get("agent_halted"):

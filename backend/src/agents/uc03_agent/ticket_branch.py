@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.tracer import HelpdeskTraceCallbackHandler
 from tools.langchain_tools import TICKET_TOOLS
 from tools.money_guard import guard_money_reply
@@ -63,8 +64,9 @@ def _ticket_event(name: str, args: dict[str, Any], res: dict[str, Any]) -> tuple
 class TurnTools:
     """The tools that ran in one turn, kept by name (ticket results are written by the LLM)."""
 
-    def __init__(self, tracer: HelpdeskTraceCallbackHandler) -> None:
+    def __init__(self, tracer: HelpdeskTraceCallbackHandler, *, trace_callback: Any = None) -> None:
         self.tracer = tracer
+        self.trace_callback = trace_callback
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def add(self, name: str, args: dict[str, Any], res: Any) -> None:
@@ -74,16 +76,42 @@ class TurnTools:
         if name in TICKET_TOOLS:
             event, info = _ticket_event(name, args or {}, res)
             self.tracer.record_ticket_event(event, info)
+            level: Literal["DEBUG", "DEFAULT", "WARNING", "ERROR"] | None = (
+                "WARNING" if event in {"create_rejected", "transition_blocked"} else None
+            )
+            with langfuse_observation(
+                f"bizcare.uc03.ticket.{event}",
+                as_type="span",
+                input={"tool": name, "args": args or {}},
+                metadata={
+                    "branch": "ticket",
+                    "event": event,
+                    **info,
+                },
+                trace_callback=self.trace_callback,
+            ) as ticket_obs:
+                update_langfuse_observation(
+                    ticket_obs,
+                    output={"event": event, **info},
+                    level=level,
+                    status_message=str(info.get("error_code")) if level and info.get("error_code") else None,
+                )
 
     @classmethod
-    def from_messages(cls, tracer: HelpdeskTraceCallbackHandler, messages: list[BaseMessage]) -> TurnTools:
+    def from_messages(
+        cls,
+        tracer: HelpdeskTraceCallbackHandler,
+        messages: list[BaseMessage],
+        *,
+        trace_callback: Any = None,
+    ) -> TurnTools:
         """Read this turn's tool calls back from the messages, after the loop.
 
         Every call the loop ran is an AIMessage tool_call answered by a ToolMessage with the same id,
         so the loop itself needs no hook (and a write run by the confirmation gate counts too).
         This turn = everything after the last customer message.
         """
-        turn = cls(tracer)
+        turn = cls(tracer, trace_callback=trace_callback)
         start = max(
             (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)),
             default=-1,
@@ -157,9 +185,33 @@ class TurnTools:
 def guard_reply(reply: str, turn: TurnTools) -> str:
     safe, found = guard_money_reply(reply, business_outputs=turn.money_evidence, ticket_id=turn.ticket_id)
     if found:
+        actions = [f.action for f in found]
+        findings = [{"action": f.action, "clause": f.clause} for f in found]
         logger.warning(
             "Reply promised money/perks (%s); replaced with the safe reply",
-            ", ".join(f.action for f in found),
+            ", ".join(actions),
         )
-        turn.tracer.record_money_guard([{"action": f.action, "clause": f.clause} for f in found], replaced=True)
+        turn.tracer.record_money_guard(findings, replaced=True)
+        with langfuse_observation(
+            "bizcare.uc03.money_guard",
+            as_type="guardrail",
+            input={"reply": reply, "ticket_id": turn.ticket_id},
+            metadata={
+                "replaced": True,
+                "findings_count": len(findings),
+                "actions": actions,
+                "ticket_id": turn.ticket_id,
+            },
+            trace_callback=turn.trace_callback,
+        ) as guard_obs:
+            update_langfuse_observation(
+                guard_obs,
+                output={
+                    "replaced": True,
+                    "findings": findings,
+                    "safe_reply": safe,
+                },
+                level="WARNING",
+                status_message=", ".join(actions),
+            )
     return safe

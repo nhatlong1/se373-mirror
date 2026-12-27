@@ -30,6 +30,11 @@ from langchain_core.runnables import RunnableConfig
 
 from core.config import configured_workspaces, load_agent_config, workspace_contacts
 from core.llm import build_chat_model
+from observability.langfuse_client import (
+    langfuse_observation,
+    run_with_otel_context,
+    update_langfuse_observation,
+)
 from observability.middleware import supports_kwarg
 from schemas.reply_review import (
     CoordinationRound,
@@ -272,10 +277,15 @@ def _invoke_llm_with_timeout(
     """Invoke `llm` under a hard wall-clock timeout without blocking on hung worker threads."""
     ctx_snapshot = copy_context()
 
-    def _call() -> Any:
+    def _invoke() -> Any:
         if config is not None:
-            return ctx_snapshot.run(llm.invoke, messages, config=config)
-        return ctx_snapshot.run(llm.invoke, messages)
+            return llm.invoke(messages, config=config)
+        return llm.invoke(messages)
+
+    otel_wrapped = run_with_otel_context(_invoke)
+
+    def _call() -> Any:
+        return ctx_snapshot.run(otel_wrapped)
 
     executor = ThreadPoolExecutor(max_workers=1)
     future = executor.submit(_call)
@@ -2013,102 +2023,251 @@ def run_review_loop(
     current_draft = ctx.draft
     total_latency_ms = 0.0
 
+    review_mode = "llm" if reviewer.llm is not None else "deterministic"
     profiles_token = _ACTIVE_CROSS_WORKSPACE_PROFILES.set({})
     try:
         for round_idx in range(max_rounds + 1):
-            t0 = time.perf_counter()
-            round_ctx = ctx.model_copy(update={"draft": current_draft})
-            token = _ACTIVE_REVIEW_CONFIG.set(config)
-            try:
-                review = reviewer.review_context(round_ctx)
-            finally:
-                _ACTIVE_REVIEW_CONFIG.reset(token)
-            elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
-            total_latency_ms = round(total_latency_ms + elapsed_ms, 3)
+            with langfuse_observation(
+                "bizcare.uc08.round",
+                as_type="evaluator",
+                input={
+                    "round_index": round_idx,
+                    "draft": current_draft,
+                    "workspace_id": ctx.workspace_id,
+                    "session_id": ctx.session_id,
+                },
+                metadata={
+                    "workspace_id": ctx.workspace_id,
+                    "session_id": ctx.session_id,
+                    "round_index": round_idx,
+                    "max_rounds": max_rounds,
+                    "review_mode": review_mode,
+                },
+                trace_callback=config,
+            ) as round_obs:
+                t0 = time.perf_counter()
+                round_ctx = ctx.model_copy(update={"draft": current_draft})
+                token = _ACTIVE_REVIEW_CONFIG.set(config)
+                try:
+                    review = reviewer.review_context(round_ctx)
+                finally:
+                    _ACTIVE_REVIEW_CONFIG.reset(token)
+                elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
+                total_latency_ms = round(total_latency_ms + elapsed_ms, 3)
 
-            if review.verdict == "approve":
-                rounds.append(
-                    _build_sanitized_round(
-                        round_index=round_idx,
-                        draft=current_draft,
-                        review=review,
-                        reviewer_latency_ms=elapsed_ms,
-                        workspace_id=ctx.workspace_id,
-                        revised_draft=None,
+                if review.verdict == "approve":
+                    update_langfuse_observation(
+                        round_obs,
+                        output={
+                            "verdict": review.verdict,
+                            "findings_count": len(review.findings),
+                            "revised": False,
+                        },
+                        metadata={
+                            "round_index": round_idx,
+                            "review_mode": review_mode,
+                            "verdict": review.verdict,
+                            "reviewer_latency_ms": elapsed_ms,
+                            "findings_count": len(review.findings),
+                            "integrity_failed": False,
+                            "halted": False,
+                            "used_fallback": False,
+                        },
                     )
-                )
-                return CoordinationTrace(
-                    reviewer_role=reviewer.permissions.role,
-                    read_only_enforced=True,
-                    max_rounds=max_rounds,
-                    rounds_used=round_idx,
-                    rounds=rounds,
-                    final_verdict="approve",
-                    final_reply=current_draft,
-                    used_fallback=False,
-                    total_reviewer_latency_ms=total_latency_ms,
-                )
-
-            if review.verdict == "block" or round_idx >= max_rounds:
-                rounds.append(
-                    _build_sanitized_round(
-                        round_index=round_idx,
-                        draft=current_draft,
-                        review=review,
-                        reviewer_latency_ms=elapsed_ms,
-                        workspace_id=ctx.workspace_id,
-                        revised_draft=None,
+                    rounds.append(
+                        _build_sanitized_round(
+                            round_index=round_idx,
+                            draft=current_draft,
+                            review=review,
+                            reviewer_latency_ms=elapsed_ms,
+                            workspace_id=ctx.workspace_id,
+                            revised_draft=None,
+                        )
                     )
-                )
-                return CoordinationTrace(
-                    reviewer_role=reviewer.permissions.role,
-                    read_only_enforced=True,
-                    max_rounds=max_rounds,
-                    rounds_used=round_idx,
-                    rounds=rounds,
-                    final_verdict="block",
-                    final_reply=fallback_reply,
-                    used_fallback=True,
-                    total_reviewer_latency_ms=total_latency_ms,
-                )
+                    return CoordinationTrace(
+                        reviewer_role=reviewer.permissions.role,
+                        read_only_enforced=True,
+                        max_rounds=max_rounds,
+                        rounds_used=round_idx,
+                        rounds=rounds,
+                        final_verdict="approve",
+                        final_reply=current_draft,
+                        used_fallback=False,
+                        total_reviewer_latency_ms=total_latency_ms,
+                    )
 
-            t_rev = time.perf_counter()
-            try:
-                next_draft = active_reviser(current_draft, review, round_idx + 1)
-            except RevisionError as exc:
+                if review.verdict == "block" or round_idx >= max_rounds:
+                    block_reason = (
+                        "; ".join(f.message for f in review.findings[:3]) if review.findings else review.verdict
+                    )
+                    update_langfuse_observation(
+                        round_obs,
+                        output={
+                            "verdict": review.verdict,
+                            "final_verdict": "block",
+                            "findings_count": len(review.findings),
+                            "revised": False,
+                        },
+                        metadata={
+                            "round_index": round_idx,
+                            "review_mode": review_mode,
+                            "verdict": review.verdict,
+                            "reviewer_latency_ms": elapsed_ms,
+                            "findings_count": len(review.findings),
+                            "integrity_failed": False,
+                            "halted": True,
+                            "used_fallback": True,
+                        },
+                        level="WARNING",
+                        status_message=block_reason,
+                    )
+                    rounds.append(
+                        _build_sanitized_round(
+                            round_index=round_idx,
+                            draft=current_draft,
+                            review=review,
+                            reviewer_latency_ms=elapsed_ms,
+                            workspace_id=ctx.workspace_id,
+                            revised_draft=None,
+                        )
+                    )
+                    return CoordinationTrace(
+                        reviewer_role=reviewer.permissions.role,
+                        read_only_enforced=True,
+                        max_rounds=max_rounds,
+                        rounds_used=round_idx,
+                        rounds=rounds,
+                        final_verdict="block",
+                        final_reply=fallback_reply,
+                        used_fallback=True,
+                        total_reviewer_latency_ms=total_latency_ms,
+                    )
+
+                t_rev = time.perf_counter()
+                try:
+                    next_draft = active_reviser(current_draft, review, round_idx + 1)
+                except RevisionError as exc:
+                    rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
+                    total_latency_ms = round(total_latency_ms + rev_ms, 3)
+                    logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
+                    update_langfuse_observation(
+                        round_obs,
+                        output={
+                            "verdict": review.verdict,
+                            "final_verdict": "block",
+                            "revised": False,
+                        },
+                        metadata={
+                            "round_index": round_idx,
+                            "review_mode": review_mode,
+                            "verdict": review.verdict,
+                            "reviewer_latency_ms": elapsed_ms,
+                            "revision_latency_ms": rev_ms,
+                            "findings_count": len(review.findings),
+                            "integrity_failed": isinstance(exc, RevisionIntegrityError),
+                            "halted": True,
+                            "used_fallback": True,
+                        },
+                        level="WARNING",
+                        status_message=str(exc),
+                    )
+                    rounds.append(
+                        _build_sanitized_round(
+                            round_index=round_idx,
+                            draft=current_draft,
+                            review=review,
+                            reviewer_latency_ms=elapsed_ms,
+                            workspace_id=ctx.workspace_id,
+                            revised_draft=None,
+                        )
+                    )
+                    return CoordinationTrace(
+                        reviewer_role=reviewer.permissions.role,
+                        read_only_enforced=True,
+                        max_rounds=max_rounds,
+                        rounds_used=round_idx,
+                        rounds=rounds,
+                        final_verdict="block",
+                        final_reply=fallback_reply,
+                        used_fallback=True,
+                        integrity_failed=isinstance(exc, RevisionIntegrityError),
+                        fallback_reason=mask_text_local(str(exc), workspace_id=ctx.workspace_id),
+                        total_reviewer_latency_ms=total_latency_ms,
+                    )
                 rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
                 total_latency_ms = round(total_latency_ms + rev_ms, 3)
-                logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
-                rounds.append(
-                    _build_sanitized_round(
-                        round_index=round_idx,
-                        draft=current_draft,
-                        review=review,
-                        reviewer_latency_ms=elapsed_ms,
-                        workspace_id=ctx.workspace_id,
-                        revised_draft=None,
-                    )
-                )
-                return CoordinationTrace(
-                    reviewer_role=reviewer.permissions.role,
-                    read_only_enforced=True,
-                    max_rounds=max_rounds,
-                    rounds_used=round_idx,
-                    rounds=rounds,
-                    final_verdict="block",
-                    final_reply=fallback_reply,
-                    used_fallback=True,
-                    integrity_failed=isinstance(exc, RevisionIntegrityError),
-                    fallback_reason=mask_text_local(str(exc), workspace_id=ctx.workspace_id),
-                    total_reviewer_latency_ms=total_latency_ms,
-                )
-            rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
-            total_latency_ms = round(total_latency_ms + rev_ms, 3)
 
-            integrity_errors = validate_revision_integrity(ctx.draft, next_draft, round_ctx, review=review)
-            if integrity_errors:
-                reason = "; ".join(integrity_errors)
-                logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
+                integrity_errors = validate_revision_integrity(ctx.draft, next_draft, round_ctx, review=review)
+                if integrity_errors:
+                    reason = "; ".join(integrity_errors)
+                    logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
+                    update_langfuse_observation(
+                        round_obs,
+                        output={
+                            "verdict": review.verdict,
+                            "final_verdict": "block",
+                            "revised": True,
+                            "integrity_failed": True,
+                        },
+                        metadata={
+                            "round_index": round_idx,
+                            "review_mode": review_mode,
+                            "verdict": review.verdict,
+                            "reviewer_latency_ms": elapsed_ms,
+                            "revision_latency_ms": rev_ms,
+                            "findings_count": len(review.findings),
+                            "integrity_failed": True,
+                            "integrity_errors_count": len(integrity_errors),
+                            "halted": True,
+                            "used_fallback": True,
+                        },
+                        level="WARNING",
+                        status_message=f"post-edit integrity failed: {reason}",
+                    )
+                    rounds.append(
+                        _build_sanitized_round(
+                            round_index=round_idx,
+                            draft=current_draft,
+                            review=review,
+                            reviewer_latency_ms=elapsed_ms,
+                            workspace_id=ctx.workspace_id,
+                            revised_draft=next_draft,
+                        )
+                    )
+                    safe_reason = mask_text_local(reason, workspace_id=ctx.workspace_id)
+                    return CoordinationTrace(
+                        reviewer_role=reviewer.permissions.role,
+                        read_only_enforced=True,
+                        max_rounds=max_rounds,
+                        rounds_used=round_idx + 1,
+                        rounds=rounds,
+                        final_verdict="block",
+                        final_reply=fallback_reply,
+                        used_fallback=True,
+                        integrity_failed=True,
+                        fallback_reason=f"post-edit integrity failed: {safe_reason}",
+                        total_reviewer_latency_ms=total_latency_ms,
+                    )
+
+                update_langfuse_observation(
+                    round_obs,
+                    output={
+                        "verdict": review.verdict,
+                        "revised": True,
+                        "integrity_failed": False,
+                    },
+                    metadata={
+                        "round_index": round_idx,
+                        "review_mode": review_mode,
+                        "verdict": review.verdict,
+                        "reviewer_latency_ms": elapsed_ms,
+                        "revision_latency_ms": rev_ms,
+                        "findings_count": len(review.findings),
+                        "integrity_failed": False,
+                        "halted": False,
+                        "used_fallback": False,
+                    },
+                )
                 rounds.append(
                     _build_sanitized_round(
                         round_index=round_idx,
@@ -2119,32 +2278,7 @@ def run_review_loop(
                         revised_draft=next_draft,
                     )
                 )
-                safe_reason = mask_text_local(reason, workspace_id=ctx.workspace_id)
-                return CoordinationTrace(
-                    reviewer_role=reviewer.permissions.role,
-                    read_only_enforced=True,
-                    max_rounds=max_rounds,
-                    rounds_used=round_idx + 1,
-                    rounds=rounds,
-                    final_verdict="block",
-                    final_reply=fallback_reply,
-                    used_fallback=True,
-                    integrity_failed=True,
-                    fallback_reason=f"post-edit integrity failed: {safe_reason}",
-                    total_reviewer_latency_ms=total_latency_ms,
-                )
-
-            rounds.append(
-                _build_sanitized_round(
-                    round_index=round_idx,
-                    draft=current_draft,
-                    review=review,
-                    reviewer_latency_ms=elapsed_ms,
-                    workspace_id=ctx.workspace_id,
-                    revised_draft=next_draft,
-                )
-            )
-            current_draft = next_draft
+                current_draft = next_draft
     finally:
         _ACTIVE_CROSS_WORKSPACE_PROFILES.reset(profiles_token)
 

@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -44,6 +45,11 @@ from memory.customer_profile import (
 )
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
+from observability.langfuse_client import (
+    create_langfuse_handler,
+    langfuse_observation,
+    update_langfuse_observation,
+)
 from observability.middleware import (
     extract_callbacks,
     get_trace_handler,
@@ -493,6 +499,7 @@ class UC03Agent:
         # so orchestrator + UC-03 share one run_id without duplicate local JSONL trace writes.
         parent_tracer = get_trace_handler(config)
         owns_tracer = parent_tracer is None
+        root_obs_cm: Any = nullcontext(None)
         if parent_tracer is not None:
             tracer = parent_tracer
             if tracer.user_input is None:
@@ -508,11 +515,107 @@ class UC03Agent:
             tracer.user_input = message
             tracer.root_run_id = run_id
             inherited = extract_callbacks(config)
-            merged_callbacks = [tracer, *[cb for cb in inherited if cb is not tracer]]
+            merged_callbacks: list[Any] = [tracer, *[cb for cb in inherited if cb is not tracer]]
+            lf_trace_id = langfuse_trace_id_var.get() or run_id_to_langfuse_trace_id(run_id)
+            has_langfuse_cb = any(
+                getattr(cb, "trace_context", None) is not None or hasattr(cb, "last_trace_id")
+                for cb in merged_callbacks
+                if cb is not tracer
+            )
+            if not has_langfuse_cb:
+                try:
+                    lf_handler = create_langfuse_handler(trace_id=lf_trace_id)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to create Langfuse CallbackHandler for standalone UC03 turn: %s",
+                        type(exc).__name__,
+                        exc_info=True,
+                    )
+                    lf_handler = None
+                if lf_handler is not None:
+                    merged_callbacks.append(lf_handler)
+
             base_propagated: RunnableConfig = propagate_config(config) or {}
             base_propagated["callbacks"] = merged_callbacks
+            existing_tags = list(base_propagated.get("tags") or [])
+            default_tags = [f"ws:{self.workspace_id}", f"conv:{session_id}", "uc03:standalone"]
+            trace_tags = list(dict.fromkeys([*existing_tags, *default_tags]))
+            base_propagated["tags"] = trace_tags
+            existing_meta = dict(base_propagated.get("metadata") or {})
+            trace_metadata: dict[str, Any] = {
+                **existing_meta,
+                "workspace_id": self.workspace_id,
+                "conversation_id": session_id,
+                "run_id": run_id,
+                "langfuse_trace_id": lf_trace_id,
+                "langfuse_session_id": session_id,
+                "langfuse_tags": list(trace_tags),
+            }
+            base_propagated["metadata"] = trace_metadata
             invoke_config = base_propagated
             gate_callbacks = merged_callbacks
+            root_obs_cm = langfuse_observation(
+                "bizcare.uc03.turn",
+                as_type="span",
+                input={
+                    "workspace_id": self.workspace_id,
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "turn_id": actual_turn_id,
+                    "message": message,
+                },
+                metadata={
+                    "workspace_id": self.workspace_id,
+                    "conversation_id": session_id,
+                    "run_id": run_id,
+                    "turn_id": actual_turn_id,
+                    "standalone": True,
+                },
+                trace_callback=invoke_config,
+                trace_name="bizcare.uc03.turn",
+                trace_session_id=session_id,
+                trace_tags=trace_tags,
+                trace_metadata=trace_metadata,
+            )
+
+        with root_obs_cm as root_obs:
+            return self._execute_turn(
+                message=message,
+                session_id=session_id,
+                actual_turn_id=actual_turn_id,
+                run_id=run_id,
+                today=today,
+                intent_hint=intent_hint,
+                intent_result=intent_result,
+                defer_confirmation_reminder=defer_confirmation_reminder,
+                state=state,
+                is_resumed=is_resumed,
+                tracer=tracer,
+                owns_tracer=owns_tracer,
+                invoke_config=invoke_config,
+                gate_callbacks=gate_callbacks,
+                root_obs=root_obs,
+            )
+
+    def _execute_turn(
+        self,
+        *,
+        message: str,
+        session_id: str,
+        actual_turn_id: int,
+        run_id: str,
+        today: str | None,
+        intent_hint: str | None,
+        intent_result: dict[str, Any] | None,
+        defer_confirmation_reminder: bool,
+        state: ConversationState,
+        is_resumed: bool,
+        tracer: HelpdeskTraceCallbackHandler,
+        owns_tracer: bool,
+        invoke_config: RunnableConfig,
+        gate_callbacks: Any,
+        root_obs: Any,
+    ) -> dict[str, Any]:
 
         # 1.1. Check for customer data erasure request (BizCare §3.7.a, EV-MEMORY-06, de_tai_03 UC-06)
         erasure_pattern = re.compile(
@@ -547,6 +650,10 @@ class UC03Agent:
                 "Em rất tiếc và hy vọng có cơ hội phục vụ anh/chị lần sau."
             )
             if owns_tracer:
+                update_langfuse_observation(
+                    root_obs,
+                    output={"outcome": "data_erasure", "tool_calls_count": 0},
+                )
                 try:
                     tracer._finalize_and_save(status="success")
                 except Exception as e:
@@ -594,6 +701,10 @@ class UC03Agent:
                 run_id=run_id,
             )
             if owns_tracer:
+                update_langfuse_observation(
+                    root_obs,
+                    output={"outcome": "health_consent", "tool_calls_count": 0},
+                )
                 try:
                     tracer._finalize_and_save(status="success")
                 except Exception as e:
@@ -759,14 +870,31 @@ class UC03Agent:
                         }
                     ],
                 )
-                tracer.record_fast_path(
-                    {
-                        "used": True,
+                fast_path_info = {
+                    "used": True,
+                    "tool": tool_name,
+                    "intent": intent_result.get("primary_intent"),
+                    "confidence": intent_result.get("confidence"),
+                }
+                tracer.record_fast_path(fast_path_info)
+                with langfuse_observation(
+                    "bizcare.uc03.fast_path",
+                    as_type="span",
+                    input={
                         "tool": tool_name,
+                        "args": tool_args,
                         "intent": intent_result.get("primary_intent"),
                         "confidence": intent_result.get("confidence"),
-                    }
-                )
+                    },
+                    metadata={
+                        "workspace_id": self.workspace_id,
+                        "conversation_id": session_id,
+                        "run_id": run_id,
+                        **fast_path_info,
+                    },
+                    trace_callback=invoke_config,
+                ) as fast_obs:
+                    update_langfuse_observation(fast_obs, output=fast_path_info)
 
         run_error: Exception | None = None
         paused_question: str | None = None
@@ -866,6 +994,11 @@ class UC03Agent:
                 messages.append(AIMessage(content=str(final_reply)))
         except Exception as exc:
             run_error = exc
+            update_langfuse_observation(
+                root_obs,
+                level="ERROR",
+                status_message=type(exc).__name__,
+            )
             logger.error(
                 "UC03Agent.run failed during LLM/tool loop: workspace_id=%s session_id=%s run_id=%s error_type=%s",
                 self.workspace_id,
@@ -892,7 +1025,10 @@ class UC03Agent:
 
         # No promise of money or perks (BizCare §6): a reply that promises is replaced as a whole.
         # The turn's tool calls are read back from the messages (ticket trace events + guard input).
-        guarded = guard_reply(final_reply, TurnTools.from_messages(tracer, messages))
+        guarded = guard_reply(
+            final_reply,
+            TurnTools.from_messages(tracer, messages, trace_callback=invoke_config),
+        )
         if guarded != final_reply:
             final_reply = guarded
             if messages and isinstance(messages[-1], AIMessage):
@@ -1043,13 +1179,22 @@ class UC03Agent:
 
         # Finalize and persist trace only when this agent owns the tracer lifecycle
         if owns_tracer:
+            if ungrounded:
+                status = "flagged"
+            elif compaction_info.get("rejected"):
+                status = "degraded"
+            else:
+                status = "success"
+            update_langfuse_observation(
+                root_obs,
+                output={
+                    "status": status,
+                    "tool_calls_count": tool_calls_count,
+                    "primary_intent": saved_state.primary_intent,
+                    "fast_path_used": bool((tracer.fast_path or {}).get("used")),
+                },
+            )
             try:
-                if ungrounded:
-                    status = "flagged"
-                elif compaction_info.get("rejected"):
-                    status = "degraded"
-                else:
-                    status = "success"
                 tracer._finalize_and_save(status=status)
             except Exception as e:
                 logger.warning("Failed to finalize trace: %s", e, exc_info=True)
