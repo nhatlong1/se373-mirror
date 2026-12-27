@@ -72,6 +72,10 @@ services:
       SSE_MAX_CHAT_STREAMS_PER_WORKSPACE: ${SSE_MAX_CHAT_STREAMS_PER_WORKSPACE:-}
       SSE_MAX_CHAT_STREAMS_PER_SESSION: ${SSE_MAX_CHAT_STREAMS_PER_SESSION:-}
 
+      # --- Readiness probes (blank = application default) ---
+      READINESS_PROBE_TIMEOUT_SECONDS: ${READINESS_PROBE_TIMEOUT_SECONDS:-}
+      READINESS_CACHE_TTL_SECONDS: ${READINESS_CACHE_TTL_SECONDS:-}
+
       # --- Hosted infrastructure (required) ---
       QDRANT_URL: ${QDRANT_URL:?set QDRANT_URL in the Portainer stack environment}
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in the Portainer stack environment}
@@ -174,6 +178,8 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      LANGFUSE_RECOVERY_INITIAL_BACKOFF_SECONDS: ${LANGFUSE_RECOVERY_INITIAL_BACKOFF_SECONDS:-}
+      LANGFUSE_RECOVERY_MAX_BACKOFF_SECONDS: ${LANGFUSE_RECOVERY_MAX_BACKOFF_SECONDS:-}
       # Deprecated LangSmith variables removed in favor of Langfuse.
 
     volumes:
