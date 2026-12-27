@@ -306,3 +306,22 @@ def test_orchestrator_caches_default_uc03_agent_and_pending_action_store(monkeyp
         assert created_agents[0].memory is orch.memory
     finally:
         orch.close()
+
+
+def test_all_digit_review_id_survives_checkpoint_redaction(monkeypatch):
+    """A 12-digit hex review_id (rv-<12 digits>) must not be redacted as [CCCD] in checkpoints."""
+    from agents.orchestrator import graph as orch_graph
+    from security.pii_mask import mask_text_local
+
+    all_digit_id = "rv-012345678901"
+    monkeypatch.setattr(orch_graph, "new_review_id", lambda: all_digit_id)
+
+    assert mask_text_local(all_digit_id) == all_digit_id
+
+    orch, _, _ = build(complaint())
+    turn = orch.handle("Hoa MM10131 héo hết rồi, sđt 0393826437", "r-digits")
+    assert turn.review_id == all_digit_id
+
+    decided = orch.decide(all_digit_id, "edit", "Dạ tiệm sẽ đổi bó mới trong hôm nay ạ.")
+    assert decided.status == ReviewStatus.EDITED
+    assert decided.final_reply == "Dạ tiệm sẽ đổi bó mới trong hôm nay ạ."

@@ -497,7 +497,7 @@ _BUSINESS_CODE_RE = re.compile(
     r"(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}"
     r"|CN\d{1,3}"
     r"|(?:GT|BH|SP|DV|DOC)[-_]?[A-Za-z0-9]*\d{2,}"
-    r"|(?:run|call|tc|rev|act|slot|conv|sess|thread|usr)[-_][A-Za-z0-9_-]{3,}"
+    r"|(?:run|call|tc|rev|rv|act|slot|conv|sess|thread|usr)[-_][A-Za-z0-9_-]{3,}"
     r")\b",
     re.IGNORECASE,
 )

@@ -131,7 +131,6 @@ jobs:
           push: false
           build-args: ${{ steps.config.outputs.build_args }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }}-linux-arm64
-          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}-linux-arm64
 
   validate-release-ref:
     if: github.event_name != 'pull_request'
