@@ -37,6 +37,48 @@ logger = logging.getLogger(__name__)
 RETRYABLE_STATUS = {500, 502, 503, 504}
 
 
+@dataclass(frozen=True)
+class _TransportErrorSpec:
+    requires_idempotent: bool
+    error_code: str
+    message: str
+    retry_label: str
+    terminal_label: str
+
+
+_CONNECT_ERROR_SPEC = _TransportErrorSpec(
+    requires_idempotent=False,
+    error_code="API_UNREACHABLE",
+    message="Không kết nối được hệ thống của doanh nghiệp.",
+    retry_label="connect error",
+    terminal_label="unreachable",
+)
+_TIMEOUT_ERROR_SPEC = _TransportErrorSpec(
+    requires_idempotent=True,
+    error_code="API_TIMEOUT",
+    message="Hệ thống của doanh nghiệp phản hồi quá lâu.",
+    retry_label="timeout",
+    terminal_label="timed out",
+)
+_GENERIC_TRANSPORT_ERROR_SPEC = _TransportErrorSpec(
+    requires_idempotent=True,
+    error_code="API_UNREACHABLE",
+    message="Kết nối tới hệ thống của doanh nghiệp bị gián đoạn.",
+    retry_label="transport error",
+    terminal_label="transport failed",
+)
+
+
+def _classify_transport_error(exc: httpx.TransportError) -> _TransportErrorSpec:
+    # Check ConnectError / ConnectTimeout before TimeoutException because
+    # ConnectTimeout subclasses TimeoutException and is safe to retry on writes.
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return _CONNECT_ERROR_SPEC
+    if isinstance(exc, httpx.TimeoutException):
+        return _TIMEOUT_ERROR_SPEC
+    return _GENERIC_TRANSPORT_ERROR_SPEC
+
+
 class SafeNetworkBackend(httpcore.SyncBackend):
     """Sync network backend that validates DNS and pins the validated IP before opening a TCP socket."""
 
@@ -324,6 +366,23 @@ class BusinessApiClient:
             finalized = True
             return result
 
+        def _finalize_error(
+            error_code: str,
+            message: str,
+            exc: Exception,
+            attempt: int,
+            obs: Any | None,
+        ) -> tuple[ApiResponse, dict[str, Any]]:
+            result = _finalize(_failure(error_code, message, exc, attempt), obs)
+            log_extra = {
+                "http_method": method_upper,
+                "http_path": path,
+                "error_code": result.error_code,
+                "attempts": attempt,
+                "latency_ms": result.latency_ms,
+            }
+            return result, log_extra
+
         with langfuse_observation(
             f"business_api.{method_upper}",
             as_type="span",
@@ -338,13 +397,11 @@ class BusinessApiClient:
                     try:
                         resp = self._http.request(method, path, params=params, json=json)
                     except UnsafeUrlError as exc:
-                        result = _finalize(
-                            _failure(
-                                "API_URL_BLOCKED",
-                                "Địa chỉ Business API không được phép truy cập.",
-                                exc,
-                                attempt,
-                            ),
+                        result, log_extra = _finalize_error(
+                            "API_URL_BLOCKED",
+                            "Địa chỉ Business API không được phép truy cập.",
+                            exc,
+                            attempt,
                             obs,
                         )
                         logger.warning(
@@ -353,94 +410,15 @@ class BusinessApiClient:
                             path,
                             type(exc).__name__,
                             result.latency_ms,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
-                        )
-                        return result
-                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                        # Request chưa tới server: retry an toàn kể cả với lời gọi ghi.
-                        if can_retry:
-                            logger.warning(
-                                "Business API connect error on attempt %d/%d (%s %s): %s; retrying",
-                                attempt,
-                                self.max_retries + 1,
-                                method_upper,
-                                path,
-                                type(exc).__name__,
-                            )
-                            self._wait(attempt)
-                            continue
-                        result = _finalize(
-                            _failure(
-                                "API_UNREACHABLE",
-                                "Không kết nối được hệ thống của doanh nghiệp.",
-                                exc,
-                                attempt,
-                            ),
-                            obs,
-                        )
-                        logger.error(
-                            "Business API unreachable after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
-                            attempt,
-                            method_upper,
-                            path,
-                            result.latency_ms,
-                            type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
-                        )
-                        return result
-                    except httpx.TimeoutException as exc:
-                        if can_retry and idempotent:
-                            logger.warning(
-                                "Business API timeout on attempt %d/%d (%s %s): %s; retrying",
-                                attempt,
-                                self.max_retries + 1,
-                                method_upper,
-                                path,
-                                type(exc).__name__,
-                            )
-                            self._wait(attempt)
-                            continue
-                        result = _finalize(
-                            _failure(
-                                "API_TIMEOUT",
-                                "Hệ thống của doanh nghiệp phản hồi quá lâu.",
-                                exc,
-                                attempt,
-                            ),
-                            obs,
-                        )
-                        logger.error(
-                            "Business API timed out after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
-                            attempt,
-                            method_upper,
-                            path,
-                            result.latency_ms,
-                            type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
+                            extra=log_extra,
                         )
                         return result
                     except httpx.TransportError as exc:
-                        if can_retry and idempotent:
+                        spec = _classify_transport_error(exc)
+                        if can_retry and (idempotent or not spec.requires_idempotent):
                             logger.warning(
-                                "Business API transport error on attempt %d/%d (%s %s): %s; retrying",
+                                "Business API %s on attempt %d/%d (%s %s): %s; retrying",
+                                spec.retry_label,
                                 attempt,
                                 self.max_retries + 1,
                                 method_upper,
@@ -449,29 +427,22 @@ class BusinessApiClient:
                             )
                             self._wait(attempt)
                             continue
-                        result = _finalize(
-                            _failure(
-                                "API_UNREACHABLE",
-                                "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn.",
-                                exc,
-                                attempt,
-                            ),
+                        result, log_extra = _finalize_error(
+                            spec.error_code,
+                            spec.message,
+                            exc,
+                            attempt,
                             obs,
                         )
                         logger.error(
-                            "Business API transport failed after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
+                            "Business API %s after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
+                            spec.terminal_label,
                             attempt,
                             method_upper,
                             path,
                             result.latency_ms,
                             type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
+                            extra=log_extra,
                         )
                         return result
 
@@ -614,6 +585,23 @@ class BusinessApiClient:
             finalized = True
             return result
 
+        def _finalize_error(
+            error_code: str,
+            message: str,
+            exc: Exception,
+            attempt: int,
+            obs: Any | None,
+        ) -> tuple[ApiResponse, dict[str, Any]]:
+            result = _finalize(_failure(error_code, message, exc, attempt), obs)
+            log_extra = {
+                "http_method": method_upper,
+                "http_path": path,
+                "error_code": result.error_code,
+                "attempts": attempt,
+                "latency_ms": result.latency_ms,
+            }
+            return result, log_extra
+
         with langfuse_observation(
             f"business_api.{method_upper}",
             as_type="span",
@@ -628,13 +616,11 @@ class BusinessApiClient:
                     try:
                         resp = await async_http.request(method, path, params=params, json=json)
                     except UnsafeUrlError as exc:
-                        result = _finalize(
-                            _failure(
-                                "API_URL_BLOCKED",
-                                "Địa chỉ Business API không được phép truy cập.",
-                                exc,
-                                attempt,
-                            ),
+                        result, log_extra = _finalize_error(
+                            "API_URL_BLOCKED",
+                            "Địa chỉ Business API không được phép truy cập.",
+                            exc,
+                            attempt,
                             obs,
                         )
                         logger.warning(
@@ -643,93 +629,15 @@ class BusinessApiClient:
                             path,
                             type(exc).__name__,
                             result.latency_ms,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
-                        )
-                        return result
-                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                        if can_retry:
-                            logger.warning(
-                                "Business API connect error on attempt %d/%d (%s %s): %s; retrying",
-                                attempt,
-                                self.max_retries + 1,
-                                method_upper,
-                                path,
-                                type(exc).__name__,
-                            )
-                            await self._await_backoff(attempt)
-                            continue
-                        result = _finalize(
-                            _failure(
-                                "API_UNREACHABLE",
-                                "Không kết nối được hệ thống của doanh nghiệp.",
-                                exc,
-                                attempt,
-                            ),
-                            obs,
-                        )
-                        logger.error(
-                            "Business API unreachable after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
-                            attempt,
-                            method_upper,
-                            path,
-                            result.latency_ms,
-                            type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
-                        )
-                        return result
-                    except httpx.TimeoutException as exc:
-                        if can_retry and idempotent:
-                            logger.warning(
-                                "Business API timeout on attempt %d/%d (%s %s): %s; retrying",
-                                attempt,
-                                self.max_retries + 1,
-                                method_upper,
-                                path,
-                                type(exc).__name__,
-                            )
-                            await self._await_backoff(attempt)
-                            continue
-                        result = _finalize(
-                            _failure(
-                                "API_TIMEOUT",
-                                "Hệ thống của doanh nghiệp phản hồi quá lâu.",
-                                exc,
-                                attempt,
-                            ),
-                            obs,
-                        )
-                        logger.error(
-                            "Business API timed out after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
-                            attempt,
-                            method_upper,
-                            path,
-                            result.latency_ms,
-                            type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
+                            extra=log_extra,
                         )
                         return result
                     except httpx.TransportError as exc:
-                        if can_retry and idempotent:
+                        spec = _classify_transport_error(exc)
+                        if can_retry and (idempotent or not spec.requires_idempotent):
                             logger.warning(
-                                "Business API transport error on attempt %d/%d (%s %s): %s; retrying",
+                                "Business API %s on attempt %d/%d (%s %s): %s; retrying",
+                                spec.retry_label,
                                 attempt,
                                 self.max_retries + 1,
                                 method_upper,
@@ -738,29 +646,22 @@ class BusinessApiClient:
                             )
                             await self._await_backoff(attempt)
                             continue
-                        result = _finalize(
-                            _failure(
-                                "API_UNREACHABLE",
-                                "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn.",
-                                exc,
-                                attempt,
-                            ),
+                        result, log_extra = _finalize_error(
+                            spec.error_code,
+                            spec.message,
+                            exc,
+                            attempt,
                             obs,
                         )
                         logger.error(
-                            "Business API transport failed after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
+                            "Business API %s after %d attempt(s) (%s %s, latency_ms=%.1f): %s",
+                            spec.terminal_label,
                             attempt,
                             method_upper,
                             path,
                             result.latency_ms,
                             type(exc).__name__,
-                            extra={
-                                "http_method": method_upper,
-                                "http_path": path,
-                                "error_code": result.error_code,
-                                "attempts": attempt,
-                                "latency_ms": result.latency_ms,
-                            },
+                            extra=log_extra,
                         )
                         return result
 
