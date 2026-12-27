@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -39,6 +40,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from langgraph.utils.runnable import RunnableCallable
 
 from agents.uc01_intent_extraction.classifier import IntentClassifier
 from agents.uc01_intent_extraction.schemas import Intent
@@ -54,6 +56,7 @@ from agents.uc08_reviewer import (
     validate_revision_integrity,
 )
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
+from core.async_utils import acall_maybe_async
 from core.config import ConfigError, contact_phrase, load_agent_config
 from core.logging import langfuse_trace_id_var, trace_id_var, workspace_id_var
 from memory.checkpoint import get_checkpointer
@@ -936,7 +939,12 @@ class BizCareOrchestrator:
             agent.close()
 
     # ------------------------------------------------------------------ graph
-    def _timed(self, name: str, fn: Callable[..., dict[str, Any]]):
+    def _timed(
+        self,
+        name: str,
+        fn: Callable[..., dict[str, Any]],
+        afn: Callable[..., Any] | None = None,
+    ):
         """Wrap a node so its name, latency and outcome go into the turn's node log."""
         accepts_config = supports_kwarg(fn, "config")
 
@@ -979,7 +987,51 @@ class BizCareOrchestrator:
                     entry["error"] = error
                 self._node_log.setdefault(state["run_id"], []).append(entry)
 
-        return run
+        if afn is None:
+            return run
+
+        async_accepts_config = supports_kwarg(afn, "config")
+
+        async def arun(state: TurnState, config: RunnableConfig) -> dict[str, Any]:
+            started = time.perf_counter()
+            status = "success"
+            cb = self._progress_callbacks.get(state["run_id"])
+            label = NODE_STATUS_LABELS.get(name)
+            if cb is not None and label is not None:
+                try:
+                    cb(name, label)
+                except Exception:  # progress emission must never fail a turn
+                    logger.debug("Progress callback failed on node %s", name, exc_info=True)
+            update: dict[str, Any] | None = None
+            error: str | None = None
+            try:
+                update = await (afn(state, config=config) if async_accepts_config else afn(state))
+                return update
+            except GraphBubbleUp:  # interrupt(): the turn waits for staff review
+                status = "paused"
+                raise
+            except Exception as exc:
+                status = "error"
+                error = f"{type(exc).__name__}: {exc}"[:300]
+                raise
+            finally:
+                entry: dict[str, Any] = {
+                    "node": name,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "status": status,
+                }
+                try:
+                    summary = step_summary(name, dict(state), update)
+                except Exception:  # a trace summary must never fail a turn
+                    logger.debug("Step summary failed on node %s", name, exc_info=True)
+                    summary = {}
+                if summary:
+                    entry["summary"] = summary
+                if error:
+                    entry["error"] = error
+                self._node_log.setdefault(state["run_id"], []).append(entry)
+
+        return RunnableCallable(run, afunc=arun, name=name)
 
     def _build(self):
         g = StateGraph(TurnState)
@@ -992,6 +1044,11 @@ class BizCareOrchestrator:
             "uc03": self._uc03,
             "multi_intent": self._multi_intent,
         }
+        async_nodes: dict[str, Callable[..., Any]] = {
+            "uc02": self._auc02,
+            "uc03": self._auc03,
+            "multi_intent": self._amulti_intent,
+        }
         if self.enable_reviewer:
             nodes["uc08_review"] = self._uc08_review
         nodes.update(
@@ -1003,7 +1060,7 @@ class BizCareOrchestrator:
             }
         )
         for name, fn in nodes.items():
-            g.add_node(name, self._timed(name, fn))
+            g.add_node(name, self._timed(name, fn, async_nodes.get(name)))
 
         g.add_edge(START, "load_context")
         g.add_conditional_edges(
@@ -1306,6 +1363,246 @@ class BizCareOrchestrator:
             workspace_id_var.reset(ws_token)
             trace_id_var.reset(trace_token)
 
+    async def ahandle(
+        self,
+        message: str,
+        session_id: str,
+        run_id: str | None = None,
+        on_status: Callable[[str, str], None] | None = None,
+        on_part: Callable[[dict[str, Any]], None] | None = None,
+    ) -> TurnResult:
+        """Async entry point running the LangGraph workflow via ainvoke so uc02/uc03 execute async."""
+        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        trace_token = trace_id_var.set(run_id)
+        ws_token = workspace_id_var.set(self.workspace_id)
+        lf_trace_token: Any | None = None
+        try:
+            started = time.perf_counter()
+            tokens = TokenUsageCounter()
+            config = self._traced_config(session_id, run_id, extra_callbacks=[tokens], phase="turn")
+            config_meta = config.get("metadata") if isinstance(config, Mapping) else None
+            lf_trace_id = config_meta.get("langfuse_trace_id") if isinstance(config_meta, Mapping) else None
+            if isinstance(lf_trace_id, str) and lf_trace_id.strip():
+                lf_trace_token = langfuse_trace_id_var.set(lf_trace_id.strip())
+            is_resumed = await asyncio.to_thread(self.memory.has_state, session_id)
+            self._inputs[run_id] = {"message": message, "history": []}
+            if on_status is not None:
+                self._progress_callbacks[run_id] = on_status
+            if on_part is not None:
+                self._part_callbacks[run_id] = on_part
+            obs_metadata = {
+                "workspace_id": self.workspace_id,
+                "conversation_id": session_id,
+                "run_id": run_id,
+                "phase": "turn",
+            }
+            trace_tags = list(config.get("tags") or []) if isinstance(config, Mapping) else []
+            trace_metadata = dict(config_meta) if isinstance(config_meta, Mapping) else dict(obs_metadata)
+            turn_input = {
+                "workspace_id": self.workspace_id,
+                "session_id": session_id,
+                "run_id": run_id,
+                "message": sanitize_text(message),
+            }
+            state: TurnState
+            paused = False
+            details: dict[str, Any] = {}
+            reply = ""
+            history_turns = 0
+            routing: list[dict[str, Any]] = []
+            uc01_trace: list[dict[str, Any]] = []
+            nodes: list[dict[str, Any]] = []
+            try:
+                with langfuse_observation(
+                    "bizcare.turn",
+                    as_type="span",
+                    input=turn_input,
+                    metadata=obs_metadata,
+                    trace_callback=config,
+                    trace_name="bizcare.turn",
+                    trace_session_id=session_id,
+                    trace_tags=trace_tags,
+                    trace_metadata=trace_metadata,
+                    trace_input=turn_input,
+                ) as root_obs:
+                    try:
+                        state = await self.graph.ainvoke(
+                            {
+                                "workspace_id": self.workspace_id,
+                                "session_id": session_id,
+                                "run_id": run_id,
+                                "message_masked": sanitize_text(message),
+                            },
+                            config,
+                            durability="sync",
+                        )
+                    except Exception as exc:
+                        self._progress_callbacks.pop(run_id, None)
+                        self._part_callbacks.pop(run_id, None)
+                        run_inputs = self._inputs.pop(run_id, {})
+                        history_turns = len(run_inputs.get("history") or [])
+                        routing = list(run_inputs.get("routing") or [])
+                        uc01_trace = list(run_inputs.get("uc01_trace") or [])
+                        nodes = self._node_log.pop(run_id, [])
+                        raw_err = str(exc) or type(exc).__name__
+                        masked_err_val = sanitize_trace_payload(raw_err, workspace_id=self.workspace_id)
+                        masked_err = masked_err_val if isinstance(masked_err_val, str) else str(masked_err_val)
+                        trace_status, trace_error = _workflow_status_and_error(
+                            {},
+                            {},
+                            {},
+                            nodes,
+                            paused=False,
+                            error=masked_err,
+                        )
+                        err_output: dict[str, Any] = {
+                            "reply": "",
+                            "handler": "",
+                            "intent": None,
+                            "status": trace_status.value,
+                            "error": trace_error,
+                            "review_status": None,
+                        }
+                        err_meta_extra: dict[str, Any] = {
+                            "handler": "",
+                            "status": trace_status.value,
+                            "review_status": None,
+                            "error": trace_error,
+                        }
+                        update_langfuse_observation(
+                            root_obs,
+                            output=err_output,
+                            metadata={**obs_metadata, **err_meta_extra},
+                            level="ERROR",
+                            status_message=trace_error or type(exc).__name__,
+                        )
+                        update_langfuse_trace(
+                            root_obs,
+                            output=err_output,
+                            metadata={**trace_metadata, **err_meta_extra},
+                        )
+                        self._write_trace(
+                            workflow_trace(
+                                self.workspace_id,
+                                session_id,
+                                run_id,
+                                message,
+                                {},
+                                paused=False,
+                                reply="",
+                                latency_ms=round((time.perf_counter() - started) * 1000),
+                                nodes=nodes,
+                                token_usage=tokens.as_dict(),
+                                history_turns=history_turns,
+                                routing=routing,
+                                uc01_trace=uc01_trace,
+                                error=masked_err,
+                            )
+                        )
+                        raise
+
+                    self._progress_callbacks.pop(run_id, None)
+                    self._part_callbacks.pop(run_id, None)
+                    run_inputs = self._inputs.pop(run_id, {})
+                    history_turns = len(run_inputs.get("history") or [])
+                    routing = list(run_inputs.get("routing") or [])
+                    uc01_trace = list(run_inputs.get("uc01_trace") or [])
+                    nodes = self._node_log.pop(run_id, [])
+
+                    paused = await self._ais_paused(config)
+                    details = state.get("details") or {}
+                    reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
+                    intent_dict = dict(state.get("intent") or {})
+                    intent_dict["entities"] = {k: v for k, v in (intent_dict.get("entities") or {}).items() if v}
+                    trace_status, trace_error = _workflow_status_and_error(
+                        state,
+                        details,
+                        intent_dict,
+                        nodes,
+                        paused=paused,
+                    )
+                    review_status = ReviewStatus.PENDING.value if paused else None
+                    masked_reply_val = sanitize_trace_payload(reply, workspace_id=self.workspace_id) if reply else ""
+                    masked_reply = masked_reply_val if isinstance(masked_reply_val, str) else str(masked_reply_val)
+                    masked_error: str | None = None
+                    if trace_error is not None:
+                        masked_error_val = sanitize_trace_payload(trace_error, workspace_id=self.workspace_id)
+                        masked_error = masked_error_val if isinstance(masked_error_val, str) else str(masked_error_val)
+                    obs_level = _trace_status_to_langfuse_level(trace_status)
+                    status_message = masked_error or (trace_status.value if obs_level is not None else None)
+                    turn_output: dict[str, Any] = {
+                        "reply": masked_reply,
+                        "handler": state.get("handler", ""),
+                        "intent": state.get("intent"),
+                        "status": trace_status.value,
+                        "error": masked_error,
+                        "review_status": review_status,
+                    }
+                    final_meta_extra: dict[str, Any] = {
+                        "handler": state.get("handler", ""),
+                        "status": trace_status.value,
+                        "review_status": review_status,
+                    }
+                    if masked_error is not None:
+                        final_meta_extra["error"] = masked_error
+                    update_langfuse_observation(
+                        root_obs,
+                        output=turn_output,
+                        metadata={**obs_metadata, **final_meta_extra},
+                        level=obs_level,
+                        status_message=status_message,
+                    )
+                    update_langfuse_trace(
+                        root_obs,
+                        output=turn_output,
+                        metadata={**trace_metadata, **final_meta_extra},
+                    )
+            finally:
+                self._progress_callbacks.pop(run_id, None)
+                self._part_callbacks.pop(run_id, None)
+                self._inputs.pop(run_id, None)
+                self._node_log.pop(run_id, None)
+            self._write_trace(
+                workflow_trace(
+                    self.workspace_id,
+                    session_id,
+                    run_id,
+                    message,
+                    state,
+                    paused=paused,
+                    reply=reply,
+                    latency_ms=round((time.perf_counter() - started) * 1000),
+                    nodes=nodes,
+                    token_usage=tokens.as_dict(),
+                    history_turns=history_turns,
+                    routing=routing,
+                    uc01_trace=uc01_trace,
+                )
+            )
+            citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
+            awaiting_confirmation = (
+                False if (paused or state.get("agent_halted")) else bool(details.get("awaiting_confirmation"))
+            )
+            confirmation_actions = list(CONFIRMATION_ACTION_LABELS) if awaiting_confirmation else []
+            return TurnResult(
+                reply=reply,
+                run_id=run_id,
+                handler=state.get("handler", ""),
+                intent=state.get("intent"),
+                review_status=ReviewStatus.PENDING.value if paused else None,
+                review_id=state.get("review_id"),
+                tool_calls_count=int(details.get("tool_calls_count", 0)),
+                is_resumed=is_resumed,
+                citations=citations,
+                awaiting_confirmation=awaiting_confirmation,
+                confirmation_actions=confirmation_actions,
+            )
+        finally:
+            if lf_trace_token is not None:
+                langfuse_trace_id_var.reset(lf_trace_token)
+            workspace_id_var.reset(ws_token)
+            trace_id_var.reset(trace_token)
+
     def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
         """Staff settle a pending turn: approve | edit | reject. The graph resumes from the await_review node."""
         review = self.reviews.get(review_id)
@@ -1500,6 +1797,10 @@ class BizCareOrchestrator:
 
     def _is_paused(self, config: RunnableConfig) -> bool:
         snapshot = self.graph.get_state(config)
+        return any(task.interrupts for task in snapshot.tasks)
+
+    async def _ais_paused(self, config: RunnableConfig) -> bool:
+        snapshot = await self.graph.aget_state(config)
         return any(task.interrupts for task in snapshot.tasks)
 
     # ------------------------------------------------------------------ nodes
@@ -1882,6 +2183,36 @@ class BizCareOrchestrator:
             "details": details,
         }
 
+    async def _auc02(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
+        inp = self._input(state)
+        child_config = propagate_config(config)
+        aanswer_fn = getattr(self.faq, "aanswer", None)
+        target_fn = aanswer_fn if aanswer_fn is not None else self.faq.answer
+        faq_kwargs: dict[str, Any] = {}
+        if child_config is not None and supports_kwarg(target_fn, "config"):
+            faq_kwargs["config"] = child_config
+        ans = await acall_maybe_async(
+            aanswer_fn,
+            self.faq.answer,
+            inp["message"],
+            self.workspace_id,
+            inp["history"],
+            **faq_kwargs,
+        )
+        details: dict[str, Any] = {
+            "citations": ans.citations,
+            "uc02_available": ans.available,
+            "rag": ans.meta,
+        }
+        reply = ans.reply
+        self._mark_pending_confirmation(state, details)
+        await asyncio.to_thread(self._remember_turn, state, reply)
+        return {
+            "handler": "uc02",
+            "draft": reply,
+            "details": details,
+        }
+
     def _uc03(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         intent = state.get("intent")
         follow_up = self._ticket_follow_up(state)
@@ -1987,6 +2318,119 @@ class BizCareOrchestrator:
         if config is not None and supports_kwarg(self.faq.answer, "config"):
             faq_kwargs["config"] = config
         return self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
+
+    async def _acatalog_answer(self, state: TurnState, *, config: RunnableConfig | None = None) -> FaqAnswer:
+        inp = self._input(state)
+        aanswer_fn = getattr(self.faq, "aanswer", None)
+        target_fn = aanswer_fn if aanswer_fn is not None else self.faq.answer
+        faq_kwargs: dict[str, Any] = {}
+        if config is not None and supports_kwarg(target_fn, "config"):
+            faq_kwargs["config"] = config
+        return await acall_maybe_async(
+            aanswer_fn,
+            self.faq.answer,
+            inp["message"],
+            self.workspace_id,
+            inp["history"],
+            **faq_kwargs,
+        )
+
+    async def _auc03(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
+        intent = state.get("intent")
+        follow_up = self._ticket_follow_up(state)
+        catalog = frozenset() if follow_up else self._catalog(state)
+        only_catalog = _only_catalog(intent, catalog)
+        skipped = [] if follow_up else _skipped_steps(state.get("plan"))
+        loaded_state = await asyncio.to_thread(self.memory.load_state, state["session_id"])
+        verified = _verified_entities(loaded_state.verified_info)
+        hint = intent_hint(intent, verified=verified)
+        intent_result = intent
+        if follow_up:
+            offer_parts: list[str] = [p for p in str(state.get("ticket_offer") or "").split(",")]
+            what = _request_names(offer_parts)
+            hint, intent_result = TICKET_OFFER_HINT.format(what=what), None
+        elif skipped:
+            what = _request_names([str(s.get("intent") or "") for s in skipped])
+            hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
+        if catalog and not only_catalog:
+            hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
+        child_config = propagate_config(config)
+        try:
+            agent = await asyncio.to_thread(self._get_uc03_agent)
+            arun_fn = getattr(agent, "arun", None)
+            target_fn = arun_fn if arun_fn is not None else agent.run
+            run_kwargs: dict[str, Any] = {}
+            if child_config is not None and supports_kwarg(target_fn, "config"):
+                run_kwargs["config"] = child_config
+            out = await acall_maybe_async(
+                arun_fn,
+                agent.run,
+                message=self._input(state)["message"],
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                intent_hint=hint,
+                intent_result=intent_result,
+                defer_confirmation_reminder=True,
+                **run_kwargs,
+            )
+        except WorkspaceUnavailable as exc:
+            logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+            reply = self._maintenance_reply()
+            await asyncio.to_thread(self._remember_turn, state, reply)
+            return {
+                "handler": "uc03",
+                "draft": reply,
+                "details": {
+                    "tool_calls_count": 0,
+                    "tool_outputs": [],
+                    "workspace_unavailable": True,
+                },
+            }
+        after_state = await asyncio.to_thread(self.memory.load_state, state["session_id"])
+        awaiting = bool((after_state.next_step or "").startswith("awaiting_confirmation"))
+        reply = str(out.get("reply") or "")
+        details: dict[str, Any] = {
+            "tool_calls_count": out.get("tool_calls_count", 0),
+            "tool_outputs": out.get("tool_outputs") or [],
+            "verified_info": _sanitize_verified_info_for_details(out.get("verified_info")),
+            "ungrounded_facts": out.get("ungrounded_facts") or [],
+            "awaiting_confirmation": awaiting,
+            "fast_path": out.get("fast_path") or {},
+            "compaction": mask_payload_local(out.get("compaction") or {}, workspace_id=self.workspace_id),
+        }
+        if out.get("pending_confirmation_reminder"):
+            details["append_confirmation_reminder"] = True
+        if follow_up:
+            offered = (state.get("ticket_offer") or "").split(",")
+            details["unsupported"] = {"ticket_follow_up": True, "requests": offered}
+        elif skipped:
+            draft = "\n\n".join(p.strip() for p in (reply, self._after_uc03(reply, skipped)) if p and p.strip())
+            if draft != reply:
+                await asyncio.to_thread(self._replace_reply, state, reply, draft)
+                reply = draft
+            offer = _offer_value(skipped)
+            if not awaiting:
+                await asyncio.to_thread(self._offer_ticket, state, offer)
+            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
+        answered_from_memory = (
+            not out.get("tool_outputs")
+            and bool(self._input(state).get("history"))
+            and bool(reply.strip())
+            and not any(
+                phrase in reply.lower() for phrase in ("chưa có thông tin", "không có thông tin", "không tìm thấy")
+            )
+        )
+        if not catalog or awaiting or _found_items(out.get("tool_outputs")) or answered_from_memory:
+            return {"handler": "uc03", "draft": reply, "details": details}
+
+        ans = await self._acatalog_answer(state, config=child_config)
+        if only_catalog:
+            await asyncio.to_thread(self._replace_reply, state, reply, ans.reply)
+            return {"handler": "uc02", "draft": ans.reply, "details": self._kb_details(ans)}
+        draft = "\n\n".join(p.strip() for p in (reply, ans.reply) if p and p.strip())
+        if draft != reply:
+            await asyncio.to_thread(self._replace_reply, state, reply, draft)
+        return {"handler": "uc03", "draft": draft, "details": {**details, **self._kb_details(ans)}}
 
     @staticmethod
     def _kb_details(ans: FaqAnswer) -> dict[str, Any]:
@@ -2351,6 +2795,291 @@ class BizCareOrchestrator:
         else:
             self._mark_pending_confirmation(state, details)
             self._remember_turn(state, draft, ticket_offer=offer)
+
+        handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
+        return {"handler": handler, "draft": draft, "details": details}
+
+    async def _amulti_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
+        """Async version of _multi_intent calling uc02/uc03 async entry points sequentially in plan order."""
+        inp = self._input(state)
+        child_config = propagate_config(config)
+        intent = state.get("intent") or {}
+        plan = state.get("plan") or []
+        catalog = self._catalog(state)
+        groups = _group_plan(plan, catalog)
+        has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
+        loaded_state = await asyncio.to_thread(self.memory.load_state, state["session_id"])
+        verified = _verified_entities(loaded_state.verified_info)
+
+        part_cb = self._part_callbacks.get(state["run_id"])
+        review_triggers = self._review_triggers() if part_cb is not None else None
+        partial_suppressed = bool(review_reason(intent, triggers=review_triggers)) if part_cb is not None else True
+        emitted_part_index = 0
+
+        async def emit_part(
+            text: str,
+            *,
+            handler_label: str,
+            citations: list[dict[str, Any]] | None = None,
+            rag_chunks: list[Any] | None = None,
+            tool_outputs: list[Any] | None = None,
+            verified_info: dict[str, Any] | None = None,
+            ungrounded_facts: list[str] | None = None,
+            awaiting_confirmation: bool = False,
+            no_info: bool = False,
+        ) -> None:
+            nonlocal emitted_part_index
+            cleaned = (text or "").strip()
+            if part_cb is None or partial_suppressed or not cleaned:
+                return
+            passed = await asyncio.to_thread(
+                self._branch_passes_partial_gate,
+                state,
+                cleaned,
+                intent=intent,
+                review_triggers=review_triggers,
+                rag_chunks=rag_chunks,
+                tool_outputs=tool_outputs,
+                verified_info=verified_info,
+                ungrounded_facts=ungrounded_facts,
+                awaiting_confirmation=awaiting_confirmation,
+                no_info=no_info,
+                config=child_config,
+            )
+            if not passed:
+                return
+            payload: dict[str, Any] = {
+                "index": emitted_part_index,
+                "handler": handler_label,
+                "text": cleaned,
+                "citations": list(citations or []),
+            }
+            emitted_part_index += 1
+            try:
+                part_cb(payload)
+            except Exception:  # partial emission must never fail a turn
+                logger.debug("Partial callback failed for handler %s", handler_label, exc_info=True)
+
+        parts: list[str] = []
+        details: dict[str, Any] = {}
+        groups_executed: list[str] = []
+        uc02_ran = False
+        uc03_ran = False
+        uc03_degraded = False
+        uc03_raw_reply = ""
+        deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
+        skipped_all: list[dict[str, Any]] = []
+
+        for idx, (group, steps) in enumerate(groups):
+            if group == GROUP_CHITCHAT:
+                chitchat_reply = self._short_chitchat(is_first=(idx == 0))
+                parts.append(chitchat_reply)
+                groups_executed.append(GROUP_CHITCHAT)
+                await emit_part(chitchat_reply, handler_label="uc01")
+                continue
+
+            if group == GROUP_UC02:
+                self._emit_progress(state["run_id"], "uc02")
+                aanswer_fn = getattr(self.faq, "aanswer", None)
+                target_fn = aanswer_fn if aanswer_fn is not None else self.faq.answer
+                faq_kwargs: dict[str, Any] = {}
+                if child_config is not None and supports_kwarg(target_fn, "config"):
+                    faq_kwargs["config"] = child_config
+                ans = await acall_maybe_async(
+                    aanswer_fn,
+                    self.faq.answer,
+                    inp["message"],
+                    self.workspace_id,
+                    inp["history"],
+                    **faq_kwargs,
+                )
+                if ans.reply:
+                    parts.append(ans.reply)
+                details["citations"] = ans.citations
+                details["uc02_available"] = ans.available
+                details["rag"] = ans.meta
+                uc02_ran = True
+                groups_executed.append(GROUP_UC02)
+                if ans.reply:
+                    await emit_part(
+                        ans.reply,
+                        handler_label="uc02",
+                        citations=ans.citations,
+                        rag_chunks=_rag_evidence({"rag": ans.meta, "citations": ans.citations}),
+                        no_info=bool((ans.meta or {}).get("no_info", False)),
+                    )
+                continue
+
+            skipped_steps = _skipped_steps(steps)
+            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
+            skipped_all.extend(skipped_steps)
+
+            ready_steps: list[dict[str, Any]] = []
+            blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
+            for s in supported_steps:
+                missing = _effective_missing(s, verified)
+                if missing:
+                    blocked_steps.append((s, missing))
+                else:
+                    ready_steps.append(s)
+            moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
+            only_moved = bool(moved) and len(moved) == len(supported_steps)
+
+            if ready_steps:
+                self._emit_progress(state["run_id"], "uc03")
+                first_blocked = blocked_steps[0] if blocked_steps else None
+                blocked_obj = first_blocked[0] if first_blocked is not None else None
+                active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
+                scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
+                hint = _multi_uc03_hint(
+                    scoped,
+                    has_uc02=has_uc02,
+                    has_ready=True,
+                    blocked_step=first_blocked,
+                    catalog=bool(moved) and not only_moved,
+                )
+                if skipped_steps:
+                    what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
+                    hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
+                try:
+                    agent = await asyncio.to_thread(self._get_uc03_agent)
+                    arun_fn = getattr(agent, "arun", None)
+                    target_fn = arun_fn if arun_fn is not None else agent.run
+                    run_kwargs: dict[str, Any] = {}
+                    if child_config is not None and supports_kwarg(target_fn, "config"):
+                        run_kwargs["config"] = child_config
+                    out = await acall_maybe_async(
+                        arun_fn,
+                        agent.run,
+                        message=inp["message"],
+                        session_id=state["session_id"],
+                        run_id=state["run_id"],
+                        intent_hint=hint,
+                        intent_result=scoped,
+                        defer_confirmation_reminder=True,
+                        **run_kwargs,
+                    )
+                except WorkspaceUnavailable as exc:
+                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+                    degraded_parts: list[str] = []
+                    unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
+                    if unsupported:
+                        skipped_text = self._skipped_reply(unsupported)
+                        parts.append(skipped_text)
+                        degraded_parts.append(skipped_text)
+                    maintenance_text = self._maintenance_reply()
+                    parts.append(maintenance_text)
+                    degraded_parts.append(maintenance_text)
+                    details.update(
+                        {
+                            "tool_calls_count": 0,
+                            "tool_outputs": [],
+                            "workspace_unavailable": True,
+                        }
+                    )
+                    uc03_degraded = True
+                    await emit_part(_join_multi_parts(degraded_parts), handler_label="uc03")
+                else:
+                    uc03_raw_reply = str(out.get("reply") or "")
+                    kept_uc03_reply = bool(uc03_raw_reply)
+                    if uc03_raw_reply:
+                        parts.append(uc03_raw_reply)
+                    after_state = await asyncio.to_thread(self.memory.load_state, state["session_id"])
+                    awaiting = bool((after_state.next_step or "").startswith("awaiting_confirmation"))
+                    details.update(
+                        {
+                            "tool_calls_count": out.get("tool_calls_count", 0),
+                            "tool_outputs": out.get("tool_outputs") or [],
+                            "verified_info": _sanitize_verified_info_for_details(out.get("verified_info")),
+                            "ungrounded_facts": out.get("ungrounded_facts") or [],
+                            "awaiting_confirmation": awaiting,
+                            "fast_path": out.get("fast_path") or {},
+                            "compaction": mask_payload_local(
+                                out.get("compaction") or {}, workspace_id=self.workspace_id
+                            ),
+                        }
+                    )
+                    if out.get("pending_confirmation_reminder"):
+                        details["append_confirmation_reminder"] = True
+                    uc03_ran = True
+                    groups_executed.append(GROUP_UC03)
+                    fallback_ans: FaqAnswer | None = None
+                    if moved and not awaiting and not _found_items(out.get("tool_outputs")):
+                        if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
+                            parts.pop()
+                            kept_uc03_reply = False
+                        if not has_uc02:
+                            self._emit_progress(state["run_id"], "uc02")
+                            fallback_ans = await self._acatalog_answer(state, config=child_config)
+                            if fallback_ans.reply:
+                                parts.append(fallback_ans.reply)
+                            details.update(self._kb_details(fallback_ans))
+                            uc02_ran = True
+                            groups_executed.append(GROUP_UC02)
+                    after_uc03_text = ""
+                    if skipped_steps:
+                        after_uc03_text = self._after_uc03(uc03_raw_reply, skipped_steps)
+                        parts.append(after_uc03_text)
+
+                    if kept_uc03_reply:
+                        uc03_part_text = _join_multi_parts(
+                            [p for p in (uc03_raw_reply, after_uc03_text if fallback_ans is None else "") if p]
+                        )
+                        await emit_part(
+                            uc03_part_text,
+                            handler_label="uc03",
+                            tool_outputs=details.get("tool_outputs") or [],
+                            verified_info=details.get("verified_info") or {},
+                            ungrounded_facts=details.get("ungrounded_facts") or [],
+                            awaiting_confirmation=awaiting,
+                        )
+                    if fallback_ans is not None and fallback_ans.reply:
+                        fallback_part_text = _join_multi_parts([p for p in (fallback_ans.reply, after_uc03_text) if p])
+                        await emit_part(
+                            fallback_part_text,
+                            handler_label="uc02",
+                            citations=fallback_ans.citations,
+                            rag_chunks=_rag_evidence({"rag": fallback_ans.meta, "citations": fallback_ans.citations}),
+                            no_info=bool((fallback_ans.meta or {}).get("no_info", False)),
+                        )
+                    elif not kept_uc03_reply and after_uc03_text:
+                        await emit_part(after_uc03_text, handler_label="uc01")
+            else:
+                if skipped_steps:
+                    skipped_text = self._skipped_reply(skipped_steps)
+                    parts.append(skipped_text)
+                    await emit_part(skipped_text, handler_label="uc01")
+                if blocked_steps and deferred_clarify is None:
+                    deferred_clarify = blocked_steps[0]
+
+        if deferred_clarify is not None:
+            step, missing = deferred_clarify
+            parts.append(
+                _clarify_question(
+                    step,
+                    missing,
+                    profile=inp.get("profile"),
+                    invalid_fields=inp.get("invalid_fields"),
+                )
+            )
+
+        draft = _join_multi_parts(parts)
+        details["groups_executed"] = groups_executed
+        offer = _offer_value(skipped_all) if skipped_all else None
+        awaiting = bool(details.get("awaiting_confirmation"))
+        if offer:
+            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
+            if any(s.get("reason") == META_DOWN for s in skipped_all):
+                details["workspace_unavailable"] = True
+
+        if uc03_ran:
+            if draft != uc03_raw_reply:
+                await asyncio.to_thread(self._replace_reply, state, uc03_raw_reply, draft)
+            if offer and not awaiting:
+                await asyncio.to_thread(self._offer_ticket, state, offer)
+        else:
+            self._mark_pending_confirmation(state, details)
+            await asyncio.to_thread(self._remember_turn, state, draft, ticket_offer=offer)
 
         handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
         return {"handler": handler, "draft": draft, "details": details}

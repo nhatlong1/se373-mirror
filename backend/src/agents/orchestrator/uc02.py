@@ -23,6 +23,7 @@ outside the knowledge base) instead of letting the LLM make up a policy.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import os
@@ -32,6 +33,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
+from core.async_utils import acall_maybe_async
 from observability.middleware import supports_kwarg
 from services.knowledge.citation import CitationVerifier, dedupe_citations
 
@@ -108,31 +110,13 @@ class FaqAnswerer:
     def available(self) -> bool:
         return self._factory is not None
 
-    def answer(
+    def _build_answer(
         self,
-        question: str,
-        workspace_id: str,
-        history: list[str],
-        *,
-        config: RunnableConfig | None = None,
+        out: dict[str, Any],
+        source_urls: dict[str, str],
+        show_quote_map: dict[str, bool],
     ) -> FaqAnswer:
-        if self._factory is None:
-            return FaqAnswer(NO_INFO_REPLY)
-        try:
-            agent = self._factory(workspace_id, None, self._llm)
-            if config is not None and supports_kwarg(agent.answer, "config"):
-                out = agent.answer(question, history, config=config)
-            else:
-                out = agent.answer(question, history)
-        except Exception as exc:  # lỗi kho tri thức không được làm hỏng lượt chat
-            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc, exc_info=True)
-            return FaqAnswer(
-                NO_INFO_REPLY,
-                available=True,
-                meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
-            )
         citations = list(out.get("citations") or [])
-        source_urls, show_quote_map = _resolve_citation_settings(workspace_id) if citations else ({}, {})
         enriched_citations = dedupe_citations(citations, source_urls, show_quote_map) if citations else []
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
@@ -188,3 +172,61 @@ class FaqAnswerer:
             available=True,
             meta=meta,
         )
+
+    def answer(
+        self,
+        question: str,
+        workspace_id: str,
+        history: list[str],
+        *,
+        config: RunnableConfig | None = None,
+    ) -> FaqAnswer:
+        if self._factory is None:
+            return FaqAnswer(NO_INFO_REPLY)
+        try:
+            agent = self._factory(workspace_id, None, self._llm)
+            if config is not None and supports_kwarg(agent.answer, "config"):
+                out = agent.answer(question, history, config=config)
+            else:
+                out = agent.answer(question, history)
+        except Exception as exc:  # lỗi kho tri thức không được làm hỏng lượt chat
+            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc, exc_info=True)
+            return FaqAnswer(
+                NO_INFO_REPLY,
+                available=True,
+                meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
+            )
+        citations = list(out.get("citations") or [])
+        source_urls, show_quote_map = _resolve_citation_settings(workspace_id) if citations else ({}, {})
+        return self._build_answer(out, source_urls, show_quote_map)
+
+    async def aanswer(
+        self,
+        question: str,
+        workspace_id: str,
+        history: list[str],
+        *,
+        config: RunnableConfig | None = None,
+    ) -> FaqAnswer:
+        if self._factory is None:
+            return FaqAnswer(NO_INFO_REPLY)
+        try:
+            agent = await asyncio.to_thread(self._factory, workspace_id, None, self._llm)
+            aanswer_fn = getattr(agent, "aanswer", None)
+            target_fn = aanswer_fn if aanswer_fn is not None else agent.answer
+            if config is not None and supports_kwarg(target_fn, "config"):
+                out = await acall_maybe_async(aanswer_fn, agent.answer, question, history, config=config)
+            else:
+                out = await acall_maybe_async(aanswer_fn, agent.answer, question, history)
+        except Exception as exc:  # lỗi kho tri thức không được làm hỏng lượt chat
+            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc, exc_info=True)
+            return FaqAnswer(
+                NO_INFO_REPLY,
+                available=True,
+                meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
+            )
+        citations = list(out.get("citations") or [])
+        source_urls, show_quote_map = (
+            await asyncio.to_thread(_resolve_citation_settings, workspace_id) if citations else ({}, {})
+        )
+        return self._build_answer(out, source_urls, show_quote_map)

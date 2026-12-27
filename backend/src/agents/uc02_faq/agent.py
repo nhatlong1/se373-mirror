@@ -19,12 +19,14 @@ Contract shared by the app (orchestrator/uc02.py, UC02_AGENT variable) and evals
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import re
 import threading
 import time
 import weakref
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import lru_cache
@@ -40,6 +42,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import ConfigDict, Field, ValidationError
 
+from core.async_utils import acall_maybe_async, ainvoke_runnable, run_coro_sync
 from core.base_schema import BaseSchema
 from core.config import UC02_TOOL_NAMES, current_date, load_agent_config, load_brand_voice
 from core.llm import build_chat_model
@@ -780,6 +783,7 @@ class FaqAgent:
         self.max_read_quota = MAX_READ_QUOTA
         self.max_table_queries = MAX_TABLE_QUERIES
         self.max_tool_steps = MAX_TOOL_STEPS
+        self.max_tool_concurrency = 5
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
 
@@ -1522,6 +1526,50 @@ class FaqAgent:
             logger.warning("UC-02 LLM call failed (%s), retrying once", exc, exc_info=True)
             return invoke_fn()
 
+    async def _ainvoke_with_retry(self, invoke_fn: Callable[[], Awaitable[Any]]) -> Any:
+        """Async variant of _invoke_with_retry: retry one transient LLM failure before propagating."""
+        try:
+            return await invoke_fn()
+        except Exception as exc:
+            logger.warning("UC-02 async LLM call failed (%s), retrying once", exc, exc_info=True)
+            return await invoke_fn()
+
+    async def _apreseed_round1(
+        self,
+        question: str,
+        pool: _EvidencePool,
+        *,
+        record_round: bool,
+        trace_callback: Any = None,
+    ) -> None:
+        """Async deterministic Round-1 hybrid search pre-seed into `pool`."""
+        pool.preseeded = True
+        if record_round:
+            pool.record_query(question)
+        aquery = getattr(self.retriever, "aquery", None)
+        use_async = inspect.iscoroutinefunction(aquery)
+        target_fn = aquery if use_async else self.retriever.query
+        retriever_kwargs: dict[str, Any] = {}
+        if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
+            retriever_kwargs["trace_callback"] = trace_callback
+        try:
+            result = await acall_maybe_async(
+                aquery,
+                self.retriever.query,
+                workspace_id=self.namespace,
+                query_text=question,
+                top_k=self.top_k,
+                relevance_threshold=self.relevance_threshold,
+                coalesce=self.coalesce,
+                max_chunks_per_doc=self.max_chunks_per_doc,
+                **retriever_kwargs,
+            )
+        except Exception as exc:  # pre-seed failure must not crash the turn
+            logger.warning("UC-02 Round-1 pre-seed failed ws=%s: %s", self.namespace, exc, exc_info=True)
+            return
+        if result.status != QueryStatus.INSUFFICIENT_KNOWLEDGE and result.chunks:
+            pool.add_chunks(result.chunks)
+
     def _preseed_round1(
         self,
         question: str,
@@ -1652,7 +1700,592 @@ class FaqAgent:
             )
             return outcome, done
 
-    def _gather_evidence(
+    async def _aexecute_read_segment(
+        self,
+        segment: list[tuple[int, dict[str, Any]]],
+        pool: _EvidencePool,
+        *,
+        step: int,
+        enabled_tools: tuple[str, ...],
+        trace_callback: Any,
+        semaphore: asyncio.Semaphore,
+    ) -> list[tuple[str, str, _ToolOutcome]]:
+        """Execute a contiguous read-only tool segment concurrently with deterministic in-order pool commit."""
+        reserved_search = pool.retrieval_rounds
+        reserved_list = pool.list_documents_calls
+        reserved_list_keys = set(pool.seen_list_calls)
+        reserved_read = pool.read_chunks_used
+        reserved_table = len(pool.table_queries)
+        reserved_table_keys = set(pool.seen_table_calls)
+
+        planned: list[dict[str, Any]] = []
+        scheduled_indices: list[int] = []
+
+        # Phase 1: In-order validation, quota admission, and duplicate filtering.
+        for idx, call in segment:
+            tool_name = str(call.get("name") or "")
+            call_id = str(call.get("id") or f"call_{step}_{idx}")
+            raw_args = call.get("args")
+            entry: dict[str, Any] = {
+                "call_id": call_id,
+                "tool_name": tool_name,
+                "raw_args": raw_args,
+                "kind": "immediate",
+                "t0": time.perf_counter(),
+            }
+
+            if tool_name in UC02_TOOL_NAMES and tool_name not in enabled_tools:
+                entry["outcome"] = _ToolOutcome(
+                    observation=f"Tool '{tool_name}' is disabled for this workspace.",
+                    unproductive=True,
+                    status="error",
+                    error=f"Tool '{tool_name}' is disabled for this workspace.",
+                    metadata={"budget_skipped": False, "unproductive": True, "error_type": "tool_disabled"},
+                )
+            elif tool_name == "search_kb":
+                remaining_before = max(0, self.max_retrieval_rounds - reserved_search)
+                if remaining_before <= 0:
+                    entry["outcome"] = _ToolOutcome(
+                        observation=(
+                            f"Skipped: maximum of {self.max_retrieval_rounds} search_kb calls per turn reached. "
+                            f"(search_rounds_remaining=0/{self.max_retrieval_rounds})"
+                        ),
+                        budget_skipped=True,
+                        unproductive=True,
+                        status="skipped",
+                        metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
+                    )
+                else:
+                    try:
+                        parsed_search = SearchKbInput.model_validate(raw_args if raw_args is not None else {})
+                    except ValidationError as exc:
+                        entry["outcome"] = _ToolOutcome(
+                            observation=(
+                                f"Invalid search_kb arguments: {exc} "
+                                f"(search_rounds_remaining={remaining_before}/{self.max_retrieval_rounds})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(exc),
+                            metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
+                        )
+                    else:
+                        reserved_search += 1
+                        entry["kind"] = "search_kb"
+                        entry["parsed"] = parsed_search
+                        scheduled_indices.append(len(planned))
+            elif tool_name == "list_documents":
+                remaining_before = max(0, self.max_list_documents_calls - reserved_list)
+                if remaining_before <= 0:
+                    entry["outcome"] = _ToolOutcome(
+                        observation=(
+                            f"Skipped: maximum of {self.max_list_documents_calls} list_documents calls per turn "
+                            f"reached. (list_calls_remaining=0/{self.max_list_documents_calls})"
+                        ),
+                        budget_skipped=True,
+                        unproductive=True,
+                        status="skipped",
+                        metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
+                    )
+                else:
+                    try:
+                        parsed_list = ListDocumentsInput.model_validate(raw_args if raw_args is not None else {})
+                    except ValidationError as exc:
+                        entry["outcome"] = _ToolOutcome(
+                            observation=(
+                                f"Invalid list_documents arguments: {exc} "
+                                f"(list_calls_remaining={remaining_before}/{self.max_list_documents_calls})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(exc),
+                            metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
+                        )
+                    else:
+                        norm_query = fold(parsed_list.query or "").strip()
+                        norm_type = (parsed_list.doc_type or "").strip().lower()
+                        call_key = (norm_query, norm_type, parsed_list.offset, parsed_list.limit)
+                        if call_key in reserved_list_keys:
+                            entry["outcome"] = _ToolOutcome(
+                                observation=(
+                                    "Skipped: duplicate list_documents call with identical filters and pagination. "
+                                    f"(list_calls_remaining={remaining_before}/{self.max_list_documents_calls})"
+                                ),
+                                budget_skipped=True,
+                                unproductive=True,
+                                status="skipped",
+                                metadata={"budget_skipped": True, "unproductive": True, "reason": "duplicate_call"},
+                            )
+                        else:
+                            reserved_list_keys.add(call_key)
+                            reserved_list += 1
+                            entry["kind"] = "list_documents"
+                            entry["parsed"] = parsed_list
+                            entry["norm_query"] = norm_query
+                            entry["norm_type"] = norm_type
+                            entry["call_key"] = call_key
+                            scheduled_indices.append(len(planned))
+            elif tool_name == "read_chunks":
+                remaining = max(0, self.max_read_quota - reserved_read)
+                if remaining <= 0:
+                    entry["outcome"] = _ToolOutcome(
+                        observation=(
+                            f"Skipped: per-turn read quota exhausted (0/{self.max_read_quota} source passages "
+                            "remaining). Stop calling read_chunks and proceed with the evidence already gathered."
+                        ),
+                        budget_skipped=True,
+                        unproductive=True,
+                        status="skipped",
+                        metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
+                    )
+                else:
+                    try:
+                        parsed_read = ReadChunksInput.model_validate(raw_args if raw_args is not None else {})
+                    except ValidationError as exc:
+                        entry["outcome"] = _ToolOutcome(
+                            observation=f"Invalid read_chunks arguments: {exc}",
+                            unproductive=True,
+                            status="error",
+                            error=str(exc),
+                            metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
+                        )
+                    else:
+                        effective_limit = min(parsed_read.limit, remaining)
+                        reserved_read += effective_limit
+                        entry["kind"] = "read_chunks"
+                        entry["parsed"] = parsed_read
+                        entry["effective_limit"] = effective_limit
+                        scheduled_indices.append(len(planned))
+            elif tool_name == "query_table":
+                remaining_before = max(0, self.max_table_queries - reserved_table)
+                if remaining_before <= 0:
+                    entry["outcome"] = _ToolOutcome(
+                        observation=(
+                            f"Skipped: maximum of {self.max_table_queries} query_table calls per turn reached. "
+                            f"(table_queries_remaining=0/{self.max_table_queries})"
+                        ),
+                        budget_skipped=True,
+                        unproductive=True,
+                        status="skipped",
+                        metadata={"budget_skipped": True, "unproductive": True, "reason": "quota_exhausted"},
+                    )
+                else:
+                    try:
+                        parsed_table = QueryTableInput.model_validate(raw_args if raw_args is not None else {})
+                    except ValidationError as exc:
+                        entry["outcome"] = _ToolOutcome(
+                            observation=(
+                                f"Invalid query_table arguments: {exc} "
+                                f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(exc),
+                            metadata={"budget_skipped": False, "unproductive": True, "error_type": "validation_error"},
+                        )
+                    else:
+                        table_key = parsed_table.model_dump_json()
+                        if table_key in reserved_table_keys:
+                            entry["outcome"] = _ToolOutcome(
+                                observation=(
+                                    "Skipped: duplicate query_table call with identical parameters. "
+                                    f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
+                                ),
+                                budget_skipped=True,
+                                unproductive=True,
+                                status="skipped",
+                                metadata={
+                                    "doc_id": parsed_table.doc_id,
+                                    "budget_skipped": True,
+                                    "unproductive": True,
+                                    "reason": "duplicate_call",
+                                },
+                            )
+                        else:
+                            table_svc = self._get_table_query_service()
+                            if table_svc is None:
+                                entry["outcome"] = _ToolOutcome(
+                                    observation=(
+                                        "Table query service is unavailable because no document store is configured. "
+                                        f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
+                                    ),
+                                    unproductive=True,
+                                    status="error",
+                                    error="Table query service is unavailable because no document store is configured.",
+                                    metadata={
+                                        "doc_id": parsed_table.doc_id,
+                                        "budget_skipped": False,
+                                        "unproductive": True,
+                                        "error_type": "service_unavailable",
+                                    },
+                                )
+                            else:
+                                reserved_table_keys.add(table_key)
+                                reserved_table += 1
+                                entry["kind"] = "query_table"
+                                entry["parsed"] = parsed_table
+                                entry["call_key"] = table_key
+                                entry["table_svc"] = table_svc
+                                scheduled_indices.append(len(planned))
+            else:
+                entry["outcome"] = _ToolOutcome(
+                    observation=f"Unknown tool: {tool_name}",
+                    unproductive=True,
+                    status="error",
+                    error=f"Unknown tool: {tool_name}",
+                    metadata={"budget_skipped": False, "unproductive": True, "error_type": "unknown_tool"},
+                )
+            planned.append(entry)
+
+        # Phase 2: Bounded parallel I/O under asyncio.Semaphore.
+        async def _run_io(item: dict[str, Any]) -> Any:
+            async with semaphore:
+                item["t0"] = time.perf_counter()
+                kind = item["kind"]
+                if kind == "search_kb":
+                    parsed = item["parsed"]
+                    aquery = getattr(self.retriever, "aquery", None)
+                    target_fn = aquery if inspect.iscoroutinefunction(aquery) else self.retriever.query
+                    retriever_kwargs: dict[str, Any] = {"doc_ids": parsed.doc_ids} if parsed.doc_ids is not None else {}
+                    if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
+                        retriever_kwargs["trace_callback"] = trace_callback
+                    return await acall_maybe_async(
+                        aquery,
+                        self.retriever.query,
+                        workspace_id=self.namespace,
+                        query_text=parsed.query,
+                        top_k=self.top_k,
+                        relevance_threshold=self.relevance_threshold,
+                        coalesce=self.coalesce,
+                        max_chunks_per_doc=self.max_chunks_per_doc,
+                        **retriever_kwargs,
+                    )
+                if kind == "read_chunks":
+                    parsed = item["parsed"]
+                    aread = getattr(self.retriever, "aread_chunks", None)
+                    target_fn = aread if inspect.iscoroutinefunction(aread) else self.retriever.read_chunks
+                    read_kwargs: dict[str, Any] = {}
+                    if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
+                        read_kwargs["trace_callback"] = trace_callback
+                    return await acall_maybe_async(
+                        aread,
+                        self.retriever.read_chunks,
+                        workspace_id=self.namespace,
+                        doc_id=parsed.doc_id,
+                        start_chunk=parsed.start_chunk,
+                        limit=item["effective_limit"],
+                        **read_kwargs,
+                    )
+                if kind == "list_documents":
+                    return await asyncio.to_thread(self._load_document_catalog, trace_callback=trace_callback)
+                if kind == "query_table":
+                    return await asyncio.to_thread(item["table_svc"].query, self.namespace, item["parsed"])
+                return None
+
+        if scheduled_indices:
+            io_results = await asyncio.gather(
+                *(_run_io(planned[i]) for i in scheduled_indices),
+                return_exceptions=True,
+            )
+            for idx_pos, raw_res in zip(scheduled_indices, io_results, strict=True):
+                planned[idx_pos]["io_result"] = raw_res
+
+        # Phase 3: Deterministic in-order commit into _EvidencePool + telemetry.
+        results: list[tuple[str, str, _ToolOutcome]] = []
+        for item in planned:
+            tool_name = item["tool_name"]
+            call_id = item["call_id"]
+            raw_args = item["raw_args"]
+            kind = item["kind"]
+            input_payload = raw_args if raw_args is not None else {}
+
+            with _safe_langfuse_observation(
+                f"uc02.tool.{tool_name}",
+                as_type="tool",
+                input=input_payload,
+                metadata={"workspace_id": self.workspace_id, "tool_name": tool_name},
+                trace_callback=trace_callback,
+            ) as lf_obs:
+                if kind == "immediate":
+                    outcome = item["outcome"]
+                elif kind == "search_kb":
+                    parsed = item["parsed"]
+                    pool.record_query(parsed.query)
+                    remaining_after = max(0, self.max_retrieval_rounds - pool.retrieval_rounds)
+                    quota_note = f"search_rounds_remaining={remaining_after}/{self.max_retrieval_rounds}"
+                    io_res = item["io_result"]
+                    if isinstance(io_res, BaseException):
+                        logger.warning(
+                            "UC-02 search_kb failed ws=%s query=%r: %s",
+                            self.namespace,
+                            parsed.query,
+                            io_res,
+                            exc_info=io_res,
+                        )
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"Could not search knowledge base for query='{parsed.query}'. "
+                                "Try a different query or proceed with the evidence already gathered. "
+                                f"({quota_note})"
+                            ),
+                            status="error",
+                            error=str(io_res),
+                            metadata={
+                                "budget_skipped": False,
+                                "unproductive": False,
+                                "error_type": type(io_res).__name__,
+                            },
+                        )
+                    elif io_res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not io_res.chunks:
+                        outcome = _ToolOutcome(
+                            observation=(
+                                "No relevant passages passed the relevance threshold for this query. "
+                                "Try reformulating with different keywords or stop searching if the question "
+                                f"is outside the knowledge base. ({quota_note})"
+                            ),
+                            metadata={
+                                "chunks_count": 0,
+                                "query_status": str(io_res.status),
+                                "budget_skipped": False,
+                                "unproductive": False,
+                            },
+                        )
+                    else:
+                        added, duplicate_nums = pool.add_chunks(io_res.chunks)
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"Search completed ({quota_note}).\n\n{self._format_pool_update(added, duplicate_nums)}"
+                            ),
+                            metadata={
+                                "chunks_count": len(io_res.chunks),
+                                "added_count": len(added),
+                                "duplicate_count": len(duplicate_nums),
+                                "budget_skipped": False,
+                                "unproductive": False,
+                            },
+                        )
+                elif kind == "list_documents":
+                    parsed = item["parsed"]
+                    pool.seen_list_calls.add(item["call_key"])
+                    pool.record_list_documents()
+                    remaining_after = max(0, self.max_list_documents_calls - pool.list_documents_calls)
+                    io_res = item["io_result"]
+                    catalog = [] if isinstance(io_res, BaseException) else io_res
+                    total_active = len(catalog)
+                    norm_query = item["norm_query"]
+                    norm_type = item["norm_type"]
+                    matched = [
+                        e
+                        for e in catalog
+                        if (not norm_query or norm_query in fold(e.doc_id) or norm_query in fold(e.title))
+                        and (not norm_type or e.doc_type.lower() == norm_type)
+                    ]
+                    page = matched[parsed.offset : parsed.offset + parsed.limit]
+                    start = parsed.offset + 1 if page else 0
+                    end = parsed.offset + len(page) if page else 0
+                    formatted = _format_document_catalog(page)
+                    outcome = _ToolOutcome(
+                        observation=(
+                            f"Document catalog (showing={start}..{end} of {len(matched)} "
+                            f"(total_active={total_active}); "
+                            f"list_calls_remaining={remaining_after}/{self.max_list_documents_calls}):\n"
+                            f"{formatted}"
+                        ),
+                        metadata={
+                            "total_active": total_active,
+                            "matched_count": len(matched),
+                            "shown_count": len(page),
+                            "budget_skipped": False,
+                            "unproductive": False,
+                        },
+                    )
+                elif kind == "read_chunks":
+                    parsed = item["parsed"]
+                    effective_limit = item["effective_limit"]
+                    remaining_before = max(0, self.max_read_quota - pool.read_chunks_used)
+                    io_res = item["io_result"]
+                    if isinstance(io_res, BaseException):
+                        logger.warning(
+                            "UC-02 read_chunks failed ws=%s doc_id=%s: %s",
+                            self.namespace,
+                            parsed.doc_id,
+                            io_res,
+                            exc_info=io_res,
+                        )
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"Could not read doc_id='{parsed.doc_id}'. "
+                                f"(Read quota remaining: {remaining_before}/{self.max_read_quota})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(io_res),
+                            metadata={
+                                "doc_id": parsed.doc_id,
+                                "budget_skipped": False,
+                                "unproductive": True,
+                                "error_type": type(io_res).__name__,
+                            },
+                        )
+                    else:
+                        returned = len(io_res.chunks)
+                        remaining_after = pool.record_read(
+                            doc_id=parsed.doc_id,
+                            start_chunk=io_res.start_chunk,
+                            limit=effective_limit,
+                            returned=returned,
+                            total_chunks=io_res.total_chunks,
+                            max_read_quota=self.max_read_quota,
+                        )
+                        if io_res.total_chunks == 0 and returned == 0:
+                            outcome = _ToolOutcome(
+                                observation=(
+                                    f"No chunks found for doc_id='{parsed.doc_id}'. Check the exact doc_id in the "
+                                    f"document catalog. (Read quota remaining: "
+                                    f"{remaining_after}/{self.max_read_quota}; total_chunks=0)"
+                                ),
+                                unproductive=True,
+                                metadata={
+                                    "doc_id": parsed.doc_id,
+                                    "returned": 0,
+                                    "total_chunks": 0,
+                                    "budget_skipped": False,
+                                    "unproductive": True,
+                                },
+                            )
+                        elif returned == 0:
+                            outcome = _ToolOutcome(
+                                observation=(
+                                    f"No chunks returned for doc_id='{parsed.doc_id}' at "
+                                    f"start_chunk={io_res.start_chunk}. "
+                                    f"(total_chunks={io_res.total_chunks}; read_quota_remaining="
+                                    f"{remaining_after}/{self.max_read_quota})"
+                                ),
+                                unproductive=True,
+                                metadata={
+                                    "doc_id": parsed.doc_id,
+                                    "start_chunk": io_res.start_chunk,
+                                    "returned": 0,
+                                    "total_chunks": io_res.total_chunks,
+                                    "budget_skipped": False,
+                                    "unproductive": True,
+                                },
+                            )
+                        else:
+                            added, duplicate_nums = pool.add_chunks(io_res.chunks)
+                            status_line = (
+                                f"Read {returned} chunk(s) from doc_id='{io_res.doc_id}' "
+                                f"(start_chunk={io_res.start_chunk}, total_chunks={io_res.total_chunks}, "
+                                f"read_quota_remaining={remaining_after}/{self.max_read_quota})."
+                            )
+                            outcome = _ToolOutcome(
+                                observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}",
+                                metadata={
+                                    "doc_id": io_res.doc_id,
+                                    "start_chunk": io_res.start_chunk,
+                                    "returned": returned,
+                                    "total_chunks": io_res.total_chunks,
+                                    "added_count": len(added),
+                                    "duplicate_count": len(duplicate_nums),
+                                    "budget_skipped": False,
+                                    "unproductive": False,
+                                },
+                            )
+                else:  # query_table
+                    parsed = item["parsed"]
+                    remaining_before = max(0, self.max_table_queries - len(pool.table_queries))
+                    io_res = item["io_result"]
+                    if isinstance(io_res, TableQuerySchemaError):
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"Table schema error: {io_res} "
+                                f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(io_res),
+                            metadata={
+                                "doc_id": parsed.doc_id,
+                                "budget_skipped": False,
+                                "unproductive": True,
+                                "error_type": "table_schema_error",
+                            },
+                        )
+                    elif isinstance(io_res, BaseException):
+                        logger.warning(
+                            "UC-02 query_table failed ws=%s doc_id=%s: %s",
+                            self.namespace,
+                            parsed.doc_id,
+                            io_res,
+                            exc_info=io_res,
+                        )
+                        outcome = _ToolOutcome(
+                            observation=(
+                                f"Could not query table doc_id='{parsed.doc_id}': {io_res} "
+                                f"(table_queries_remaining={remaining_before}/{self.max_table_queries})"
+                            ),
+                            unproductive=True,
+                            status="error",
+                            error=str(io_res),
+                            metadata={
+                                "doc_id": parsed.doc_id,
+                                "budget_skipped": False,
+                                "unproductive": True,
+                                "error_type": type(io_res).__name__,
+                            },
+                        )
+                    else:
+                        pool.seen_table_calls.add(item["call_key"])
+                        remaining_after = max(0, self.max_table_queries - (len(pool.table_queries) + 1))
+                        pool.table_queries.append(
+                            TableQueryRecord(
+                                doc_id=io_res.doc_id,
+                                sheet_name=io_res.sheet_name,
+                                filters=[f.model_dump() for f in parsed.filters],
+                                group_by=parsed.group_by,
+                                sort_by=parsed.sort_by,
+                                sort_dir=parsed.sort_dir,
+                                offset=io_res.offset,
+                                limit=parsed.limit,
+                                total_rows=io_res.total_rows,
+                                matched_rows=io_res.matched_rows,
+                                shown_rows=io_res.shown_rows,
+                                remaining_quota=remaining_after,
+                            )
+                        )
+                        added, duplicate_nums = pool.add_table_result(io_res, group_by=parsed.group_by)
+                        start = io_res.offset + 1 if io_res.shown_rows > 0 else 0
+                        end = io_res.offset + io_res.shown_rows if io_res.shown_rows > 0 else 0
+                        status_line = (
+                            f"Table query completed on doc_id='{io_res.doc_id}' "
+                            f"(showing={start}..{end} of {io_res.matched_rows}, total_rows={io_res.total_rows}, "
+                            f"table_queries_remaining={remaining_after}/{self.max_table_queries})."
+                        )
+                        outcome = _ToolOutcome(
+                            observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}",
+                            metadata={
+                                "doc_id": io_res.doc_id,
+                                "sheet_name": io_res.sheet_name,
+                                "total_rows": io_res.total_rows,
+                                "matched_rows": io_res.matched_rows,
+                                "shown_rows": io_res.shown_rows,
+                                "budget_skipped": False,
+                                "unproductive": False,
+                            },
+                        )
+
+                self._finalize_tool_telemetry(
+                    lf_obs,
+                    trace_callback=trace_callback,
+                    tool_name=tool_name,
+                    raw_args=raw_args,
+                    outcome=outcome,
+                    t0=item["t0"],
+                )
+                results.append((call_id, tool_name, outcome))
+        return results
+
+    async def _agather_evidence(
         self,
         question: str,
         history: list[str],
@@ -1661,7 +2294,7 @@ class FaqAgent:
         config: RunnableConfig | None = None,
         trace_callback: Any = None,
     ) -> tuple[_EvidencePool, Exception | None]:
-        """Run conditional Round-1 pre-seed and the bounded retrieval tool-calling loop."""
+        """Async Round-1 pre-seed and bounded parallel retrieval tool-calling loop."""
         pool = _EvidencePool()
         effective_trace_callback = trace_callback if trace_callback is not None else config
         cfg = load_agent_config(self.workspace_id)
@@ -1669,11 +2302,11 @@ class FaqAgent:
         single_call_submit = bool(cfg.uc02_single_call_submit_enabled and enabled_tools)
 
         if not enabled_tools:
-            self._preseed_round1(question, pool, record_round=True, trace_callback=effective_trace_callback)
+            await self._apreseed_round1(question, pool, record_round=True, trace_callback=effective_trace_callback)
             return pool, None
 
         if not history and len(question.strip().split()) >= 4:
-            self._preseed_round1(question, pool, record_round=False, trace_callback=effective_trace_callback)
+            await self._apreseed_round1(question, pool, record_round=False, trace_callback=effective_trace_callback)
 
         tools = self._build_retrieval_tools(enabled_tools, single_call_submit=single_call_submit)
         try:
@@ -1689,13 +2322,16 @@ class FaqAgent:
             preseeded_sources=pool.sources or None,
             single_call_submit=single_call_submit,
         )
+        semaphore = asyncio.Semaphore(max(1, self.max_tool_concurrency))
         consecutive_unproductive = 0
         for step in range(self.max_tool_steps):
             try:
-                if config is not None and supports_kwarg(bound.invoke, "config"):
-                    response = self._invoke_with_retry(lambda: bound.invoke(messages, config=config))
+                ainvoke_fn = getattr(bound, "ainvoke", None)
+                check_fn = ainvoke_fn if inspect.iscoroutinefunction(ainvoke_fn) else bound.invoke
+                if config is not None and supports_kwarg(check_fn, "config"):
+                    response = await self._ainvoke_with_retry(lambda: ainvoke_runnable(bound, messages, config=config))
                 else:
-                    response = self._invoke_with_retry(lambda: bound.invoke(messages))
+                    response = await self._ainvoke_with_retry(lambda: ainvoke_runnable(bound, messages))
             except Exception as exc:  # do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 retrieval LLM failed: %s", exc, exc_info=True)
                 return pool, exc
@@ -1706,10 +2342,38 @@ class FaqAgent:
             all_budget_skipped = True
             all_unproductive = True
             submit_done = False
+
+            # Partition tool_calls into contiguous read-only segments and sequential submit_answer barriers.
+            read_segment: list[tuple[int, dict[str, Any]]] = []
+
+            async def _flush_read_segment(
+                seg: list[tuple[int, dict[str, Any]]] = read_segment,
+                current_step: int = step,
+            ) -> None:
+                nonlocal all_budget_skipped, all_unproductive
+                if not seg:
+                    return
+                seg_outcomes = await self._aexecute_read_segment(
+                    seg,
+                    pool,
+                    step=current_step,
+                    enabled_tools=enabled_tools,
+                    trace_callback=effective_trace_callback,
+                    semaphore=semaphore,
+                )
+                seg.clear()
+                for call_id, tool_name, outcome in seg_outcomes:
+                    if not outcome.budget_skipped:
+                        all_budget_skipped = False
+                    if not outcome.unproductive:
+                        all_unproductive = False
+                    messages.append(ToolMessage(content=outcome.observation, tool_call_id=call_id, name=tool_name))
+
             for idx, call in enumerate(tool_calls):
                 tool_name = str(call.get("name") or "")
                 call_id = str(call.get("id") or f"call_{step}_{idx}")
                 if single_call_submit and tool_name == "submit_answer":
+                    await _flush_read_segment()
                     outcome, done = self._run_submit_answer(
                         call.get("args"),
                         pool,
@@ -1720,19 +2384,16 @@ class FaqAgent:
                     if done:
                         submit_done = True
                         break
+                    if not outcome.budget_skipped:
+                        all_budget_skipped = False
+                    if not outcome.unproductive:
+                        all_unproductive = False
+                    messages.append(ToolMessage(content=outcome.observation, tool_call_id=call_id, name=tool_name))
                 else:
-                    outcome = self._dispatch_tool_call(
-                        tool_name,
-                        call.get("args"),
-                        pool,
-                        enabled_tools=enabled_tools,
-                        trace_callback=effective_trace_callback,
-                    )
-                if not outcome.budget_skipped:
-                    all_budget_skipped = False
-                if not outcome.unproductive:
-                    all_unproductive = False
-                messages.append(ToolMessage(content=outcome.observation, tool_call_id=call_id, name=tool_name))
+                    read_segment.append((idx, call))
+
+            if not submit_done:
+                await _flush_read_segment()
             if submit_done:
                 break
             if all_budget_skipped:
@@ -1749,6 +2410,26 @@ class FaqAgent:
             else:
                 consecutive_unproductive = 0
         return pool, None
+
+    def _gather_evidence(
+        self,
+        question: str,
+        history: list[str],
+        current_date_iso: str,
+        *,
+        config: RunnableConfig | None = None,
+        trace_callback: Any = None,
+    ) -> tuple[_EvidencePool, Exception | None]:
+        """Synchronous compatibility wrapper delegating to `_agather_evidence`."""
+        return run_coro_sync(
+            self._agather_evidence(
+                question,
+                history,
+                current_date_iso,
+                config=config,
+                trace_callback=trace_callback,
+            )
+        )
 
     def _draft(
         self,
@@ -1802,6 +2483,75 @@ class FaqAgent:
             out = CitedAnswerDraft.model_validate(out)
         return out
 
+    async def _adraft(
+        self,
+        question: str,
+        history: list[str],
+        sources: list[tuple[int, str, str, str]],
+        problems: str,
+        current_date_iso: str | None = None,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> CitedAnswerDraft | None:
+        resolved_date_iso = current_date_iso or current_date().isoformat()
+        messages = [
+            (
+                "system",
+                SYSTEM_PROMPT.format(
+                    business_name=self.business_name,
+                    brand_voice=self.brand_voice,
+                    current_date=resolved_date_iso,
+                ),
+            ),
+            (
+                "human",
+                USER_TEMPLATE.format(
+                    history="\n".join(f"- {h}" for h in history[-4:]) or "(none)",
+                    sources=self.verifier.format_sources(sources),
+                    question=question,
+                    feedback=RETRY_FEEDBACK.format(problems=problems) if problems else "",
+                ),
+            ),
+        ]
+        try:
+            struct_ainvoke = getattr(self.structured, "ainvoke", None)
+            struct_check = struct_ainvoke if inspect.iscoroutinefunction(struct_ainvoke) else self.structured.invoke
+            if config is not None and supports_kwarg(struct_check, "config"):
+                out = await ainvoke_runnable(self.structured, messages, config=config)
+            else:
+                out = await ainvoke_runnable(self.structured, messages)
+        except ValidationError as exc:
+            logger.warning("UC-02 structured draft unparseable (%s); retrying with raw JSON", exc)
+            raw_msgs = [*messages, ("human", RAW_JSON_INSTRUCTION)]
+            llm = self._ensure_llm()
+            llm_ainvoke = getattr(llm, "ainvoke", None)
+            llm_check = llm_ainvoke if inspect.iscoroutinefunction(llm_ainvoke) else llm.invoke
+            if config is not None and supports_kwarg(llm_check, "config"):
+                raw = await ainvoke_runnable(llm, raw_msgs, config=config)
+            else:
+                raw = await ainvoke_runnable(llm, raw_msgs)
+            content = getattr(raw, "content", raw)
+            if not isinstance(content, str):
+                raise exc
+            out = _parse_draft_text(content)
+        if isinstance(out, dict):
+            out = CitedAnswerDraft.model_validate(out)
+        return out
+
+    async def _adraft_with_retry(
+        self,
+        question: str,
+        history: list[str],
+        sources: list[tuple[int, str, str, str]],
+        problems: str,
+        current_date_iso: str,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> CitedAnswerDraft | None:
+        return await self._ainvoke_with_retry(
+            lambda: self._adraft(question, history, sources, problems, current_date_iso, config=config)
+        )
+
     def _draft_with_retry(
         self,
         question,
@@ -1849,7 +2599,7 @@ class FaqAgent:
         }
 
     # ------------------------------------------------------------------ main
-    def answer(
+    async def aanswer(
         self,
         question: str,
         history: list[str] | None = None,
@@ -1890,7 +2640,7 @@ class FaqAgent:
         if not (question or "").strip():
             return no_info("below_threshold", [])
 
-        pool, retrieval_error = self._gather_evidence(
+        pool, retrieval_error = await self._agather_evidence(
             question,
             history,
             resolved_date,
@@ -1939,7 +2689,7 @@ class FaqAgent:
         problems = ""
         for attempt in range(1, self.max_attempts + 1):
             try:
-                draft = self._draft_with_retry(
+                draft = await self._adraft_with_retry(
                     question,
                     history,
                     pool.sources,
@@ -1981,6 +2731,16 @@ class FaqAgent:
             attempts=self.max_attempts,
             problems=problems,
         )
+
+    def answer(
+        self,
+        question: str,
+        history: list[str] | None = None,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> dict[str, Any]:
+        """Synchronous compatibility wrapper delegating to `aanswer`."""
+        return run_coro_sync(self.aanswer(question, history, config=config))
 
 
 def create(
