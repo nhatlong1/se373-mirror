@@ -61,7 +61,7 @@ def auth_contract_ctx(tmp_path, monkeypatch) -> Iterator[AuthContractContext]:
     monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(kb_ingest_root))
     test_password = "test_password_123"  # pragma: allowlist secret
 
-    owner_alpha = auth_service.register_user(
+    _, owner_alpha, _, _ = auth_service.register_user_with_workspace(
         username="owner_alpha",
         email="owner_alpha@example.local",
         password=test_password,
@@ -79,7 +79,7 @@ def auth_contract_ctx(tmp_path, monkeypatch) -> Iterator[AuthContractContext]:
     )
     owner_alpha_token, _, _ = auth_service.authenticate("owner_alpha", test_password)
 
-    owner_beta = auth_service.register_user(
+    _, owner_beta, _, _ = auth_service.register_user_with_workspace(
         username="owner_beta",
         email="owner_beta@example.local",
         password=test_password,
@@ -97,7 +97,7 @@ def auth_contract_ctx(tmp_path, monkeypatch) -> Iterator[AuthContractContext]:
     )
     owner_beta_token, _, _ = auth_service.authenticate("owner_beta", test_password)
 
-    auth_service.register_user(
+    auth_service.register_user_with_workspace(
         username="staff_alpha",
         email="staff_alpha@example.local",
         password=test_password,
@@ -106,7 +106,7 @@ def auth_contract_ctx(tmp_path, monkeypatch) -> Iterator[AuthContractContext]:
     )
     staff_alpha_token, _, _ = auth_service.authenticate("staff_alpha", test_password)
 
-    auth_service.register_user(
+    auth_service.register_user_with_workspace(
         username="customer_alpha",
         email="customer_alpha@example.local",
         password=test_password,

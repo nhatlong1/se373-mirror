@@ -207,7 +207,7 @@ def test_create_workspace_logs_provisioning_and_rollback_exceptions(
     caplog: pytest.LogCaptureFixture,
 ):
     auth_svc = AuthService(db_path=tmp_path / "ws_auth.db")
-    owner = auth_svc.register_user(
+    _, owner, _, _ = auth_svc.register_user_with_workspace(
         username="ws_owner_log",
         email="ws_owner_log@example.com",
         password="Str0ngPassword!123",  # pragma: allowlist secret

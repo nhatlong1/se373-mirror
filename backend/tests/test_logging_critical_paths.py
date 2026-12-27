@@ -48,7 +48,7 @@ def test_auth_denials_emit_pii_safe_warnings(tmp_path: Path, caplog: pytest.LogC
     raw_password = "Str0ngPassword!123"  # pragma: allowlist secret
     wrong_password = "WrongPassword!999"  # pragma: allowlist secret
 
-    user = auth_svc.register_user(
+    _, user, _, _ = auth_svc.register_user_with_workspace(
         username="lockowner",
         email=raw_email,
         password=raw_password,
