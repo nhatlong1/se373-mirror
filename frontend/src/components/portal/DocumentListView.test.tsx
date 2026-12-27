@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { IndexDocumentEntry, OperationEvent } from "@/types/portal";
+import * as portalStatus from "@/components/portal/portalStatus";
 import { DocumentListView } from "./DocumentListView";
 
 const DOCUMENTS: IndexDocumentEntry[] = [
@@ -348,9 +349,131 @@ describe("DocumentListView inline edit gating and secondary overflow menu", () =
   });
 });
 
-describe("DocumentListView filteredDocs memoization", () => {
-  it("skips refiltering on unrelated parent renders and skips format/status helpers when filters are 'all'", async () => {
-    const portalStatus = await import("@/components/portal/portalStatus");
+describe("DocumentListView memoized filtering and filter short-circuiting", () => {
+  it("filters documents accurately by search term, format, and status", () => {
+    const docs: IndexDocumentEntry[] = [
+      {
+        doc_key: "k1",
+        doc_id: "policy-2026.pdf",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+      {
+        doc_key: "k2",
+        doc_id: "prices-2026.xlsx",
+        state: "STORED",
+        active_version: 0,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+        has_error: true,
+      },
+      {
+        doc_key: "k3",
+        doc_id: "faq-guide.md",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+    ];
+
+    renderList({
+      documents: docs,
+      lastErrorsByDocId: {
+        "prices-2026.xlsx": {
+          stage: "PARSED",
+          message: "Bad sheet",
+          at: "2026-01-10T08:31:00Z",
+        },
+      },
+    });
+
+    // Search filter
+    const searchInput = screen.getByLabelText("Tìm kiếm tài liệu theo tên");
+    fireEvent.change(searchInput, { target: { value: "2026" } });
+    expect(screen.getByText("policy-2026.pdf")).toBeInTheDocument();
+    expect(screen.getByText("prices-2026.xlsx")).toBeInTheDocument();
+    expect(screen.queryByText("faq-guide.md")).not.toBeInTheDocument();
+
+    // Format filter
+    const formatSelect = screen.getByLabelText("Lọc theo định dạng tài liệu");
+    fireEvent.change(formatSelect, { target: { value: "pdf" } });
+    expect(screen.getByText("policy-2026.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("prices-2026.xlsx")).not.toBeInTheDocument();
+
+    // Reset format and search, filter by status = failed
+    fireEvent.change(formatSelect, { target: { value: "all" } });
+    fireEvent.change(searchInput, { target: { value: "" } });
+    const statusSelect = screen.getByLabelText("Lọc theo trạng thái tài liệu");
+    fireEvent.change(statusSelect, { target: { value: "failed" } });
+    expect(screen.getByText("prices-2026.xlsx")).toBeInTheDocument();
+    expect(screen.queryByText("policy-2026.pdf")).not.toBeInTheDocument();
+    expect(screen.queryByText("faq-guide.md")).not.toBeInTheDocument();
+  });
+
+  it("skips getFormatGroup and resolveDocumentPortalStatus during filtering when filters are 'all' and skips refiltering on unrelated prop changes", () => {
+    const manyDocs: IndexDocumentEntry[] = Array.from({ length: 25 }, (_, i) => ({
+      doc_key: `key-${i}`,
+      doc_id: i < 5 ? `manual-${i}.pdf` : `note-${i}.md`,
+      state: "ACTIVE",
+      active_version: 1,
+      latest_version: 1,
+      updated_at: "2026-01-10T08:30:00Z",
+    }));
+    const latestOps: Record<string, OperationEvent> = {};
+    const lastErrors = {};
+
+    const formatSpy = vi.spyOn(portalStatus, "getFormatGroup");
+    const statusSpy = vi.spyOn(portalStatus, "resolveDocumentPortalStatus");
+
+    const { rerender } = render(
+      <DocumentListView
+        {...baseProps}
+        documents={manyDocs}
+        latestOpsByDocId={latestOps}
+        lastErrorsByDocId={lastErrors}
+      />
+    );
+
+    // Default pageSize is 10: with filters at "all", helpers only run for the 10 visible rows (not all 25 docs)
+    expect(formatSpy).toHaveBeenCalledTimes(10);
+    expect(statusSpy).toHaveBeenCalledTimes(10);
+
+    // Switch to formatFilter="pdf" (5 matching docs out of 25)
+    formatSpy.mockClear();
+    statusSpy.mockClear();
+    fireEvent.change(screen.getByLabelText("Lọc theo định dạng tài liệu"), {
+      target: { value: "pdf" },
+    });
+    // 25 filter checks + 5 visible row renders = 30 format calls; statusFilter is still "all" -> only 5 row renders
+    expect(formatSpy).toHaveBeenCalledTimes(30);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+
+    // Re-render with unrelated prop changes (reconciling, onRefresh) while filter inputs are unchanged
+    formatSpy.mockClear();
+    statusSpy.mockClear();
+    rerender(
+      <DocumentListView
+        {...baseProps}
+        documents={manyDocs}
+        latestOpsByDocId={latestOps}
+        lastErrorsByDocId={lastErrors}
+        reconciling={true}
+        onRefresh={vi.fn()}
+      />
+    );
+
+    // Memoized filteredDocs skips the 25-item filter pass: only the 5 visible rows call the helpers
+    expect(formatSpy).toHaveBeenCalledTimes(5);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+
+    formatSpy.mockRestore();
+    statusSpy.mockRestore();
+  });
+
+  it("skips docs.filter completely on default filters and unrelated parent renders", () => {
     const formatSpy = vi.spyOn(portalStatus, "getFormatGroup");
     const statusSpy = vi.spyOn(portalStatus, "resolveDocumentPortalStatus");
 
@@ -400,4 +523,3 @@ describe("DocumentListView filteredDocs memoization", () => {
     filterSpy.mockRestore();
   });
 });
-

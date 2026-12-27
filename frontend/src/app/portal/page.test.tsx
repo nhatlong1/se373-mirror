@@ -6,6 +6,7 @@ import { authService } from "@/services/authService";
 import { portalConfigService } from "@/services/portalConfigService";
 import { portalKbService, SubscribeEventsOptions } from "@/services/portalKbService";
 import { OperationEvent } from "@/types/portal";
+import * as visibilityPoll from "@/utils/visibilityPoll";
 
 const mockReplace = vi.fn();
 const mockRouter = {
@@ -1224,5 +1225,299 @@ describe("PortalPage startup profile hydration via authService.getMe()", () => {
     });
 
     expect(authService.clearSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("PortalPage tab gating, SSE lifecycle across tabs, and bounded fallback polling", () => {
+  let capturedOnEvent: ((ev: OperationEvent) => void) | null = null;
+  let capturedOptions: SubscribeEventsOptions | null = null;
+  let capturedSignals: AbortSignal[] = [];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedOnEvent = null;
+    capturedOptions = null;
+    capturedSignals = [];
+    window.history.replaceState(null, "", "/portal");
+
+    vi.mocked(authService.getCurrentUser).mockReturnValue({
+      user_id: "u-owner",
+      username: "owner_demo",
+      email: "owner@example.com",
+      full_name: "Owner Demo",
+      role: "owner",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(authService.getToken).mockReturnValue("token-123");
+    vi.mocked(authService.getActiveWorkspaceId).mockReturnValue("ws-1");
+    vi.mocked(authService.getMe).mockImplementation(async () => authService.getCurrentUser()!);
+    vi.mocked(authService.getWorkspaces).mockResolvedValue([
+      {
+        workspace_id: "ws-1",
+        name: "Workspace 1",
+        owner_id: "u-owner",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    vi.mocked(portalKbService.listDocuments).mockResolvedValue({
+      workspace_id: "ws-1",
+      updated_at: "2026-01-01T00:00:00Z",
+      documents: [
+        {
+          doc_id: "errored.pdf",
+          doc_key: "key-err",
+          state: "STORED",
+          active_version: 0,
+          latest_version: 1,
+          updated_at: "2026-01-01T00:00:00Z",
+          has_error: true,
+        },
+      ],
+    });
+    vi.mocked(portalKbService.getDocumentErrors).mockResolvedValue({
+      "errored.pdf": {
+        stage: "PARSED",
+        message: "PDF parse failed",
+        at: "2026-01-01T00:00:05Z",
+      },
+    });
+    vi.mocked(portalKbService.subscribeWorkspaceEvents).mockImplementation(
+      (_wsId, onEvent, options) => {
+        capturedOnEvent = onEvent;
+        capturedOptions = options ?? {};
+        if (options?.signal) {
+          capturedSignals.push(options.signal);
+        }
+        return new Promise<void>(() => {});
+      }
+    );
+
+    vi.spyOn(portalConfigService, "getDashboard").mockImplementation(
+      () => new Promise(() => {})
+    );
+    vi.spyOn(portalConfigService, "getReadiness").mockImplementation(
+      () => new Promise(() => {})
+    );
+    vi.spyOn(portalConfigService, "getAssistant").mockResolvedValue({
+      assistant_name: "Mộc Miên AI",
+      greeting: "Xin chào, em là trợ lý AI.",
+      greeting_has_ai_notice: true,
+      brand_voice: "Lịch sự và rõ ràng.",
+      widget_theme: "light",
+      staff_hours: "08:00-21:00",
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.history.replaceState(null, "", "/portal");
+  });
+
+  it("makes 0 KB requests when opening /portal?tab=dashboard and loads once on switching to kb", async () => {
+    window.history.replaceState(null, "", "/portal?tab=dashboard");
+
+    render(<PortalPage />);
+
+    const dashboardTab = await screen.findByRole("tab", { name: "Thống kê" });
+    expect(dashboardTab).toHaveAttribute("aria-selected", "true");
+
+    // Allow any pending microtasks to settle
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(0);
+    expect(portalKbService.getDocumentErrors).toHaveBeenCalledTimes(0);
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(0);
+
+    // Switching to kb loads documents once and opens subscribeWorkspaceEvents once
+    fireEvent.click(screen.getByRole("tab", { name: "Tri thức" }));
+
+    await waitFor(() => {
+      expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+      expect(portalKbService.getDocumentErrors).toHaveBeenCalledTimes(1);
+      expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("keeps SSE open across tab switches while an operation is active, defers doc refreshes on non-KB tabs, and closes SSE on terminal event", async () => {
+    vi.mocked(portalKbService.reindexDocument).mockResolvedValue({
+      op_id: "op_tab_keep_1",
+      kind: "index",
+      workspace_id: "ws-1",
+      doc_id: "errored.pdf",
+      status: "QUEUED",
+      submitted_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<PortalPage />);
+
+    await waitFor(() => {
+      expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+      expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      capturedOptions?.onOpen?.();
+    });
+
+    // Start an operation on kb tab
+    const rowTrigger = await screen.findByRole("button", { name: "Thao tác cho errored.pdf" });
+    fireEvent.click(rowTrigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Index lại" }));
+
+    await waitFor(() => {
+      expect(portalKbService.reindexDocument).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch to assistant tab while operation is in flight
+    fireEvent.click(screen.getByRole("tab", { name: "Trợ lý" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Trợ lý" })).toHaveAttribute("aria-selected", "true");
+    });
+
+    // SSE stream stays open without reconnecting
+    expect(capturedSignals[0]?.aborted).toBe(false);
+    expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+
+    // SSE reconnect while on non-KB tab defers document list refresh
+    vi.useFakeTimers();
+    act(() => {
+      capturedOptions?.onError?.(new Error("transient drop"));
+      capturedOptions?.onOpen?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // Operation reaches terminal state -> SSE closes cleanly, doc list refresh stays deferred
+    act(() => {
+      capturedOnEvent?.({
+        op_id: "op_tab_keep_1",
+        kind: "index",
+        workspace_id: "ws-1",
+        doc_id: "errored.pdf",
+        seq: 2,
+        at: "2026-01-01T00:00:10Z",
+        status: "SUCCEEDED",
+        stage: "ACTIVE",
+        stage_index: 4,
+        stage_count: 5,
+        doc_state: "ACTIVE",
+        version: 1,
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    expect(capturedSignals[0]?.aborted).toBe(true);
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+
+    // Switching back to kb refreshes documents and reopens SSE
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("tab", { name: "Tri thức" }));
+    await waitFor(() => {
+      expect(portalKbService.listDocuments).toHaveBeenCalledTimes(2);
+      expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("with SSE disconnected and 12 tracked ops, calls startVisibilityGuardedPoll once, polls via 1 getOperationsBatch call per tick, and evicts missing_op_ids", async () => {
+    const startPollSpy = vi.spyOn(visibilityPoll, "startVisibilityGuardedPoll");
+
+    vi.mocked(portalKbService.uploadDocument).mockImplementation(
+      async (_wsId, _file, relPath) => {
+        const docId = relPath ?? "file.md";
+        return {
+          op_id: `op_${docId}`,
+          kind: "ingest",
+          workspace_id: "ws-1",
+          doc_id: docId,
+          status: "QUEUED",
+          submitted_at: "2026-01-01T00:00:01Z",
+        };
+      }
+    );
+
+    let tickCount = 0;
+    vi.mocked(portalKbService.getOperationsBatch).mockImplementation(
+      async (_wsId, opIds) => {
+        tickCount += 1;
+        const operations: Record<string, OperationEvent> = {};
+        const missing_op_ids: string[] = [];
+        for (const opId of opIds) {
+          if (tickCount === 1 && opId === "op_doc-03.md") {
+            missing_op_ids.push(opId);
+          } else {
+            operations[opId] = {
+              op_id: opId,
+              kind: "ingest",
+              workspace_id: "ws-1",
+              doc_id: opId.replace(/^op_/, ""),
+              seq: tickCount,
+              at: `2026-01-01T00:00:0${tickCount + 4}Z`,
+              status: "RUNNING",
+              stage: tickCount === 1 ? "PARSED" : "EMBEDDED",
+              stage_index: tickCount,
+              stage_count: 5,
+            };
+          }
+        }
+        return { operations, missing_op_ids };
+      }
+    );
+
+    render(<PortalPage />);
+    await screen.findByText("errored.pdf");
+
+    vi.useFakeTimers();
+
+    // Upload 12 files via DirectoryIngestModal while SSE is disconnected
+    fireEvent.click(screen.getByRole("button", { name: /Tải thư mục/i }));
+    const dialog = screen.getByRole("dialog");
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const batchFiles = Array.from({ length: 12 }, (_, idx) => {
+      const name = `doc-${String(idx).padStart(2, "0")}.md`;
+      return new File([`content-${idx}`], name, { type: "text/markdown" });
+    });
+    fireEvent.change(fileInput, { target: { files: batchFiles } });
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /Tải lên 12 tệp/i }));
+      for (let i = 0; i < 20; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(portalKbService.uploadDocument).toHaveBeenCalledTimes(12);
+    // Fallback polling effect must start only once across all 12 enqueued operations
+    expect(startPollSpy).toHaveBeenCalledTimes(1);
+
+    // Trigger first 2-second fallback poll tick -> 1 batch request for all 12 ops
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2050);
+    });
+
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledTimes(1);
+    expect(portalKbService.getOperation).not.toHaveBeenCalled();
+    expect(vi.mocked(portalKbService.getOperationsBatch).mock.calls[0]?.[1]).toHaveLength(12);
+    // Evicting op_doc-03.md must NOT restart startVisibilityGuardedPoll
+    expect(startPollSpy).toHaveBeenCalledTimes(1);
+
+    // Next 2-second poll tick only polls the remaining 11 operations (op_doc-03.md evicted)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2050);
+    });
+
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledTimes(2);
+    const secondTickOpIds = vi.mocked(portalKbService.getOperationsBatch).mock.calls[1]?.[1] ?? [];
+    expect(secondTickOpIds).toHaveLength(11);
+    expect(secondTickOpIds).not.toContain("op_doc-03.md");
+    expect(startPollSpy).toHaveBeenCalledTimes(1);
   });
 });

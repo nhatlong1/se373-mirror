@@ -56,17 +56,21 @@ export function MessageList({
           </p>
         </div>
       ) : (
-        messages.map((msg, idx) => (
-          <MessageBubble
-            key={msg.id}
-            message={msg}
-            assistantName={assistantName}
-            isLatest={idx === latestAgentMessageIndex}
-            isSubmitting={isLoading}
-            onConfirmAction={onConfirmAction}
-            onRetryMessage={onRetryMessage}
-          />
-        ))
+        messages.map((msg, idx) => {
+          const isLatestAgent = idx === latestAgentMessageIndex;
+          const hasPendingConfirmation = isLatestAgent && Boolean(msg.awaiting_confirmation);
+          return (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              assistantName={assistantName}
+              isLatest={isLatestAgent}
+              isSubmitting={hasPendingConfirmation ? isLoading : false}
+              onConfirmAction={onConfirmAction}
+              onRetryMessage={onRetryMessage}
+            />
+          );
+        })
       )}
       {isLoading && <TypingIndicator statusText={typingStatus} />}
     </div>
