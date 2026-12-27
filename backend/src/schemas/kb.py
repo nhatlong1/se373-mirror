@@ -12,7 +12,9 @@ from services.knowledge.retriever import (
     DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
 )
-from services.knowledge.schemas import DocumentError, normalize_source_url
+from services.knowledge.schemas import DocumentError, OperationEvent, normalize_source_url
+
+MAX_OPERATIONS_STATUS_BATCH_SIZE = 50
 
 
 class KnowledgeQueryRequest(BaseSchema):
@@ -165,6 +167,29 @@ class DocumentErrorsBatchResponse(BaseSchema):
     errors: dict[str, DocumentError] = Field(
         default_factory=dict,
         description="Mapping from doc_id to persisted last_error for documents that have an error.",
+    )
+
+
+class OperationsStatusBatchRequest(BaseSchema):
+    """Payload for batch-fetching latest OperationEvent snapshots."""
+
+    op_ids: list[str] = Field(
+        ...,
+        max_length=MAX_OPERATIONS_STATUS_BATCH_SIZE,
+        description=f"Bounded list of operation identifiers (max {MAX_OPERATIONS_STATUS_BATCH_SIZE}).",
+    )
+
+
+class OperationsStatusBatchResponse(BaseSchema):
+    """Batch response mapping found op_ids to snapshots and listing missing/unauthorized IDs."""
+
+    operations: dict[str, OperationEvent] = Field(
+        default_factory=dict,
+        description="Mapping from op_id to latest OperationEvent snapshot for matching workspace operations.",
+    )
+    missing_op_ids: list[str] = Field(
+        default_factory=list,
+        description="Requested op_ids that were not found or do not belong to the caller's workspace.",
     )
 
 

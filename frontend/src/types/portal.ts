@@ -86,6 +86,11 @@ export interface DocumentErrorsBatchResponse {
   errors: Record<string, DocumentError>;
 }
 
+export interface OperationsStatusBatchResponse {
+  operations: Record<string, OperationEvent>;
+  missing_op_ids: string[];
+}
+
 export interface DocumentManifest {
   schema_version?: number;
   workspace_id: string;

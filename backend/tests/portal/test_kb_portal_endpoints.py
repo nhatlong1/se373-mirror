@@ -1352,3 +1352,96 @@ def test_openapi_marks_mutating_kb_actor_deprecated_and_keeps_reconcile_active()
     reconcile_actor = [p for p in reconcile_params if p["name"] == "actor" and p["in"] == "query"]
     assert len(reconcile_actor) == 1
     assert reconcile_actor[0].get("deprecated") is not True
+
+
+def test_operations_status_batch_returns_workspace_ops_and_flags_missing_or_cross_tenant(
+    portal_client, mock_knowledge_service
+):
+    """POST /operations/status returns workspace ops and lists unknown or cross-tenant IDs in missing_op_ids."""
+    from services.knowledge.schemas import OperationEvent
+
+    op_ws1_a = OperationEvent(
+        op_id="op_ws1_a",
+        kind=OperationKind.INGEST,
+        workspace_id="moc-mien-florist",
+        doc_id="faq.md",
+        seq=2,
+        at="2026-11-01T00:00:05Z",
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.EMBEDDED,
+        stage_index=2,
+        stage_count=5,
+    )
+    op_ws1_b = OperationEvent(
+        op_id="op_ws1_b",
+        kind=OperationKind.INDEX,
+        workspace_id="moc-mien-florist",
+        doc_id="policy.md",
+        seq=3,
+        at="2026-11-01T00:00:10Z",
+        status=OperationStatus.SUCCEEDED,
+        stage=OperationStage.ACTIVE,
+        stage_index=4,
+        stage_count=5,
+    )
+    op_other_ws = OperationEvent(
+        op_id="op_other_ws",
+        kind=OperationKind.INGEST,
+        workspace_id="iron-viet-fitness",
+        doc_id="secret.md",
+        seq=1,
+        at="2026-11-01T00:00:02Z",
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.PARSED,
+        stage_index=1,
+        stage_count=5,
+    )
+    ops_by_id = {
+        "op_ws1_a": op_ws1_a,
+        "op_ws1_b": op_ws1_b,
+        "op_other_ws": op_other_ws,
+    }
+    mock_knowledge_service.get_operation.side_effect = lambda op_id: ops_by_id.get(op_id)
+
+    res = portal_client.post(
+        "/api/v1/kb/operations/status",
+        headers={"X-Workspace-ID": "moc-mien-florist"},
+        json={
+            "op_ids": [
+                "op_ws1_a",
+                "op_ws1_b",
+                "op_ws1_a",  # duplicate
+                "op_other_ws",  # cross-tenant
+                "op_unknown",  # unknown
+            ]
+        },
+    )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert set(body["operations"].keys()) == {"op_ws1_a", "op_ws1_b"}
+    assert body["operations"]["op_ws1_a"]["doc_id"] == "faq.md"
+    assert body["operations"]["op_ws1_b"]["status"] == "SUCCEEDED"
+    assert body["missing_op_ids"] == ["op_other_ws", "op_unknown"]
+
+
+def test_operations_status_batch_empty_list_returns_empty_result(portal_client, mock_knowledge_service):
+    """POST /operations/status accepts an empty op_ids list and returns empty collections."""
+    res = portal_client.post(
+        "/api/v1/kb/operations/status",
+        headers={"X-Workspace-ID": "moc-mien-florist"},
+        json={"op_ids": []},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"operations": {}, "missing_op_ids": []}
+    mock_knowledge_service.get_operation.assert_not_called()
+
+
+def test_operations_status_batch_rejects_batches_larger_than_50(portal_client):
+    """POST /operations/status rejects requests with more than 50 operation IDs with HTTP 422."""
+    res = portal_client.post(
+        "/api/v1/kb/operations/status",
+        headers={"X-Workspace-ID": "moc-mien-florist"},
+        json={"op_ids": [f"op_{i}" for i in range(51)]},
+    )
+    assert res.status_code == 422

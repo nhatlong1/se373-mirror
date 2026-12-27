@@ -32,6 +32,7 @@ vi.mock("@/services/authService", () => ({
 
 vi.mock("@/services/portalKbService", () => ({
   MAX_DOCUMENT_ERRORS_BATCH_SIZE: 50,
+  MAX_OPERATIONS_STATUS_BATCH_SIZE: 50,
   portalKbService: {
     listDocuments: vi.fn(),
     getDocument: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock("@/services/portalKbService", () => ({
     editDocument: vi.fn(),
     subscribeWorkspaceEvents: vi.fn(),
     getOperation: vi.fn(),
+    getOperationsBatch: vi.fn(),
     waitForOperation: vi.fn(),
     reindexDocument: vi.fn(),
     retractDocument: vi.fn(),
@@ -208,17 +210,22 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
   });
 
   it("gates 2-second fallback polling on SSE health (onOpen pauses polling, onError enables it)", async () => {
-    vi.mocked(portalKbService.getOperation).mockResolvedValue({
-      op_id: "op_poll1234",
-      kind: "index",
-      workspace_id: "ws-1",
-      doc_id: "faq.md",
-      seq: 1,
-      at: "2026-01-01T00:00:05Z",
-      status: "RUNNING",
-      stage: "PARSED",
-      stage_index: 1,
-      stage_count: 5,
+    vi.mocked(portalKbService.getOperationsBatch).mockResolvedValue({
+      operations: {
+        op_poll1234: {
+          op_id: "op_poll1234",
+          kind: "index",
+          workspace_id: "ws-1",
+          doc_id: "faq.md",
+          seq: 1,
+          at: "2026-01-01T00:00:05Z",
+          status: "RUNNING",
+          stage: "PARSED",
+          stage_index: 1,
+          stage_count: 5,
+        },
+      },
+      missing_op_ids: [],
     });
     vi.mocked(portalKbService.reindexDocument).mockResolvedValue({
       op_id: "op_poll1234",
@@ -254,13 +261,13 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
       await Promise.resolve();
     });
 
-    // Advance 5 seconds while SSE is healthy: getOperation should NOT be called
+    // Advance 5 seconds while SSE is healthy: getOperationsBatch should NOT be called
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
-    expect(portalKbService.getOperation).not.toHaveBeenCalled();
+    expect(portalKbService.getOperationsBatch).not.toHaveBeenCalled();
 
-    // Simulate SSE error -> fallback polling should start running every 2 seconds
+    // Simulate SSE error -> fallback batch polling should start running every 2 seconds
     act(() => {
       capturedOptions?.onError?.(new Error("stream dropped"));
     });
@@ -268,15 +275,15 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
     });
-    expect(portalKbService.getOperation).toHaveBeenCalledWith("ws-1", "op_poll1234");
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledWith("ws-1", ["op_poll1234"]);
   });
 
-  it("pauses portal fallback polling when tab is hidden and prevents overlapping in-flight getOperation requests", async () => {
-    let resolveOp: ((ev: OperationEvent) => void) | null = null;
-    vi.mocked(portalKbService.getOperation).mockImplementation(
+  it("pauses portal fallback polling when tab is hidden and prevents overlapping in-flight getOperationsBatch requests", async () => {
+    let resolveBatch: ((res: { operations: Record<string, OperationEvent>; missing_op_ids: string[] }) => void) | null = null;
+    vi.mocked(portalKbService.getOperationsBatch).mockImplementation(
       () =>
-        new Promise<OperationEvent>((resolve) => {
-          resolveOp = resolve;
+        new Promise((resolve) => {
+          resolveBatch = resolve;
         })
     );
     vi.mocked(portalKbService.reindexDocument).mockResolvedValue({
@@ -314,7 +321,7 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000);
     });
-    expect(portalKbService.getOperation).not.toHaveBeenCalled();
+    expect(portalKbService.getOperationsBatch).not.toHaveBeenCalled();
 
     // Show tab -> immediate poll starts, and stays non-overlapping while slow request is in flight
     Object.defineProperty(document, "visibilityState", {
@@ -325,27 +332,32 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
       document.dispatchEvent(new Event("visibilitychange"));
       await Promise.resolve();
     });
-    expect(portalKbService.getOperation).toHaveBeenCalledTimes(1);
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledTimes(1);
 
     // Advance 6s while first request is still pending -> no overlapping requests
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000);
     });
-    expect(portalKbService.getOperation).toHaveBeenCalledTimes(1);
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledTimes(1);
 
     // Resolve first request -> next 2s tick polls again
     await act(async () => {
-      resolveOp?.({
-        op_id: "op_slow1234",
-        kind: "index",
-        workspace_id: "ws-1",
-        doc_id: "faq.md",
-        seq: 1,
-        at: "2026-01-01T00:00:05Z",
-        status: "RUNNING",
-        stage: "PARSED",
-        stage_index: 1,
-        stage_count: 5,
+      resolveBatch?.({
+        operations: {
+          op_slow1234: {
+            op_id: "op_slow1234",
+            kind: "index",
+            workspace_id: "ws-1",
+            doc_id: "faq.md",
+            seq: 1,
+            at: "2026-01-01T00:00:05Z",
+            status: "RUNNING",
+            stage: "PARSED",
+            stage_index: 1,
+            stage_count: 5,
+          },
+        },
+        missing_op_ids: [],
       });
       await Promise.resolve();
       await Promise.resolve();
@@ -354,7 +366,40 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
     });
-    expect(portalKbService.getOperation).toHaveBeenCalledTimes(2);
+    expect(portalKbService.getOperationsBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("issues 0 KB document fetches and 0 SSE connections when opening a non-KB tab with no tracked ops", async () => {
+    window.history.replaceState(null, "", "/portal?tab=dashboard");
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue({
+      workspace_id: "ws-1",
+      window_days: 7,
+      total_runs: 0,
+      kb_documents_active: 0,
+      kb_documents_failed: 0,
+      open_tickets: 0,
+      pending_reviews: 0,
+      handoff_rate: 0,
+      avg_latency_ms: 0,
+      daily_runs: [],
+    } as never);
+
+    try {
+      render(<PortalPage />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "Thống kê" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+      });
+
+      expect(portalKbService.listDocuments).not.toHaveBeenCalled();
+      expect(portalKbService.subscribeWorkspaceEvents).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", "/portal");
+      vi.restoreAllMocks();
+    }
   });
 
   it("links the Portal brand logo to /portal and shows the console switcher for owners", async () => {

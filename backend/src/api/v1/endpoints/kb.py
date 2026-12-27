@@ -39,6 +39,8 @@ from schemas.kb import (
     EditDocumentRequest,
     IngestDirectoryRequest,
     KnowledgeQueryRequest,
+    OperationsStatusBatchRequest,
+    OperationsStatusBatchResponse,
     ReconcileResponse,
     RollbackRequest,
     UpdateDocumentMetadataRequest,
@@ -573,6 +575,33 @@ async def subscribe_workspace_events(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post(
+    "/operations/status",
+    response_model=OperationsStatusBatchResponse,
+    summary="Batch-fetch operation event snapshots",
+)
+async def get_operations_status_batch(
+    payload: OperationsStatusBatchRequest,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+) -> OperationsStatusBatchResponse:
+    """Fetch latest status snapshots for a bounded batch of operations within the caller's workspace."""
+    operations: dict[str, OperationEvent] = {}
+    missing_op_ids: list[str] = []
+
+    for op_id in dict.fromkeys(payload.op_ids):
+        op = service.get_operation(op_id)
+        if op is None or op.workspace_id != tenant.workspace_id:
+            missing_op_ids.append(op_id)
+            continue
+        operations[op_id] = op
+
+    return OperationsStatusBatchResponse(
+        operations=operations,
+        missing_op_ids=missing_op_ids,
     )
 
 

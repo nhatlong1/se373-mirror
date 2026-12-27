@@ -347,3 +347,57 @@ describe("DocumentListView inline edit gating and secondary overflow menu", () =
     expect(onDeleteDoc).not.toHaveBeenCalled();
   });
 });
+
+describe("DocumentListView filteredDocs memoization", () => {
+  it("skips refiltering on unrelated parent renders and skips format/status helpers when filters are 'all'", async () => {
+    const portalStatus = await import("@/components/portal/portalStatus");
+    const formatSpy = vi.spyOn(portalStatus, "getFormatGroup");
+    const statusSpy = vi.spyOn(portalStatus, "resolveDocumentPortalStatus");
+
+    // 25 documents (> 10 pageSize) so we can distinguish full-list filter passes from page-row rendering
+    const docs: IndexDocumentEntry[] = Array.from({ length: 25 }, (_, i) => ({
+      doc_key: `key-${i}`,
+      doc_id: `doc-${String(i).padStart(2, "0")}.md`,
+      state: "ACTIVE",
+      active_version: 1,
+      latest_version: 1,
+      updated_at: "2026-01-10T08:30:00Z",
+    }));
+
+    const { rerender } = render(
+      <DocumentListView {...baseProps} documents={docs} reconciling={false} />
+    );
+
+    // With default "all" filters, getFormatGroup & resolveDocumentPortalStatus are only called
+    // for the 10 visible pageDocs (not all 25 documents)
+    expect(formatSpy.mock.calls.length).toBeLessThanOrEqual(10);
+    expect(statusSpy.mock.calls.length).toBeLessThanOrEqual(10);
+
+    // Apply search filter -> triggers 1 filter pass over 25 docs, still skipping format/status helpers
+    formatSpy.mockClear();
+    statusSpy.mockClear();
+    const filterSpy = vi.spyOn(docs, "filter");
+
+    fireEvent.change(screen.getByLabelText("Tìm kiếm tài liệu theo tên"), {
+      target: { value: "doc-0" },
+    });
+
+    expect(filterSpy).toHaveBeenCalledTimes(1);
+    // Only matching pageDocs (doc-00..doc-09 = 10 rows) call format/status during row render;
+    // the 25-doc filter pass itself made 0 format/status calls.
+    expect(formatSpy.mock.calls.length).toBe(10);
+    expect(statusSpy.mock.calls.length).toBe(10);
+
+    // Unrelated parent re-render (reconciling flips) -> filteredDocs useMemo skips docs.filter completely
+    filterSpy.mockClear();
+    rerender(
+      <DocumentListView {...baseProps} documents={docs} reconciling={true} />
+    );
+    expect(filterSpy).not.toHaveBeenCalled();
+
+    formatSpy.mockRestore();
+    statusSpy.mockRestore();
+    filterSpy.mockRestore();
+  });
+});
+
