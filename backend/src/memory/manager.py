@@ -42,6 +42,7 @@ class _SessionScopeEntry:
     """Mutable turn-scoped cache slot for one (manager instance, thread_id) pair."""
 
     snapshot: ConversationSnapshot | None = None
+    checkpoint_exists: bool = False
     depth: int = 0
 
 
@@ -168,6 +169,7 @@ class ConversationMemoryManager:
         finally:
             entry.depth -= 1
             entry.snapshot = None
+            entry.checkpoint_exists = False
             _SESSION_SCOPES.reset(token)
 
     def invalidate_scope(self, conversation_id: str) -> None:
@@ -176,14 +178,15 @@ class ConversationMemoryManager:
         entry = self._get_active_scope_entry(thread_id)
         if entry is not None:
             entry.snapshot = None
+            entry.checkpoint_exists = False
 
     def _load_snapshot_from_store(
         self,
         conversation_id: str,
         thread_id: str,
         config: RunnableConfig,
-    ) -> ConversationSnapshot:
-        """Read and deserialize a single checkpoint tuple into a ConversationSnapshot."""
+    ) -> tuple[ConversationSnapshot, bool]:
+        """Read and deserialize a single checkpoint tuple into (ConversationSnapshot, checkpoint_exists)."""
         checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
         if not checkpoint_tuple:
             logger.debug(
@@ -192,14 +195,17 @@ class ConversationMemoryManager:
                 conversation_id,
             )
             self._persisted_message_digests[thread_id] = set()
-            return ConversationSnapshot(
-                state=ConversationState(
-                    workspace_id=self.workspace_id,
-                    conversation_id=conversation_id,
-                    turn_count=0,
+            return (
+                ConversationSnapshot(
+                    state=ConversationState(
+                        workspace_id=self.workspace_id,
+                        conversation_id=conversation_id,
+                        turn_count=0,
+                    ),
+                    messages=[],
+                    has_state=False,
                 ),
-                messages=[],
-                has_state=False,
+                False,
             )
 
         metadata = checkpoint_tuple.metadata or {}
@@ -231,31 +237,39 @@ class ConversationMemoryManager:
             turn_count,
             len(messages),
         )
-        return ConversationSnapshot(
-            state=ConversationState(
-                workspace_id=self.workspace_id,
-                conversation_id=conversation_id,
-                primary_intent=channel_values.get("primary_intent"),
-                verified_info=channel_values.get("verified_info") or {},
-                next_step=channel_values.get("next_step"),
-                turn_count=turn_count,
-                summary=channel_values.get("summary"),
-                metadata=channel_values.get("metadata") or {},
+        return (
+            ConversationSnapshot(
+                state=ConversationState(
+                    workspace_id=self.workspace_id,
+                    conversation_id=conversation_id,
+                    primary_intent=channel_values.get("primary_intent"),
+                    verified_info=channel_values.get("verified_info") or {},
+                    next_step=channel_values.get("next_step"),
+                    turn_count=turn_count,
+                    summary=channel_values.get("summary"),
+                    metadata=channel_values.get("metadata") or {},
+                ),
+                messages=messages,
+                has_state=has_state,
             ),
-            messages=messages,
-            has_state=has_state,
+            True,
         )
 
-    def _get_or_load_snapshot(self, conversation_id: str) -> tuple[ConversationSnapshot, bool]:
-        """Return (snapshot, is_cached) using active session_scope if present, else loading fresh from SQLite."""
+    def _get_or_load_snapshot(self, conversation_id: str) -> tuple[ConversationSnapshot, bool, bool]:
+        """Return (snapshot, is_cached, checkpoint_exists) using active session_scope if present."""
         config = self.get_config(conversation_id)
         thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
         entry = self._get_active_scope_entry(thread_id)
         if entry is not None:
             if entry.snapshot is None:
-                entry.snapshot = self._load_snapshot_from_store(conversation_id, thread_id, config)
-            return entry.snapshot, True
-        return self._load_snapshot_from_store(conversation_id, thread_id, config), False
+                entry.snapshot, entry.checkpoint_exists = self._load_snapshot_from_store(
+                    conversation_id,
+                    thread_id,
+                    config,
+                )
+            return entry.snapshot, True, entry.checkpoint_exists
+        snapshot, checkpoint_exists = self._load_snapshot_from_store(conversation_id, thread_id, config)
+        return snapshot, False, checkpoint_exists
 
     def load_snapshot(self, conversation_id: str) -> ConversationSnapshot:
         """Load ConversationState, messages, and has_state in a single checkpoint read.
@@ -263,17 +277,43 @@ class ConversationMemoryManager:
         When called inside `session_scope(conversation_id)`, populates the turn-scoped cache on
         the first read and returns defensive copies on every call.
         """
-        snapshot, is_cached = self._get_or_load_snapshot(conversation_id)
+        snapshot, is_cached, _ = self._get_or_load_snapshot(conversation_id)
         return _clone_snapshot(snapshot) if is_cached else snapshot
 
     def load_state(self, conversation_id: str) -> ConversationState:
         """Load conversation state from the latest checkpoint for the given conversation_id."""
-        snapshot, is_cached = self._get_or_load_snapshot(conversation_id)
+        snapshot, is_cached, checkpoint_exists = self._get_or_load_snapshot(conversation_id)
+        if not checkpoint_exists:
+            logger.debug(
+                "No checkpoint found for workspace_id=%s conversation_id=%s; returning initial state",
+                self.workspace_id,
+                conversation_id,
+            )
+        else:
+            logger.debug(
+                "Loaded checkpoint state for workspace_id=%s conversation_id=%s turn_count=%s",
+                self.workspace_id,
+                conversation_id,
+                snapshot.state.turn_count,
+            )
         return snapshot.state.model_copy(deep=True) if is_cached else snapshot.state
 
     def load_messages(self, conversation_id: str) -> list[BaseMessage]:
         """Load message history from the latest checkpoint for the given conversation_id."""
-        snapshot, is_cached = self._get_or_load_snapshot(conversation_id)
+        snapshot, is_cached, checkpoint_exists = self._get_or_load_snapshot(conversation_id)
+        if not checkpoint_exists:
+            logger.debug(
+                "No checkpoint messages found for workspace_id=%s conversation_id=%s",
+                self.workspace_id,
+                conversation_id,
+            )
+        else:
+            logger.debug(
+                "Loaded %d checkpoint message(s) for workspace_id=%s conversation_id=%s",
+                len(snapshot.messages),
+                self.workspace_id,
+                conversation_id,
+            )
         return list(snapshot.messages) if is_cached else snapshot.messages
 
     def save_state(
@@ -394,6 +434,7 @@ class ConversationMemoryManager:
                 messages=snapshot_messages,
                 has_state=snapshot_has_state,
             )
+            entry.checkpoint_exists = True
 
         logger.debug(
             "Saved checkpoint %s for workspace_id=%s conversation_id=%s turn_count=%s messages=%d",
@@ -408,7 +449,7 @@ class ConversationMemoryManager:
 
     def has_state(self, conversation_id: str) -> bool:
         """Check whether an active conversation state exists for conversation_id."""
-        snapshot, _ = self._get_or_load_snapshot(conversation_id)
+        snapshot, _, _ = self._get_or_load_snapshot(conversation_id)
         return snapshot.has_state
 
     def clear_state(self, conversation_id: str) -> None:
