@@ -86,6 +86,9 @@ python backend/scripts/check_logging_guardrails.py
 # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
 python tools/check_workflow_action_pins.py
 
+# Tool parity guardrail: shared lint tool versions must match across CI, pre-commit, and backend/pyproject.toml
+python tools/check_lint_tool_versions.py
+
 # Secret scan against .secrets.baseline
 git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files '.*\.lock$' \

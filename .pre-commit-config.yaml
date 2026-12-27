@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # v0.17.6  # pragma: allowlist secret
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # v0.17.8  # pragma: allowlist secret
     hooks:
       - id: ruff
         args: [--fix]
@@ -45,6 +45,13 @@ repos:
         language: python
         additional_dependencies: [pyyaml==6.0.5]
         files: ^(\.github/workflows/.*\.ya?ml|tools/check_workflow_action_pins\.py)$
+        pass_filenames: false
+      - id: check-lint-tool-versions
+        name: Check lint tool version parity
+        entry: python tools/check_lint_tool_versions.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.5]
+        files: ^(\.github/requirements-(lint|gitops)\.txt|\.pre-commit-config\.yaml|backend/pyproject\.toml|tools/check_lint_tool_versions\.py)$
         pass_filenames: false
       - id: ty
         name: ty type check
