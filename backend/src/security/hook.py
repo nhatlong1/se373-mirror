@@ -222,11 +222,6 @@ def get_security_hook() -> PiiSecurityHook:
     return PiiSecurityHook.get_instance()
 
 
-def mask_for_memory(payload: Any) -> Any:
-    """Centralized sanitization for writing to conversation memory."""
-    return get_security_hook().sanitize(payload, "memory")
-
-
 def mask_for_checkpoint(payload: Any, *, workspace_id: str | None = None) -> Any:
     """Centralized sanitization for writing to SQLite checkpointer."""
     return get_security_hook().sanitize(payload, "checkpoint", workspace_id=workspace_id)

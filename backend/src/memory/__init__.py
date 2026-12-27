@@ -26,12 +26,10 @@ from memory.customer_profile import (
 )
 from memory.manager import ConversationMemoryManager, ConversationSnapshot
 from memory.sanitizer import (
-    sanitize_conversation_state,
     sanitize_message,
-    sanitize_state_dict,
     scan_for_unmasked_pii,
 )
-from memory.state import ConversationState, LangGraphConversationState
+from memory.state import ConversationState
 from memory.thread import assert_tenant_access, build_thread_id, parse_thread_id
 
 __all__ = [
@@ -44,7 +42,6 @@ __all__ = [
     "CustomerProfile",
     "CustomerProfileStore",
     "CustomerProfileStoreUnavailable",
-    "LangGraphConversationState",
     "assert_tenant_access",
     "build_thread_id",
     "close_all_checkpointers",
@@ -58,8 +55,6 @@ __all__ = [
     "is_checkpointer_active",
     "log_profile_audit_event",
     "parse_thread_id",
-    "sanitize_conversation_state",
     "sanitize_message",
-    "sanitize_state_dict",
     "scan_for_unmasked_pii",
 ]
