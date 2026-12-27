@@ -139,7 +139,7 @@ describe("portalConfigService.getReadiness", () => {
     vi.restoreAllMocks();
   });
 
-  it("fetches /health/ready with cache: no-store and parses ReadinessResponse JSON", async () => {
+  it("fetches /health/ready with cache: no-store and parses ReadinessResponse JSON including worker stats", async () => {
     const payload = {
       status: "ok",
       version: "1.2.3",
@@ -149,6 +149,26 @@ describe("portalConfigService.getReadiness", () => {
         auth_verified: true,
         error_count: 0,
         last_error: null,
+      },
+      sse_delivery_worker: {
+        enqueued: 120,
+        flushed: 120,
+        dropped: 0,
+        batches_flushed: 15,
+        errors: 0,
+        pending: 0,
+        running: true,
+      },
+      messenger_queue: {
+        mode: "valkey",
+        running: true,
+        enqueued: 45,
+        succeeded: 44,
+        retried: 1,
+        dead_lettered: 0,
+        dropped: 0,
+        pending: 1,
+        failed: 0,
       },
     };
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -165,6 +185,8 @@ describe("portalConfigService.getReadiness", () => {
     expect(url).toBe(`${ENV.API_BASE_URL}/health/ready`);
     expect(init).toEqual({ cache: "no-store" });
     expect(result).toEqual(payload);
+    expect(result.sse_delivery_worker).toEqual(payload.sse_delivery_worker);
+    expect(result.messenger_queue).toEqual(payload.messenger_queue);
   });
 
   it("throws PortalApiError with parsed message and status on non-OK HTTP responses", async () => {

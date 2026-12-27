@@ -1,7 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useState } from "react";
-import { ReadinessResponse } from "@/types/portalConfig";
+import {
+  MessengerQueueStatus,
+  ReadinessResponse,
+  SseDeliveryWorkerStatus,
+} from "@/types/portalConfig";
 import { Notice, StatusPill, formatDateTime, formatNumber } from "./shared";
 
 export interface ReadinessStatusState {
@@ -75,6 +79,47 @@ export function useReadinessStatus(
   };
 }
 
+interface WorkerAnomalies {
+  hasAnomaly: boolean;
+  sseIssues: string[];
+  messengerIssues: string[];
+  summary: string | null;
+}
+
+export function getWorkerAnomalies(readiness: ReadinessResponse | null): WorkerAnomalies {
+  const sseIssues: string[] = [];
+  const messengerIssues: string[] = [];
+
+  const sse = readiness?.sse_delivery_worker;
+  if (sse) {
+    if (!sse.running) sseIssues.push("đã dừng");
+    if (sse.errors > 0) sseIssues.push(`${formatNumber(sse.errors)} lỗi`);
+    if (sse.dropped > 0) sseIssues.push(`${formatNumber(sse.dropped)} bị loại bỏ`);
+  }
+
+  const mq = readiness?.messenger_queue;
+  if (mq) {
+    if (!mq.running) messengerIssues.push("đã dừng");
+    if (mq.dead_lettered > 0) messengerIssues.push(`${formatNumber(mq.dead_lettered)} dead-letter`);
+    if (mq.dropped > 0) messengerIssues.push(`${formatNumber(mq.dropped)} bị loại bỏ`);
+  }
+
+  const parts: string[] = [];
+  if (sseIssues.length > 0) {
+    parts.push(`SSE delivery worker: ${sseIssues.join(", ")}`);
+  }
+  if (messengerIssues.length > 0) {
+    parts.push(`Hàng đợi Messenger: ${messengerIssues.join(", ")}`);
+  }
+
+  return {
+    hasAnomaly: parts.length > 0,
+    sseIssues,
+    messengerIssues,
+    summary: parts.length > 0 ? parts.join(" · ") : null,
+  };
+}
+
 function getPillProps(state: ReadinessStatusState): {
   pillState: "ok" | "warn" | "na";
   label: string;
@@ -88,6 +133,9 @@ function getPillProps(state: ReadinessStatusState): {
   if (state.readiness.status === "degraded") {
     return { pillState: "warn", label: "Hệ thống suy giảm" };
   }
+  if (getWorkerAnomalies(state.readiness).hasAnomaly) {
+    return { pillState: "warn", label: "Cảnh báo worker" };
+  }
   if (!state.readiness.telemetry.enabled) {
     return { pillState: "ok", label: "Sẵn sàng · Telemetry tắt" };
   }
@@ -100,37 +148,141 @@ function formatAuthVerified(authVerified: boolean | null): string {
   return "Chưa kiểm tra";
 }
 
-function ReadinessDetailsGrid({ readiness }: { readiness: ReadinessResponse }) {
-  const { telemetry } = readiness;
+function formatQueueMode(mode: string): string {
+  if (mode === "valkey") return "Valkey";
+  if (mode === "in_process") return "In-process";
+  return mode;
+}
+
+function StatCell({
+  label,
+  value,
+  tone = "default",
+  tabular = true,
+}: {
+  label: string;
+  value: string;
+  tone?: "default" | "ok" | "warn";
+  tabular?: boolean;
+}) {
+  const isWarn = tone === "warn";
+  const valueClass =
+    tone === "ok"
+      ? "font-medium text-status-success"
+      : isWarn
+        ? "font-semibold text-status-high"
+        : "font-medium text-ink";
+
   return (
-    <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-current/15 pt-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
-      <div className="flex items-baseline gap-1.5">
-        <dt className="text-ink-mute">Phiên bản:</dt>
-        <dd className="font-mono font-medium text-ink">{readiness.version}</dd>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <dt className="text-ink-mute">Cập nhật lúc:</dt>
-        <dd className="font-medium tabular-nums text-ink">{formatDateTime(readiness.timestamp)}</dd>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <dt className="text-ink-mute">Langfuse telemetry:</dt>
-        <dd className="font-medium text-ink">{telemetry.enabled ? "Đang bật" : "Đã tắt"}</dd>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <dt className="text-ink-mute">Xác thực Langfuse:</dt>
-        <dd className="font-medium text-ink">{formatAuthVerified(telemetry.auth_verified)}</dd>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <dt className="text-ink-mute">Số lỗi telemetry:</dt>
-        <dd className="font-medium tabular-nums text-ink">{formatNumber(telemetry.error_count)}</dd>
-      </div>
-      <div className="flex items-baseline gap-1.5 sm:col-span-2 lg:col-span-1">
-        <dt className="text-ink-mute shrink-0">Lỗi gần nhất:</dt>
-        <dd className="truncate font-mono font-medium text-ink" title={telemetry.last_error ?? undefined}>
-          {telemetry.last_error ?? "Không có"}
-        </dd>
-      </div>
-    </dl>
+    <div
+      className={
+        isWarn
+          ? "flex flex-col rounded-md border border-status-high/35 bg-status-high/10 px-2 py-1"
+          : "flex flex-col py-1"
+      }
+    >
+      <dt className="text-[10px] leading-tight text-ink-mute">{label}</dt>
+      <dd className={`${valueClass}${tabular ? " tabular-nums" : ""}`}>{value}</dd>
+    </div>
+  );
+}
+
+function SseWorkerDetailsSection({ worker }: { worker: SseDeliveryWorkerStatus }) {
+  return (
+    <div className="mt-2.5 border-t border-current/15 pt-2.5">
+      <div className="text-[11px] font-semibold text-ink">SSE delivery worker</div>
+      <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-4 lg:grid-cols-7">
+        <StatCell
+          label="Trạng thái"
+          value={worker.running ? "Đang chạy" : "Đã dừng"}
+          tone={worker.running ? "ok" : "warn"}
+          tabular={false}
+        />
+        <StatCell label="Đang chờ" value={formatNumber(worker.pending)} />
+        <StatCell label="Đã đưa vào hàng đợi" value={formatNumber(worker.enqueued)} />
+        <StatCell label="Đã ghi" value={formatNumber(worker.flushed)} />
+        <StatCell label="Số batch" value={formatNumber(worker.batches_flushed)} />
+        <StatCell
+          label="Bị loại bỏ"
+          value={formatNumber(worker.dropped)}
+          tone={worker.dropped > 0 ? "warn" : "default"}
+        />
+        <StatCell
+          label="Số lỗi"
+          value={formatNumber(worker.errors)}
+          tone={worker.errors > 0 ? "warn" : "default"}
+        />
+      </dl>
+    </div>
+  );
+}
+
+function MessengerQueueDetailsSection({ queue }: { queue: MessengerQueueStatus }) {
+  return (
+    <div className="mt-2.5 border-t border-current/15 pt-2.5">
+      <div className="text-[11px] font-semibold text-ink">Hàng đợi Messenger</div>
+      <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-4 lg:grid-cols-8">
+        <StatCell label="Chế độ" value={formatQueueMode(queue.mode)} tabular={false} />
+        <StatCell
+          label="Trạng thái"
+          value={queue.running ? "Đang chạy" : "Đã dừng"}
+          tone={queue.running ? "ok" : "warn"}
+          tabular={false}
+        />
+        <StatCell label="Đang chờ" value={formatNumber(queue.pending)} />
+        <StatCell label="Đã đưa vào hàng đợi" value={formatNumber(queue.enqueued)} />
+        <StatCell label="Thành công" value={formatNumber(queue.succeeded)} />
+        <StatCell label="Thử lại" value={formatNumber(queue.retried)} />
+        <StatCell
+          label="Dead-letter"
+          value={formatNumber(queue.dead_lettered)}
+          tone={queue.dead_lettered > 0 ? "warn" : "default"}
+        />
+        <StatCell
+          label="Bị loại bỏ"
+          value={formatNumber(queue.dropped)}
+          tone={queue.dropped > 0 ? "warn" : "default"}
+        />
+      </dl>
+    </div>
+  );
+}
+
+function ReadinessDetailsGrid({ readiness }: { readiness: ReadinessResponse }) {
+  const { telemetry, sse_delivery_worker: sseWorker, messenger_queue: messengerQueue } = readiness;
+  return (
+    <div>
+      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-current/15 pt-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-ink-mute">Phiên bản:</dt>
+          <dd className="font-mono font-medium text-ink">{readiness.version}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-ink-mute">Cập nhật lúc:</dt>
+          <dd className="font-medium tabular-nums text-ink">{formatDateTime(readiness.timestamp)}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-ink-mute">Langfuse telemetry:</dt>
+          <dd className="font-medium text-ink">{telemetry.enabled ? "Đang bật" : "Đã tắt"}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-ink-mute">Xác thực Langfuse:</dt>
+          <dd className="font-medium text-ink">{formatAuthVerified(telemetry.auth_verified)}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-ink-mute">Số lỗi telemetry:</dt>
+          <dd className="font-medium tabular-nums text-ink">{formatNumber(telemetry.error_count)}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5 sm:col-span-2 lg:col-span-1">
+          <dt className="text-ink-mute shrink-0">Lỗi gần nhất:</dt>
+          <dd className="truncate font-mono font-medium text-ink" title={telemetry.last_error ?? undefined}>
+            {telemetry.last_error ?? "Không có"}
+          </dd>
+        </div>
+      </dl>
+      {sseWorker && <SseWorkerDetailsSection worker={sseWorker} />}
+      {messengerQueue && <MessengerQueueDetailsSection queue={messengerQueue} />}
+    </div>
   );
 }
 
@@ -138,6 +290,9 @@ function ReadinessDetailsGrid({ readiness }: { readiness: ReadinessResponse }) {
 export function ReadinessStatusBadge({ status }: { status: ReadinessStatusState }) {
   if (!status.enabled) return null;
   const { pillState, label } = getPillProps(status);
+  const workerAnomalies = getWorkerAnomalies(status.readiness);
+  const summarySuffix = workerAnomalies.summary ? `. ${workerAnomalies.summary}` : "";
+  const titlePrefix = workerAnomalies.summary ? `${workerAnomalies.summary} — ` : "";
 
   return (
     <button
@@ -145,8 +300,8 @@ export function ReadinessStatusBadge({ status }: { status: ReadinessStatusState 
       onClick={status.toggleExpanded}
       aria-expanded={status.expanded}
       aria-controls={status.detailsId}
-      aria-label={`Trạng thái hệ thống: ${label}. Bấm để xem chi tiết readiness và telemetry.`}
-      title="Bấm để xem chi tiết trạng thái sẵn sàng và Langfuse telemetry"
+      aria-label={`Trạng thái hệ thống: ${label}${summarySuffix}. Bấm để xem chi tiết readiness, telemetry và hàng đợi worker.`}
+      title={`${titlePrefix}Bấm để xem chi tiết trạng thái sẵn sàng, Langfuse telemetry và hàng đợi worker`}
       className="cursor-pointer rounded-md bizcare-focus motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-85"
     >
       <StatusPill state={pillState} label={label} />
@@ -155,13 +310,15 @@ export function ReadinessStatusBadge({ status }: { status: ReadinessStatusState 
 }
 
 /**
- * Renders a degraded warning Notice automatically when server status === "degraded",
- * or an expandable diagnostic detail Notice when the operator clicks the header pill.
+ * Renders a warning Notice automatically when server status === "degraded" or when
+ * background worker/queue anomalies exist, or an expandable diagnostic detail Notice
+ * when the operator clicks the header pill.
  */
 export function ReadinessStatusBanner({ status }: { status: ReadinessStatusState }) {
   if (!status.enabled) return null;
 
   const { readiness, unavailable, expanded, detailsId, closeExpanded } = status;
+  const workerAnomalies = getWorkerAnomalies(readiness);
 
   if (readiness?.status === "degraded") {
     const { telemetry } = readiness;
@@ -197,6 +354,27 @@ export function ReadinessStatusBanner({ status }: { status: ReadinessStatusState
                 </>
               )}
             </div>
+            {workerAnomalies.summary && (
+              <div className="text-ink-soft tabular-nums">
+                Cảnh báo worker nền: {workerAnomalies.summary}
+              </div>
+            )}
+            {expanded && <ReadinessDetailsGrid readiness={readiness} />}
+          </div>
+        </Notice>
+      </div>
+    );
+  }
+
+  if (readiness?.status === "ok" && workerAnomalies.hasAnomaly) {
+    return (
+      <div id={detailsId} className="mb-4">
+        <Notice kind="warning" onClose={expanded ? closeExpanded : undefined}>
+          <div className="space-y-1">
+            <div className="font-semibold">Cảnh báo worker nền</div>
+            {workerAnomalies.summary && (
+              <div className="text-ink-soft tabular-nums">{workerAnomalies.summary}</div>
+            )}
             {expanded && <ReadinessDetailsGrid readiness={readiness} />}
           </div>
         </Notice>
