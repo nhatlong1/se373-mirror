@@ -645,17 +645,18 @@ class UC03Agent:
         ws_token = workspace_id_var.set(self.workspace_id)
         lf_trace_token = langfuse_trace_id_var.set(lf_trace_id)
         try:
-            return await self._arun_turn(
-                message=message,
-                session_id=session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                today=today,
-                intent_hint=intent_hint,
-                intent_result=intent_result,
-                defer_confirmation_reminder=defer_confirmation_reminder,
-                config=config,
-            )
+            with self._memory.session_scope(session_id):
+                return await self._arun_turn(
+                    message=message,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    run_id=run_id,
+                    today=today,
+                    intent_hint=intent_hint,
+                    intent_result=intent_result,
+                    defer_confirmation_reminder=defer_confirmation_reminder,
+                    config=config,
+                )
         finally:
             langfuse_trace_id_var.reset(lf_trace_token)
             workspace_id_var.reset(ws_token)

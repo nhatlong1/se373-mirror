@@ -24,7 +24,7 @@ from memory.customer_profile import (
     get_workspace_profile_retention_days,
     log_profile_audit_event,
 )
-from memory.manager import ConversationMemoryManager
+from memory.manager import ConversationMemoryManager, ConversationSnapshot
 from memory.sanitizer import (
     sanitize_conversation_state,
     sanitize_message,
@@ -39,6 +39,7 @@ __all__ = [
     "DEFAULT_PROFILE_RETENTION_DAYS",
     "PROFILE_ALLOWLIST_KEYS",
     "ConversationMemoryManager",
+    "ConversationSnapshot",
     "ConversationState",
     "CustomerProfile",
     "CustomerProfileStore",
