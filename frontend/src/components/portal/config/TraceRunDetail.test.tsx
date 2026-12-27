@@ -600,6 +600,97 @@ describe("TraceRunDetail — observability parity", () => {
     expect(screen.queryByRole("link", { name: /Mở trên Langfuse/i })).not.toBeInTheDocument();
   });
 
+  it("renders UC-02 tool labels, amber skipped pills, and diagnostic metadata inside Chi tiết kỹ thuật", () => {
+    const uc02Detail: Detail = {
+      ...detail,
+      tool_calls: [
+        {
+          tool_name: "search_kb",
+          arguments: { query: "chính sách đổi trả" },
+          output: { hits: 4 },
+          latency_ms: 142,
+          status: "success",
+        },
+        {
+          tool_name: "read_chunks",
+          arguments: { chunk_ids: ["chk_8821", "chk_8824"] },
+          output: { skipped: true, message: "Quota exhausted for read_chunks" },
+          latency_ms: 1,
+          status: "skipped",
+          metadata: {
+            budget_skipped: true,
+            unproductive: true,
+            reason: "read_chunks_quota_exhausted",
+          },
+        },
+        {
+          tool_name: "list_documents",
+          arguments: { query: "bảo hành" },
+          output: { skipped: true },
+          latency_ms: 2,
+          status: "SKIPPED",
+          metadata: {},
+        },
+        {
+          tool_name: "query_table",
+          arguments: { table: "pricing" },
+          output: { rows: 3 },
+          latency_ms: 38,
+          status: "success",
+        },
+        {
+          tool_name: "submit_answer",
+          arguments: { citations: ["doc-1"] },
+          output: { accepted: true },
+          latency_ms: 12,
+          status: "success",
+        },
+      ],
+    };
+
+    render(<TraceRunDetail detail={uc02Detail} />);
+
+    expect(screen.getByText("Tìm kho tri thức")).toBeInTheDocument();
+    expect(screen.getByText("Đọc đoạn tài liệu")).toBeInTheDocument();
+    expect(screen.getByText("Liệt kê tài liệu")).toBeInTheDocument();
+    expect(screen.getByText("Tra cứu bảng dữ liệu")).toBeInTheDocument();
+    expect(screen.getByText("Gửi câu trả lời có trích dẫn")).toBeInTheDocument();
+
+    const skippedPills = screen.getAllByText("Bỏ qua");
+    expect(skippedPills).toHaveLength(2);
+    skippedPills.forEach((pill) => {
+      expect(pill.className).toContain("text-status-high");
+      expect(pill.className).not.toContain("text-status-success");
+      expect(pill.className).not.toContain("text-status-urgent");
+    });
+
+    // Skipped card stays collapsed by default, then reveals metadata under Chi tiết kỹ thuật
+    const readChunksBtn = screen.getByRole("button", { name: /Đọc đoạn tài liệu/ });
+    expect(readChunksBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(readChunksBtn);
+    expect(readChunksBtn).toHaveAttribute("aria-expanded", "true");
+
+    const techToggle = screen.getByRole("button", { name: /Chi tiết kỹ thuật/i });
+    fireEvent.click(techToggle);
+    expect(screen.getByText("Siêu dữ liệu chẩn đoán")).toBeInTheDocument();
+    expect(screen.getByText(/read_chunks_quota_exhausted/)).toBeInTheDocument();
+    expect(screen.getByText(/budget_skipped/)).toBeInTheDocument();
+
+    // Collapse read_chunks and open list_documents (empty metadata `{}`) -> omits metadata heading
+    fireEvent.click(readChunksBtn);
+    const listDocsBtn = screen.getByRole("button", { name: /Liệt kê tài liệu/ });
+    fireEvent.click(listDocsBtn);
+    fireEvent.click(screen.getByRole("button", { name: /Chi tiết kỹ thuật/i }));
+    expect(screen.queryByText("Siêu dữ liệu chẩn đoán")).not.toBeInTheDocument();
+
+    // Collapse list_documents and open search_kb (undefined metadata) -> omits metadata heading
+    fireEvent.click(listDocsBtn);
+    const searchKbBtn = screen.getByRole("button", { name: /Tìm kho tri thức/ });
+    fireEvent.click(searchKbBtn);
+    fireEvent.click(screen.getByRole("button", { name: /Chi tiết kỹ thuật/i }));
+    expect(screen.queryByText("Siêu dữ liệu chẩn đoán")).not.toBeInTheDocument();
+  });
+
   it("renders a visible compaction summary when compaction succeeds and keeps raw JSON in technical details", () => {
     const compactedDetail: Detail = {
       ...detail,

@@ -400,16 +400,28 @@ function ToolCallCard({ call }: { call: TraceToolCall }) {
     attempts?: number;
   };
   const resultStatus = output.status;
-  const failed = call.status === "error" || (resultStatus !== undefined && !OK_TOOL_STATUSES.has(resultStatus));
+  const isSkippedResult =
+    typeof resultStatus === "string" && resultStatus.trim().toLowerCase() === "skipped";
+  const failed =
+    call.status === "error" ||
+    (resultStatus !== undefined && !OK_TOOL_STATUSES.has(resultStatus) && !isSkippedResult);
   const retries = typeof output.attempts === "number" && output.attempts > 1 ? output.attempts - 1 : 0;
   const [open, setOpen] = useState(failed);
   const rawStatus = resultStatus ?? call.status ?? (failed ? "error" : "ok");
+  const isSkipped = !failed && rawStatus.trim().toLowerCase() === "skipped";
+  const statusState = failed ? "fail" : isSkipped ? "warn" : "ok";
+  const hasMetadata =
+    call.metadata !== null &&
+    call.metadata !== undefined &&
+    typeof call.metadata === "object" &&
+    !Array.isArray(call.metadata) &&
+    Object.keys(call.metadata).length > 0;
   return (
     <div className="rounded-lg border border-edgeHair">
       <button type="button" onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle bizcare-focus" aria-expanded={open}>
         <span className="text-ink-mute">{open ? "▾" : "▸"}</span>
         <span className="font-semibold text-ink" title={call.tool_name}>{toolLabel(call.tool_name)}</span>
-        <StatusPill state={failed ? "fail" : "ok"} label={getToolResultStatusLabel(rawStatus, failed)} />
+        <StatusPill state={statusState} label={getToolResultStatusLabel(rawStatus, failed)} />
         {retries > 0 && <StatusPill state="warn" label={`gọi lại ${retries} lần`} />}
         <span className="ml-auto text-ink-mute tabular-nums">{call.latency_ms !== undefined ? `${call.latency_ms} ms` : ""}</span>
       </button>
@@ -431,6 +443,12 @@ function ToolCallCard({ call }: { call: TraceToolCall }) {
                   <JsonBlock value={call.error ?? call.output} />
                 </div>
               </div>
+              {hasMetadata && (
+                <div>
+                  <div className="text-[10px] font-semibold text-ink-mute mb-1">Siêu dữ liệu chẩn đoán</div>
+                  <JsonBlock value={call.metadata} />
+                </div>
+              )}
             </div>
           </TechnicalDetailsDisclosure>
         </div>
