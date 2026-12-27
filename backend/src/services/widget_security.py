@@ -14,8 +14,11 @@ import json
 import logging
 import os
 import secrets
+import stat
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from core.config import (
     DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS,
@@ -29,6 +32,7 @@ from core.config import (
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from memory.config import get_checkpoint_base_dir
 from schemas.ticket import Channel, conversation_channel
+from tools.workspace import _FileStatKey, register_workspace_invalidation_hook
 
 logger = logging.getLogger(__name__)
 
@@ -102,27 +106,97 @@ def is_domain_allowed(host_domain: str, allowed_domains: list[str]) -> bool:
     return False
 
 
+_WIDGET_CONFIG_CACHE_LOCK = threading.Lock()
+_WIDGET_CONFIG_CACHE: dict[str, tuple[_FileStatKey, WorkspaceSecurityConfig | None]] = {}
+_WIDGET_SIGNING_KEY_CACHE_LOCK = threading.Lock()
+_WIDGET_SIGNING_KEY_CACHE: tuple[_FileStatKey, bytes] | None = None
+
+
+def _file_stat_key(path: Path) -> _FileStatKey | None:
+    """Return `(resolved_path, st_mtime_ns, st_size)` for a regular file without redundant path-walk syscalls."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (os.path.abspath(os.fspath(path)), st.st_mtime_ns, st.st_size)
+
+
+def invalidate_workspace_security_config(workspace_id: str) -> None:
+    """Clear the cached widget security config for a single workspace."""
+    clean_ws = workspace_id.strip()
+    with _WIDGET_CONFIG_CACHE_LOCK:
+        _WIDGET_CONFIG_CACHE.pop(clean_ws, None)
+        if clean_ws != workspace_id:
+            _WIDGET_CONFIG_CACHE.pop(workspace_id, None)
+
+
+def clear_widget_security_caches() -> None:
+    """Clear all in-memory widget security caches (config and local signing key)."""
+    global _WIDGET_SIGNING_KEY_CACHE
+    with _WIDGET_CONFIG_CACHE_LOCK:
+        _WIDGET_CONFIG_CACHE.clear()
+    with _WIDGET_SIGNING_KEY_CACHE_LOCK:
+        _WIDGET_SIGNING_KEY_CACHE = None
+
+
+register_workspace_invalidation_hook(invalidate_workspace_security_config)
+
+
 def get_workspace_security_config(workspace_id: str) -> WorkspaceSecurityConfig | None:
-    """Retrieve workspace security configuration from `<workspace>/widget.json`."""
+    """Retrieve workspace security configuration from `<workspace>/widget.json`.
+
+    Cached in memory keyed by workspace ID and `(resolved_path, st_mtime_ns, st_size)` so
+    unchanged files incur zero disk reads while edits or deletions take effect immediately.
+    """
     clean_ws = workspace_id.strip()
     if not clean_ws:
         return None
     try:
         path = workspace_file(clean_ws, WIDGET_FILE)
     except ConfigError:
+        with _WIDGET_CONFIG_CACHE_LOCK:
+            _WIDGET_CONFIG_CACHE.pop(clean_ws, None)
         return None
-    if not path.is_file():
+
+    stat_key = _file_stat_key(path)
+    if stat_key is None:
+        with _WIDGET_CONFIG_CACHE_LOCK:
+            _WIDGET_CONFIG_CACHE.pop(clean_ws, None)
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
+
+    with _WIDGET_CONFIG_CACHE_LOCK:
+        cached = _WIDGET_CONFIG_CACHE.get(clean_ws)
+        if cached is not None and cached[0] == stat_key:
+            return cached[1]
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        with _WIDGET_CONFIG_CACHE_LOCK:
+            _WIDGET_CONFIG_CACHE.pop(clean_ws, None)
+        return None
+    except ValueError:
+        with _WIDGET_CONFIG_CACHE_LOCK:
+            _WIDGET_CONFIG_CACHE.pop(clean_ws, None)
+        raise
+
     public_key = str(data.get("public_key") or "").strip()
     # No key = widget not activated yet: the owner gets one on the portal (S8)
-    if not public_key:
-        return None
-    return WorkspaceSecurityConfig(
-        workspace_id=str(data.get("workspace_id") or clean_ws),
-        public_key=public_key,
-        allowed_domains=[str(d) for d in data.get("allowed_domains", [])],
+    config: WorkspaceSecurityConfig | None = (
+        None
+        if not public_key
+        else WorkspaceSecurityConfig(
+            workspace_id=str(data.get("workspace_id") or clean_ws),
+            public_key=public_key,
+            allowed_domains=[str(d) for d in data.get("allowed_domains", [])],
+        )
     )
+
+    with _WIDGET_CONFIG_CACHE_LOCK:
+        _WIDGET_CONFIG_CACHE[clean_ws] = (stat_key, config)
+    return config
 
 
 def _extract_header_domain(origin_header: str | None, referer_header: str | None) -> str:
@@ -235,31 +309,61 @@ def _get_widget_signing_key() -> bytes:
     """Return the HMAC-SHA256 signing secret for widget session tokens.
 
     Reads `WIDGET_SESSION_SECRET` when configured; otherwise lazily creates a local
-    0o600 key file inside the checkpoint directory so dev/test runs work out of the box.
+    0o600 key file inside the checkpoint directory and caches it by resolved path and
+    file stat metadata so dev/test runs work without per-request disk I/O or log spam.
     """
+    global _WIDGET_SIGNING_KEY_CACHE
+
     env_secret = (os.getenv(WIDGET_SESSION_SECRET_ENV) or "").strip()
     if env_secret:
         return env_secret.encode("utf-8")
 
     base = get_checkpoint_base_dir()
-    base.mkdir(parents=True, exist_ok=True)
     path = base / WIDGET_SESSION_KEY_FILE
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as file:
-            file.write(secrets.token_hex(32).encode("ascii"))
-        logger.warning(
-            "%s is unset; generated local widget signing key file at %s",
-            WIDGET_SESSION_SECRET_ENV,
-            path,
-        )
-    except FileExistsError:
-        logger.warning(
-            "%s is unset; using existing local widget signing key file at %s",
-            WIDGET_SESSION_SECRET_ENV,
-            path,
-        )
-    return path.read_bytes().strip()
+    stat_key = _file_stat_key(path)
+    if stat_key is not None:
+        with _WIDGET_SIGNING_KEY_CACHE_LOCK:
+            if _WIDGET_SIGNING_KEY_CACHE is not None and _WIDGET_SIGNING_KEY_CACHE[0] == stat_key:
+                return _WIDGET_SIGNING_KEY_CACHE[1]
+
+    with _WIDGET_SIGNING_KEY_CACHE_LOCK:
+        stat_key = _file_stat_key(path)
+        if stat_key is not None:
+            if _WIDGET_SIGNING_KEY_CACHE is not None and _WIDGET_SIGNING_KEY_CACHE[0] == stat_key:
+                return _WIDGET_SIGNING_KEY_CACHE[1]
+            key = path.read_bytes().strip()
+            logger.warning(
+                "%s is unset; using existing local widget signing key file at %s",
+                WIDGET_SESSION_SECRET_ENV,
+                path,
+            )
+            _WIDGET_SIGNING_KEY_CACHE = (stat_key, key)
+            return key
+
+        base.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            stat_key = _file_stat_key(path)
+            key = path.read_bytes().strip()
+            logger.warning(
+                "%s is unset; using existing local widget signing key file at %s",
+                WIDGET_SESSION_SECRET_ENV,
+                path,
+            )
+        else:
+            key = secrets.token_hex(32).encode("ascii")
+            with os.fdopen(fd, "wb") as file:
+                file.write(key)
+            stat_key = _file_stat_key(path)
+            logger.warning(
+                "%s is unset; generated local widget signing key file at %s",
+                WIDGET_SESSION_SECRET_ENV,
+                path,
+            )
+
+        _WIDGET_SIGNING_KEY_CACHE = (stat_key, key) if stat_key is not None else None
+        return key
 
 
 def public_key_fingerprint(public_key: str) -> str:
@@ -335,6 +439,7 @@ def verify_widget_session_token(
     *,
     allow_expired_within_seconds: int = 0,
     now_ts: int | None = None,
+    workspace_config: WorkspaceSecurityConfig | None = None,
 ) -> WidgetSessionClaims:
     """Verify a signed widget session token and check workspace active public-key state.
 
@@ -382,7 +487,11 @@ def verify_widget_session_token(
     if current_ts >= raw_exp + grace:
         raise UnauthorizedError(detail="Phiên widget đã hết hạn. Vui lòng khởi tạo lại phiên.")
 
-    config = get_workspace_security_config(workspace_id)
+    config = (
+        workspace_config
+        if workspace_config is not None and workspace_config.workspace_id == workspace_id
+        else get_workspace_security_config(workspace_id)
+    )
     if config is None:
         raise UnauthorizedError(detail="Workspace không tồn tại hoặc widget đã bị tắt.")
 
@@ -402,6 +511,8 @@ def verify_widget_session_token(
 def resolve_refreshable_session_id(
     previous_token: str | None,
     workspace_id: str,
+    *,
+    workspace_config: WorkspaceSecurityConfig | None = None,
 ) -> str | None:
     """Return the verified session_id from a prior widget token if it belongs to this workspace and key."""
     if not previous_token or not previous_token.strip():
@@ -410,6 +521,7 @@ def resolve_refreshable_session_id(
         claims = verify_widget_session_token(
             previous_token,
             allow_expired_within_seconds=DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS,
+            workspace_config=workspace_config,
         )
     except UnauthorizedError:
         return None
