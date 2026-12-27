@@ -706,15 +706,17 @@ class IngestionPipeline:
         }
         if extra_metadata:
             base_meta.update(extra_metadata)
+        obs_input = {"workspace_id": workspace_id, "doc_id": doc_id, "operation": operation}
         with langfuse_observation(
             f"kb.{operation}",
             as_type="span",
-            input={"workspace_id": workspace_id, "doc_id": doc_id, "operation": operation},
+            input=obs_input,
             metadata=base_meta,
             trace_name=f"kb.{operation}",
             trace_tags=[f"ws:{workspace_id}", f"op:{operation}"],
             trace_user_id=actor,
             trace_metadata=base_meta,
+            trace_input=obs_input,
         ) as lf_obs:
             try:
                 result = fn()

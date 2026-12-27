@@ -444,3 +444,80 @@ def test_workflow_trace_derives_degraded_status_on_rejected_compaction():
         latency_ms=30,
     )
     assert flagged["status"] == TraceStatus.FLAGGED.value
+
+
+def test_decide_writes_status_error_and_latency_on_success_and_exception():
+    import pytest
+
+    from observability.status import TraceStatus
+
+    orch, _, _ = build(complaint(), complaint(), uc03=FakeUC03(reply="Dạ em đã ghi nhận ạ."))
+    res_ok = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-metrics-ok")
+    orch.decide(res_ok.review_id, "approve")
+    d_ok = orch.traces[-1]
+    assert d_ok["node"] == "review_decision"
+    assert d_ok["status"] == TraceStatus.SUCCESS.value
+    assert d_ok["error"] is None
+    assert isinstance(d_ok["total_latency_ms"], int)
+    assert d_ok["total_latency_ms"] >= 0
+
+    res_err = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-metrics-err", run_id="run-rev-err")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Resume failed for customer 0901234567")
+
+    orch.graph.invoke = _boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="Resume failed"):
+        orch.decide(res_err.review_id, "approve")
+
+    d_err = orch.traces[-1]
+    assert d_err["node"] == "review_decision"
+    assert d_err["run_id"] == "run-rev-err"
+    assert d_err["status"] == TraceStatus.ERROR.value
+    assert d_err["error"] is not None
+    assert "0901234567" not in d_err["error"]
+    assert isinstance(d_err["total_latency_ms"], int)
+    assert d_err["total_latency_ms"] >= 0
+    assert d_err["review"]["review_id"] == res_err.review_id
+    assert d_err["review"]["status"] == "approve"
+
+
+def test_uc02_agent_error_is_classified_as_error_in_workflow_trace_and_trace_explorer():
+    from observability.status import TraceStatus
+    from services import trace_explorer
+
+    class CrashingKB:
+        def __init__(self, workspace_id, kb_namespace, llm):
+            pass
+
+        def answer(self, question, history):
+            raise ValueError("vector store exploded")
+
+    orch, _, _ = build(intent(["faq"]), faq=FaqAnswerer(factory=CrashingKB))
+    res = orch.handle("Shop mở cửa mấy giờ?", "s-uc02-crash", run_id="run-uc02-crash")
+    (t,) = orch.traces
+    assert t["handler"] == "uc02"
+    assert t["status"] == TraceStatus.ERROR.value
+    assert t["error"] is not None
+    assert "agent_error" in t["error"]
+    assert "ValueError" in t["error"]
+    assert t["retrieval"]["reason"] == "agent_error"
+    assert t["retrieval"]["error"] == "ValueError"
+
+    summary = trace_explorer.summarize(res.run_id, [t])
+    assert summary["status"] == TraceStatus.ERROR.value
+    assert "llm_error" in summary["flags"]
+
+    # Even if an older record lacked top-level status/error, trace_explorer still classifies agent_error as error.
+    raw_record = {
+        "run_id": "run-legacy-agent-err",
+        "node": "workflow",
+        "workspace_id": WS,
+        "conversation_id": "s-legacy",
+        "timestamp": "2099-01-01T00:00:00+00:00",
+        "handler": "uc02",
+        "retrieval": {"no_info": True, "reason": "agent_error", "error": "ValueError"},
+    }
+    legacy_summary = trace_explorer.summarize("run-legacy-agent-err", [raw_record])
+    assert legacy_summary["status"] == TraceStatus.ERROR.value
+    assert "llm_error" in legacy_summary["flags"]

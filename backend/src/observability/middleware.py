@@ -126,7 +126,10 @@ def create_traced_config(
 
     # Native Langfuse SDK v3 CallbackHandler (Dual-Tracing) — must remain offline-safe
     try:
-        langfuse_handler = create_langfuse_handler(trace_id=langfuse_trace_id)
+        langfuse_handler = create_langfuse_handler(
+            trace_id=langfuse_trace_id,
+            update_trace=phase != "review_resume",
+        )
     except Exception as exc:  # external tracer errors must never break local execution
         if record_langfuse_error(
             "traced_config_handler",

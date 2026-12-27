@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Optional, TypedDict
+from typing import Any, Literal, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -60,7 +60,11 @@ from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
-from observability.langfuse_client import langfuse_observation, update_langfuse_observation
+from observability.langfuse_client import (
+    langfuse_observation,
+    update_langfuse_observation,
+    update_langfuse_trace,
+)
 from observability.middleware import create_traced_config, propagate_config, supports_kwarg
 from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
@@ -362,8 +366,12 @@ def _workflow_status_and_error(
         error_msg = node_errors[0]
 
     rag = details.get("rag") or {}
-    if not error_msg and rag.get("reason") == "llm_error":
+    rag_reason = rag.get("reason")
+    if not error_msg and rag_reason == "llm_error":
         error_msg = "retrieval:llm_error"
+    elif not error_msg and rag_reason == "agent_error":
+        rag_err = rag.get("error")
+        error_msg = f"retrieval:agent_error:{rag_err}" if rag_err else "retrieval:agent_error"
 
     tool_outputs = details.get("tool_outputs") or []
     has_api_unavailable = any(isinstance(o, dict) and o.get("status") == "api_unavailable" for o in tool_outputs)
@@ -394,6 +402,64 @@ def _workflow_status_and_error(
         return TraceStatus.PENDING_REVIEW, None
 
     return TraceStatus.SUCCESS, None
+
+
+def _trace_status_to_langfuse_level(status: TraceStatus) -> Literal["ERROR", "WARNING"] | None:
+    """Map canonical TraceStatus values to Langfuse observation severity levels."""
+    if status == TraceStatus.ERROR:
+        return "ERROR"
+    if status in (TraceStatus.FLAGGED, TraceStatus.DEGRADED):
+        return "WARNING"
+    return None
+
+
+def review_decision_trace(
+    workspace_id: str,
+    session_id: str,
+    run_id: str,
+    review_id: str,
+    decision: str,
+    review_reason: str | None,
+    *,
+    final_response: str,
+    latency_ms: int,
+    nodes: list[dict[str, Any]] | None = None,
+    routing: list[dict[str, Any]] | None = None,
+    token_usage: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """One trace line for a staff review decision/resume with canonical status, error, and latency."""
+    node_errors = [
+        str(n.get("error") or f"node_error:{n.get('node')}")
+        for n in (nodes or [])
+        if isinstance(n, dict) and (n.get("status") == TraceStatus.ERROR.value or n.get("error"))
+    ]
+    trace_error: str | None = error or (node_errors[0] if node_errors else None)
+    trace_status = TraceStatus.ERROR if trace_error else TraceStatus.SUCCESS
+    record: dict[str, Any] = {
+        "run_id": run_id,
+        "node": "review_decision",
+        "workspace_id": workspace_id,
+        "conversation_id": session_id,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "status": trace_status.value,
+        "error": trace_error,
+        "total_latency_ms": latency_ms,
+        "handler": "staff_review",
+        "review": {
+            "review_id": review_id,
+            "status": decision,
+            "reason": review_reason,
+        },
+        "nodes": nodes if nodes is not None else [],
+        "tool_calls": [],
+        "final_response": final_response,
+    }
+    if routing:
+        record["routing"] = routing
+    if token_usage is not None:
+        record["token_usage"] = token_usage
+    return record
 
 
 def workflow_trace(
@@ -490,6 +556,7 @@ def workflow_trace(
             "attempts": rag.get("attempts"),
             "flagged_injection": rag.get("flagged_injection"),
             **_present(
+                error=rag.get("error"),
                 queries=rag.get("queries"),
                 retrieval_rounds=rag.get("retrieval_rounds"),
                 reads=rag.get("reads"),
@@ -1026,7 +1093,6 @@ class BizCareOrchestrator:
                 self._progress_callbacks[run_id] = on_status
             if on_part is not None:
                 self._part_callbacks[run_id] = on_part
-            invoke_error: Exception | None = None
             obs_metadata = {
                 "workspace_id": self.workspace_id,
                 "conversation_id": session_id,
@@ -1035,25 +1101,35 @@ class BizCareOrchestrator:
             }
             trace_tags = list(config.get("tags") or []) if isinstance(config, Mapping) else []
             trace_metadata = dict(config_meta) if isinstance(config_meta, Mapping) else dict(obs_metadata)
+            turn_input = {
+                "workspace_id": self.workspace_id,
+                "session_id": session_id,
+                "run_id": run_id,
+                "message": sanitize_text(message),
+            }
+            state: TurnState
+            paused = False
+            details: dict[str, Any] = {}
+            reply = ""
+            history_turns = 0
+            routing: list[dict[str, Any]] = []
+            uc01_trace: list[dict[str, Any]] = []
+            nodes: list[dict[str, Any]] = []
             try:
                 with langfuse_observation(
                     "bizcare.turn",
                     as_type="span",
-                    input={
-                        "workspace_id": self.workspace_id,
-                        "session_id": session_id,
-                        "run_id": run_id,
-                        "message": sanitize_text(message),
-                    },
+                    input=turn_input,
                     metadata=obs_metadata,
                     trace_callback=config,
                     trace_name="bizcare.turn",
                     trace_session_id=session_id,
                     trace_tags=trace_tags,
                     trace_metadata=trace_metadata,
+                    trace_input=turn_input,
                 ) as root_obs:
                     try:
-                        state: TurnState = self.graph.invoke(
+                        state = self.graph.invoke(
                             {
                                 "workspace_id": self.workspace_id,
                                 "session_id": session_id,
@@ -1064,51 +1140,131 @@ class BizCareOrchestrator:
                             durability="sync",
                         )
                     except Exception as exc:
+                        self._progress_callbacks.pop(run_id, None)
+                        self._part_callbacks.pop(run_id, None)
+                        run_inputs = self._inputs.pop(run_id, {})
+                        history_turns = len(run_inputs.get("history") or [])
+                        routing = list(run_inputs.get("routing") or [])
+                        uc01_trace = list(run_inputs.get("uc01_trace") or [])
+                        nodes = self._node_log.pop(run_id, [])
+                        raw_err = str(exc) or type(exc).__name__
+                        masked_err_val = sanitize_trace_payload(raw_err, workspace_id=self.workspace_id)
+                        masked_err = masked_err_val if isinstance(masked_err_val, str) else str(masked_err_val)
+                        trace_status, trace_error = _workflow_status_and_error(
+                            {},
+                            {},
+                            {},
+                            nodes,
+                            paused=False,
+                            error=masked_err,
+                        )
+                        err_output: dict[str, Any] = {
+                            "reply": "",
+                            "handler": "",
+                            "intent": None,
+                            "status": trace_status.value,
+                            "error": trace_error,
+                            "review_status": None,
+                        }
+                        err_meta_extra: dict[str, Any] = {
+                            "handler": "",
+                            "status": trace_status.value,
+                            "review_status": None,
+                            "error": trace_error,
+                        }
                         update_langfuse_observation(
                             root_obs,
+                            output=err_output,
+                            metadata={**obs_metadata, **err_meta_extra},
                             level="ERROR",
-                            status_message=type(exc).__name__,
+                            status_message=trace_error or type(exc).__name__,
+                        )
+                        update_langfuse_trace(
+                            root_obs,
+                            output=err_output,
+                            metadata={**trace_metadata, **err_meta_extra},
+                        )
+                        self._write_trace(
+                            workflow_trace(
+                                self.workspace_id,
+                                session_id,
+                                run_id,
+                                message,
+                                {},
+                                paused=False,
+                                reply="",
+                                latency_ms=round((time.perf_counter() - started) * 1000),
+                                nodes=nodes,
+                                token_usage=tokens.as_dict(),
+                                history_turns=history_turns,
+                                routing=routing,
+                                uc01_trace=uc01_trace,
+                                error=masked_err,
+                            )
                         )
                         raise
+
+                    self._progress_callbacks.pop(run_id, None)
+                    self._part_callbacks.pop(run_id, None)
+                    run_inputs = self._inputs.pop(run_id, {})
+                    history_turns = len(run_inputs.get("history") or [])
+                    routing = list(run_inputs.get("routing") or [])
+                    uc01_trace = list(run_inputs.get("uc01_trace") or [])
+                    nodes = self._node_log.pop(run_id, [])
+
+                    paused = self._is_paused(config)
+                    details = state.get("details") or {}
+                    reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
+                    intent_dict = dict(state.get("intent") or {})
+                    intent_dict["entities"] = {k: v for k, v in (intent_dict.get("entities") or {}).items() if v}
+                    trace_status, trace_error = _workflow_status_and_error(
+                        state,
+                        details,
+                        intent_dict,
+                        nodes,
+                        paused=paused,
+                    )
+                    review_status = ReviewStatus.PENDING.value if paused else None
+                    masked_reply_val = sanitize_trace_payload(reply, workspace_id=self.workspace_id) if reply else ""
+                    masked_reply = masked_reply_val if isinstance(masked_reply_val, str) else str(masked_reply_val)
+                    masked_error: str | None = None
+                    if trace_error is not None:
+                        masked_error_val = sanitize_trace_payload(trace_error, workspace_id=self.workspace_id)
+                        masked_error = masked_error_val if isinstance(masked_error_val, str) else str(masked_error_val)
+                    obs_level = _trace_status_to_langfuse_level(trace_status)
+                    status_message = masked_error or (trace_status.value if obs_level is not None else None)
+                    turn_output: dict[str, Any] = {
+                        "reply": masked_reply,
+                        "handler": state.get("handler", ""),
+                        "intent": state.get("intent"),
+                        "status": trace_status.value,
+                        "error": masked_error,
+                        "review_status": review_status,
+                    }
+                    final_meta_extra: dict[str, Any] = {
+                        "handler": state.get("handler", ""),
+                        "status": trace_status.value,
+                        "review_status": review_status,
+                    }
+                    if masked_error is not None:
+                        final_meta_extra["error"] = masked_error
                     update_langfuse_observation(
                         root_obs,
-                        output={"handler": state.get("handler", ""), "intent": state.get("intent")},
+                        output=turn_output,
+                        metadata={**obs_metadata, **final_meta_extra},
+                        level=obs_level,
+                        status_message=status_message,
                     )
-            except Exception as exc:
-                invoke_error = exc
-                raise
+                    update_langfuse_trace(
+                        root_obs,
+                        output=turn_output,
+                        metadata={**trace_metadata, **final_meta_extra},
+                    )
             finally:
                 self._progress_callbacks.pop(run_id, None)
                 self._part_callbacks.pop(run_id, None)
-                run_inputs = self._inputs.pop(run_id, {})
-                history_turns = len(run_inputs.get("history") or [])
-                routing = list(run_inputs.get("routing") or [])
-                uc01_trace = list(run_inputs.get("uc01_trace") or [])
-                nodes = self._node_log.pop(run_id, [])
-                if invoke_error is not None:
-                    raw_err = str(invoke_error) or type(invoke_error).__name__
-                    masked_err = sanitize_trace_payload(raw_err, workspace_id=self.workspace_id)
-                    self._write_trace(
-                        workflow_trace(
-                            self.workspace_id,
-                            session_id,
-                            run_id,
-                            message,
-                            {},
-                            paused=False,
-                            reply="",
-                            latency_ms=round((time.perf_counter() - started) * 1000),
-                            nodes=nodes,
-                            token_usage=tokens.as_dict(),
-                            history_turns=history_turns,
-                            routing=routing,
-                            uc01_trace=uc01_trace,
-                            error=masked_err if isinstance(masked_err, str) else str(masked_err),
-                        )
-                    )
-            paused = self._is_paused(config)
-            details = state.get("details") or {}
-            reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
+                self._inputs.pop(run_id, None)
+                self._node_log.pop(run_id, None)
             self._write_trace(
                 workflow_trace(
                     self.workspace_id,
@@ -1165,6 +1321,7 @@ class BizCareOrchestrator:
         ws_token = workspace_id_var.set(self.workspace_id)
         lf_trace_token: Any | None = None
         try:
+            started = time.perf_counter()
             tokens = TokenUsageCounter()
             config = self._traced_config(
                 review.session_id,
@@ -1188,8 +1345,8 @@ class BizCareOrchestrator:
                 "decision": decision,
                 "phase": "review_resume",
             }
-            trace_tags = list(config.get("tags") or []) if isinstance(config, Mapping) else []
-            trace_metadata = dict(config_meta) if isinstance(config_meta, Mapping) else dict(obs_metadata)
+            settled: Review = review
+            decision_record: dict[str, Any] | None = None
             try:
                 with langfuse_observation(
                     "bizcare.review_resume",
@@ -1203,11 +1360,7 @@ class BizCareOrchestrator:
                     },
                     metadata=obs_metadata,
                     trace_callback=config,
-                    trace_name="bizcare.review_resume",
-                    trace_session_id=review.session_id,
-                    trace_tags=trace_tags,
-                    trace_metadata=trace_metadata,
-                ) as root_obs:
+                ) as resume_obs:
                     try:
                         resumed_state = (
                             self.graph.invoke(
@@ -1224,51 +1377,106 @@ class BizCareOrchestrator:
                             or {}
                         )
                     except Exception as exc:
+                        nodes = self._node_log.pop(review.run_id, [])
+                        routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
+                        latency_ms = round((time.perf_counter() - started) * 1000)
+                        raw_err = str(exc) or type(exc).__name__
+                        masked_err_val = sanitize_trace_payload(raw_err, workspace_id=self.workspace_id)
+                        masked_err = masked_err_val if isinstance(masked_err_val, str) else str(masked_err_val)
                         update_langfuse_observation(
-                            root_obs,
+                            resume_obs,
+                            output={
+                                "decision": decision,
+                                "review_id": review_id,
+                                "status": TraceStatus.ERROR.value,
+                                "error": masked_err,
+                                "latency_ms": latency_ms,
+                            },
+                            metadata={
+                                **obs_metadata,
+                                "status": TraceStatus.ERROR.value,
+                                "error": masked_err,
+                            },
                             level="ERROR",
-                            status_message=type(exc).__name__,
+                            status_message=masked_err,
+                        )
+                        self._write_trace(
+                            review_decision_trace(
+                                self.workspace_id,
+                                review.session_id,
+                                review.run_id,
+                                review_id,
+                                decision,
+                                review.reason,
+                                final_response="",
+                                latency_ms=latency_ms,
+                                nodes=nodes,
+                                routing=routing,
+                                token_usage=tokens.as_dict(),
+                                error=masked_err,
+                            )
                         )
                         raise
+
+                    nodes = self._node_log.pop(review.run_id, [])
+                    routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
+                    settled = self.reviews.get(review_id) or review
+                    trimmed_reply = (reply or "").strip()
+                    fallback_reply = (
+                        review.draft_reply
+                        if decision == "approve"
+                        else trimmed_reply
+                        if decision == "edit"
+                        else trimmed_reply or REJECTED_REPLY
+                    )
+                    final_response = (
+                        (settled.final_reply or "").strip()
+                        or str(resumed_state.get("reply") or "").strip()
+                        or fallback_reply
+                    )
+                    latency_ms = round((time.perf_counter() - started) * 1000)
+                    decision_record = review_decision_trace(
+                        self.workspace_id,
+                        review.session_id,
+                        review.run_id,
+                        review_id,
+                        decision,
+                        review.reason,
+                        final_response=final_response,
+                        latency_ms=latency_ms,
+                        nodes=nodes,
+                        routing=routing,
+                        token_usage=tokens.as_dict(),
+                    )
+                    masked_final_val = (
+                        sanitize_trace_payload(final_response, workspace_id=self.workspace_id) if final_response else ""
+                    )
+                    masked_final = masked_final_val if isinstance(masked_final_val, str) else str(masked_final_val)
+                    decision_status = decision_record["status"]
+                    decision_error = decision_record["error"]
                     update_langfuse_observation(
-                        root_obs,
-                        output={"decision": decision, "review_id": review_id},
+                        resume_obs,
+                        output={
+                            "decision": decision,
+                            "review_id": review_id,
+                            "status": decision_status,
+                            "error": decision_error,
+                            "reply": masked_final,
+                            "latency_ms": latency_ms,
+                        },
+                        metadata={
+                            **obs_metadata,
+                            "status": decision_status,
+                            **({"error": decision_error} if decision_error else {}),
+                        },
+                        level="ERROR" if decision_status == TraceStatus.ERROR.value else None,
+                        status_message=decision_error if decision_status == TraceStatus.ERROR.value else None,
                     )
             finally:
-                nodes = self._node_log.pop(review.run_id, [])
-                routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
-            settled = self.reviews.get(review_id) or review
-            trimmed_reply = (reply or "").strip()
-            fallback_reply = (
-                review.draft_reply
-                if decision == "approve"
-                else trimmed_reply
-                if decision == "edit"
-                else trimmed_reply or REJECTED_REPLY
-            )
-            final_response = (
-                (settled.final_reply or "").strip() or str(resumed_state.get("reply") or "").strip() or fallback_reply
-            )
-            self._write_trace(
-                {
-                    "run_id": review.run_id,
-                    "node": "review_decision",
-                    "workspace_id": self.workspace_id,
-                    "conversation_id": review.session_id,
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "handler": "staff_review",
-                    "review": {
-                        "review_id": review_id,
-                        "status": decision,
-                        "reason": review.reason,
-                    },
-                    "nodes": nodes,
-                    **({"routing": routing} if routing else {}),
-                    "tool_calls": [],
-                    "token_usage": tokens.as_dict(),
-                    "final_response": final_response,
-                }
-            )
+                self._node_log.pop(review.run_id, None)
+                self._inputs.pop(review.run_id, None)
+            if decision_record is not None:
+                self._write_trace(decision_record)
             return settled
         finally:
             if lf_trace_token is not None:

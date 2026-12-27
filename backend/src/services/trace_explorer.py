@@ -400,7 +400,8 @@ def _has_missing_intent(records: list[dict[str, Any]]) -> bool:
 
 def _has_retrieval_llm_error(records: list[dict[str, Any]]) -> bool:
     return any(
-        isinstance(r.get("retrieval"), dict) and r["retrieval"].get("reason") == "llm_error" for r in records
+        isinstance(r.get("retrieval"), dict) and r["retrieval"].get("reason") in ("llm_error", "agent_error")
+        for r in records
     ) or any(bool(r.get("llm_errors")) for r in records)
 
 
