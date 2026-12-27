@@ -769,7 +769,7 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
         time.sleep(0.01)  # Simulate network latency between GET and PUT
         return idx
 
-    doc_store.get_index = delayed_get_index  # ty: ignore[invalid-assignment]
+    doc_store.get_index = delayed_get_index
 
     def upsert_doc(i: int):
         doc_id = f"doc_{i:02d}.md"
@@ -789,7 +789,7 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
         for f in concurrent.futures.as_completed(futures):
             f.result()
 
-    doc_store.get_index = orig_get_index  # ty: ignore[invalid-assignment]
+    doc_store.get_index = orig_get_index
     idx = doc_store.get_index(ws)
     assert len(idx.documents) == count, f"Expected {count} entries, got {len(idx.documents)}"
     assert sorted([d.doc_id for d in idx.documents]) == sorted([f"doc_{i:02d}.md" for i in range(count)])

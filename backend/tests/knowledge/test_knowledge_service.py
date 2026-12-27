@@ -692,10 +692,10 @@ async def test_ingest_file_cleanup_on_completion_runs_off_event_loop(
     rmtree_threads: list[int] = []
     real_rmtree = shutil.rmtree
 
-    def tracked_rmtree(path, *args, **kwargs):
+    def tracked_rmtree(path: str | Path, ignore_errors: bool = False) -> None:
         if Path(path) == staging_root.resolve():
             rmtree_threads.append(threading.get_ident())
-        return real_rmtree(path, *args, **kwargs)
+        real_rmtree(path, ignore_errors=ignore_errors)
 
     monkeypatch.setattr(service_module.shutil, "rmtree", tracked_rmtree)
 
