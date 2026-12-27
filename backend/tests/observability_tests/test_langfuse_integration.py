@@ -459,6 +459,108 @@ def test_create_traced_config_without_langfuse_emits_no_warnings():
     assert isinstance(get_trace_handler(cfg), HelpdeskTraceCallbackHandler)
 
 
+@pytest.mark.parametrize(
+    ("raw_user_id", "raw_pii", "expected_tag"),
+    [
+        ("0901234567", "0901234567", REDACTED_PHONE),
+        ("user-0901234567", "0901234567", REDACTED_PHONE),
+        ("khach@example.com", "khach@example.com", REDACTED_EMAIL),
+        ("sk-lf-secret-12345678", "sk-lf-secret-12345678", REDACTED_SECRET),  # pragma: allowlist secret
+    ],
+)
+def test_create_traced_config_masks_pii_in_user_id(
+    raw_user_id: str,
+    raw_pii: str,
+    expected_tag: str,
+):
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-user",
+            run_id="run-pii-user",
+            user_id=raw_user_id,
+        )
+
+    assert raw_pii not in cfg["metadata"]["user_id"]
+    assert raw_pii not in cfg["metadata"]["langfuse_user_id"]
+    assert expected_tag in cfg["metadata"]["user_id"]
+    assert cfg["metadata"]["langfuse_user_id"] == cfg["metadata"]["user_id"]
+    clear_pii_caches()
+
+
+def test_create_traced_config_masks_extra_metadata_user_id_overrides():
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-extra",
+            run_id="run-pii-extra",
+            user_id="user-42",
+            extra_metadata={
+                "user_id": "0901234567",
+                "langfuse_user_id": "khach@example.com",
+                "custom_key": "keep-me",
+            },
+        )
+        cfg_secret = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-pii-extra-secret",
+            run_id="run-pii-extra-secret",
+            extra_metadata={
+                "langfuse_user_id": "sk-lf-override-87654321",  # pragma: allowlist secret
+            },
+        )
+
+    assert "0901234567" not in cfg["metadata"]["user_id"]
+    assert REDACTED_PHONE in cfg["metadata"]["user_id"]
+    assert "khach@example.com" not in cfg["metadata"]["langfuse_user_id"]
+    assert REDACTED_EMAIL in cfg["metadata"]["langfuse_user_id"]
+    assert cfg["metadata"]["custom_key"] == "keep-me"
+
+    assert "user_id" not in cfg_secret["metadata"]
+    assert "sk-lf-override-87654321" not in cfg_secret["metadata"]["langfuse_user_id"]  # pragma: allowlist secret
+    assert REDACTED_SECRET in cfg_secret["metadata"]["langfuse_user_id"]
+    clear_pii_caches()
+
+
+def test_create_traced_config_preserves_opaque_and_falsy_user_id_and_falls_back_on_hook_error():
+    with patch("utils.pii_mask._predict_spans_cached", side_effect=ConnectionError("offline")):
+        cfg_opaque = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-opaque",
+            user_id="user-42",
+        )
+        cfg_none = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-none",
+            user_id=None,
+        )
+        cfg_empty = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-empty",
+            user_id="",
+        )
+
+    assert cfg_opaque["metadata"]["user_id"] == "user-42"
+    assert cfg_opaque["metadata"]["langfuse_user_id"] == "user-42"
+    assert "user_id" not in cfg_none["metadata"]
+    assert "langfuse_user_id" not in cfg_none["metadata"]
+    assert "user_id" not in cfg_empty["metadata"]
+    assert "langfuse_user_id" not in cfg_empty["metadata"]
+
+    # If security.hook.mask_for_trace raises, sanitize_trace_payload falls back to regex masking.
+    with patch("observability.tracer.mask_for_trace", side_effect=RuntimeError("hook failure")):
+        cfg_fallback = create_traced_config(
+            workspace_id="moc-mien-florist",
+            conversation_id="conv-fallback",
+            user_id="0901234567",
+            extra_metadata={"langfuse_user_id": "khach@example.com"},
+        )
+
+    assert "0901234567" not in cfg_fallback["metadata"]["user_id"]
+    assert "khach@example.com" not in cfg_fallback["metadata"]["langfuse_user_id"]
+    clear_pii_caches()
+
+
 # ---------------------------------------------------------------------------
 # 4. BizCareOrchestrator.handle & BizCareOrchestrator.decide with Langfuse
 # ---------------------------------------------------------------------------

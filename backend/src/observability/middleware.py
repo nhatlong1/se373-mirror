@@ -7,7 +7,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 from observability.langfuse_client import create_langfuse_handler, record_langfuse_error
-from observability.tracer import HelpdeskTraceCallbackHandler
+from observability.tracer import HelpdeskTraceCallbackHandler, sanitize_trace_payload
 
 logger = logging.getLogger(__name__)
 
@@ -161,10 +161,14 @@ def create_traced_config(
         "langfuse_tags": list(tags),
     }
     if user_id:
-        metadata["user_id"] = user_id
-        metadata["langfuse_user_id"] = user_id
+        masked_user_id = sanitize_trace_payload(user_id, workspace_id=resolved_ws)
+        metadata["user_id"] = masked_user_id
+        metadata["langfuse_user_id"] = masked_user_id
     if extra_metadata:
         metadata.update(extra_metadata)
+        for user_key in ("user_id", "langfuse_user_id"):
+            if user_key in extra_metadata and metadata.get(user_key):
+                metadata[user_key] = sanitize_trace_payload(metadata[user_key], workspace_id=resolved_ws)
 
     config: RunnableConfig = {
         "run_id": run_uuid,
