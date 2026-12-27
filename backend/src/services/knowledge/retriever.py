@@ -4,7 +4,8 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 import numpy as np
@@ -147,6 +148,128 @@ def _emit_retrieval_trace(
             trace_callback(payload)
     except Exception:  # trace hooks must never break retrieval calls
         logger.debug("Retrieval trace callback failed", exc_info=True)
+
+
+class _RetrievalTraceContext:
+    """Mutable state exposed by `_trace_retrieval_call` for retrieval results and elapsed duration."""
+
+    __slots__ = ("chunks", "elapsed_ms", "query_status", "total_chunks")
+
+    def __init__(self) -> None:
+        self.chunks: Sequence[RetrievedChunk] = ()
+        self.elapsed_ms: float = 0.0
+        self.query_status: str | None = None
+        self.total_chunks: int | None = None
+
+
+@contextmanager
+def _trace_retrieval_call(
+    *,
+    operation: str,
+    query: str,
+    workspace_id: str,
+    trace_callback: Any = None,
+    input_fields: dict[str, Any] | None = None,
+    base_metadata: dict[str, Any] | None = None,
+    start_metadata: dict[str, Any] | None = None,
+    error_log_message: str = "",
+    error_log_args: tuple[Any, ...] = (),
+) -> Generator[_RetrievalTraceContext, None, None]:
+    """Wrap a retrieval call in a timed Langfuse observation and structured trace emission."""
+    ctx = _RetrievalTraceContext()
+    shared_meta: dict[str, Any] = {"workspace_id": workspace_id}
+    if base_metadata:
+        shared_meta.update(base_metadata)
+
+    obs_input: dict[str, Any] = {
+        "query": mask_sensitive_data(query),
+        "workspace_id": workspace_id,
+    }
+    if input_fields:
+        obs_input.update(input_fields)
+
+    obs_start_meta = dict(shared_meta)
+    if start_metadata:
+        obs_start_meta.update(start_metadata)
+
+    t0 = time.perf_counter()
+    with langfuse_observation(
+        f"kb.{operation}",
+        as_type="retriever",
+        input=obs_input,
+        metadata=obs_start_meta,
+        trace_callback=trace_callback,
+    ) as lf_obs:
+        try:
+            yield ctx
+        except Exception as exc:
+            ctx.elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            update_langfuse_observation(
+                lf_obs,
+                output={"documents_count": 0, "status": "error"},
+                metadata={
+                    **shared_meta,
+                    "documents_count": 0,
+                    "scores": [],
+                    "latency_ms": round(ctx.elapsed_ms, 2),
+                    "status": "error",
+                    "error": mask_sensitive_data(str(exc)),
+                },
+                level="ERROR",
+                status_message=str(exc),
+            )
+            _emit_retrieval_trace(
+                trace_callback,
+                query=query,
+                chunks=(),
+                latency_ms=ctx.elapsed_ms,
+                status="error",
+                error=exc,
+                operation=operation,
+                _emit_langfuse=False,
+            )
+            if error_log_message:
+                logger.error(error_log_message, *error_log_args, exc_info=True)
+            else:
+                logger.error(
+                    "Retrieval operation '%s' failed for workspace '%s'",
+                    operation,
+                    workspace_id,
+                    exc_info=True,
+                )
+            raise
+
+        ctx.elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        bounded_docs = _bounded_langfuse_docs(ctx.chunks)
+        lf_metadata: dict[str, Any] = {
+            **shared_meta,
+            "documents_count": len(bounded_docs),
+            "scores": [doc["score"] for doc in bounded_docs],
+            "latency_ms": round(ctx.elapsed_ms, 2),
+            "status": "success",
+        }
+        if ctx.query_status is not None:
+            lf_metadata["query_status"] = ctx.query_status
+        if ctx.total_chunks is not None:
+            lf_metadata["total_chunks"] = ctx.total_chunks
+        update_langfuse_observation(
+            lf_obs,
+            output={
+                "documents_count": len(bounded_docs),
+                "documents": bounded_docs,
+                "status": ctx.query_status if ctx.query_status is not None else "success",
+            },
+            metadata=lf_metadata,
+        )
+        _emit_retrieval_trace(
+            trace_callback,
+            query=query,
+            chunks=ctx.chunks,
+            latency_ms=ctx.elapsed_ms,
+            status="success",
+            operation=operation,
+            _emit_langfuse=False,
+        )
 
 
 def _chunk_version_identity(chunk: RetrievedChunk) -> tuple[str, str | None]:
@@ -497,6 +620,12 @@ class KnowledgeRetriever:
         self.vector_store = vector_store or VectorStore()
         self.embedder = embedder or KnowledgeEmbedder()
 
+    def _embed_sparse_query(self, query_text: str, trace_callback: Any = None) -> Any:
+        """Embed a sparse query, forwarding trace_callback only when supported by the embedder."""
+        if trace_callback is not None and supports_kwarg(self.embedder.embed_sparse_query, "trace_callback"):
+            return self.embedder.embed_sparse_query(query_text, trace_callback=trace_callback)
+        return self.embedder.embed_sparse_query(query_text)
+
     def query(
         self,
         workspace_id: str,
@@ -585,110 +714,57 @@ class KnowledgeRetriever:
 
         doc_id_kwargs: dict[str, list[str]] = {"doc_ids": normalized_doc_ids} if normalized_doc_ids is not None else {}
 
-        t0 = time.perf_counter()
-        with langfuse_observation(
-            "kb.retrieve",
-            as_type="retriever",
-            input={
-                "query": mask_sensitive_data(query_text),
-                "workspace_id": valid_ws,
-                "method": method,
-                "top_k": top_k,
-            },
-            metadata={
-                "workspace_id": valid_ws,
-                "method": method,
-                "top_k": top_k,
-                "relevance_threshold": relevance_threshold,
-            },
+        with _trace_retrieval_call(
+            operation="retrieve",
+            query=query_text,
+            workspace_id=valid_ws,
             trace_callback=trace_callback,
-        ) as lf_obs:
-            try:
-                needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
-                dense_query_vec: list[float] | None = None
-                if needs_dense_query:
-                    if trace_callback is not None and supports_kwarg(self.embedder.embed_query, "trace_callback"):
-                        dense_query_vec = self.embedder.embed_query(
-                            query_text, task=task, trace_callback=trace_callback
-                        )
-                    else:
-                        dense_query_vec = self.embedder.embed_query(query_text, task=task)
+            input_fields={"method": method, "top_k": top_k},
+            base_metadata={"method": method},
+            start_metadata={"top_k": top_k, "relevance_threshold": relevance_threshold},
+            error_log_message="Knowledge query failed for workspace '%s' (method='%s')",
+            error_log_args=(valid_ws, method),
+        ) as trace_ctx:
+            needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
+            dense_query_vec: list[float] | None = None
+            if needs_dense_query:
+                if trace_callback is not None and supports_kwarg(self.embedder.embed_query, "trace_callback"):
+                    dense_query_vec = self.embedder.embed_query(query_text, task=task, trace_callback=trace_callback)
+                else:
+                    dense_query_vec = self.embedder.embed_query(query_text, task=task)
 
-                if method == "dense":
-                    # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
-                    # Assert is used to narrow typing inference for static type checkers.
-                    assert dense_query_vec is not None
-                    candidates = self.vector_store.dense_query(
-                        workspace_id=valid_ws,
-                        dense_vector=dense_query_vec,
-                        limit=prefetch_limit,
-                        with_vectors=False,
-                        **doc_id_kwargs,
-                    )
-                elif method == "sparse":
-                    if trace_callback is not None and supports_kwarg(
-                        self.embedder.embed_sparse_query, "trace_callback"
-                    ):
-                        sparse_query_vec = self.embedder.embed_sparse_query(query_text, trace_callback=trace_callback)
-                    else:
-                        sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-                    candidates = self.vector_store.sparse_query(
-                        workspace_id=valid_ws,
-                        sparse_vector=sparse_query_vec,
-                        limit=prefetch_limit,
-                        with_vectors=["dense"] if relevance_threshold > 0.0 else False,
-                        **doc_id_kwargs,
-                    )
-                else:  # hybrid
-                    # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
-                    # Assert is used to narrow typing inference for static type checkers.
-                    assert dense_query_vec is not None
-                    if trace_callback is not None and supports_kwarg(
-                        self.embedder.embed_sparse_query, "trace_callback"
-                    ):
-                        sparse_query_vec = self.embedder.embed_sparse_query(query_text, trace_callback=trace_callback)
-                    else:
-                        sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-                    candidates = self.vector_store.hybrid_query(
-                        workspace_id=valid_ws,
-                        dense_vector=dense_query_vec,
-                        sparse_vector=sparse_query_vec,
-                        prefetch_limit=prefetch_limit,
-                        **doc_id_kwargs,
-                    )
-            except Exception as exc:
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                update_langfuse_observation(
-                    lf_obs,
-                    output={"documents_count": 0, "status": "error"},
-                    metadata={
-                        "workspace_id": valid_ws,
-                        "method": method,
-                        "documents_count": 0,
-                        "scores": [],
-                        "latency_ms": round(elapsed_ms, 2),
-                        "status": "error",
-                        "error": mask_sensitive_data(str(exc)),
-                    },
-                    level="ERROR",
-                    status_message=str(exc),
+            if method == "dense":
+                # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
+                # Assert is used to narrow typing inference for static type checkers.
+                assert dense_query_vec is not None
+                candidates = self.vector_store.dense_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    limit=prefetch_limit,
+                    with_vectors=False,
+                    **doc_id_kwargs,
                 )
-                _emit_retrieval_trace(
-                    trace_callback,
-                    query=query_text,
-                    chunks=(),
-                    latency_ms=elapsed_ms,
-                    status="error",
-                    error=exc,
-                    _emit_langfuse=False,
+            elif method == "sparse":
+                sparse_query_vec = self._embed_sparse_query(query_text, trace_callback=trace_callback)
+                candidates = self.vector_store.sparse_query(
+                    workspace_id=valid_ws,
+                    sparse_vector=sparse_query_vec,
+                    limit=prefetch_limit,
+                    with_vectors=["dense"] if relevance_threshold > 0.0 else False,
+                    **doc_id_kwargs,
                 )
-                logger.error(
-                    "Knowledge query failed for workspace '%s' (method='%s')",
-                    valid_ws,
-                    method,
-                    exc_info=True,
+            else:  # hybrid
+                # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
+                # Assert is used to narrow typing inference for static type checkers.
+                assert dense_query_vec is not None
+                sparse_query_vec = self._embed_sparse_query(query_text, trace_callback=trace_callback)
+                candidates = self.vector_store.hybrid_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    sparse_vector=sparse_query_vec,
+                    prefetch_limit=prefetch_limit,
+                    **doc_id_kwargs,
                 )
-                raise
 
             query_arr: np.ndarray | None = None
             query_norm = 0.0
@@ -745,40 +821,15 @@ class KnowledgeRetriever:
                 final_chunks = pin_single_version_per_doc(kept_chunks)[:top_k]
 
             status = QueryStatus.RETRIEVED if final_chunks else QueryStatus.INSUFFICIENT_KNOWLEDGE
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            bounded_docs = _bounded_langfuse_docs(final_chunks)
-            update_langfuse_observation(
-                lf_obs,
-                output={
-                    "documents_count": len(bounded_docs),
-                    "documents": bounded_docs,
-                    "status": status.value,
-                },
-                metadata={
-                    "workspace_id": valid_ws,
-                    "method": method,
-                    "documents_count": len(bounded_docs),
-                    "scores": [doc["score"] for doc in bounded_docs],
-                    "latency_ms": round(elapsed_ms, 2),
-                    "status": "success",
-                    "query_status": status.value,
-                },
-            )
-            _emit_retrieval_trace(
-                trace_callback,
-                query=query_text,
-                chunks=final_chunks,
-                latency_ms=elapsed_ms,
-                status="success",
-                _emit_langfuse=False,
-            )
+            trace_ctx.chunks = final_chunks
+            trace_ctx.query_status = status.value
         logger.debug(
             "Completed knowledge query for workspace '%s' (status=%s, candidates=%d, returned=%d, elapsed_ms=%.1f)",
             valid_ws,
             status.value,
             len(candidates),
             len(final_chunks),
-            elapsed_ms,
+            trace_ctx.elapsed_ms,
         )
 
         return KnowledgeQueryResult(
@@ -876,7 +927,6 @@ class KnowledgeRetriever:
                 chunks=[],
             )
 
-        t0 = time.perf_counter()
         end_chunk = safe_start + limit
         trace_query = f"read_chunks:{cleaned_doc_id}[{safe_start}:{end_chunk}]"
         logger.debug(
@@ -886,96 +936,26 @@ class KnowledgeRetriever:
             safe_start,
             limit,
         )
-        with langfuse_observation(
-            "kb.read_chunks",
-            as_type="retriever",
-            input={
-                "query": mask_sensitive_data(trace_query),
-                "workspace_id": valid_ws,
-                "doc_id": cleaned_doc_id,
-                "start_chunk": safe_start,
-                "limit": limit,
-            },
-            metadata={
-                "workspace_id": valid_ws,
-                "doc_id": cleaned_doc_id,
-                "start_chunk": safe_start,
-                "limit": limit,
-            },
+        with _trace_retrieval_call(
+            operation="read_chunks",
+            query=trace_query,
+            workspace_id=valid_ws,
             trace_callback=trace_callback,
-        ) as lf_obs:
-            try:
-                page_chunks, total_chunks, doc_exists = self._execute_bounded_read_chunks(
-                    valid_ws=valid_ws,
-                    cleaned_doc_id=cleaned_doc_id,
-                    safe_start=safe_start,
-                    end_chunk=end_chunk,
-                )
-            except Exception as exc:
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                update_langfuse_observation(
-                    lf_obs,
-                    output={"documents_count": 0, "status": "error"},
-                    metadata={
-                        "workspace_id": valid_ws,
-                        "doc_id": cleaned_doc_id,
-                        "documents_count": 0,
-                        "scores": [],
-                        "latency_ms": round(elapsed_ms, 2),
-                        "status": "error",
-                        "error": mask_sensitive_data(str(exc)),
-                    },
-                    level="ERROR",
-                    status_message=str(exc),
-                )
-                _emit_retrieval_trace(
-                    trace_callback,
-                    query=trace_query,
-                    chunks=(),
-                    latency_ms=elapsed_ms,
-                    status="error",
-                    error=exc,
-                    operation="read_chunks",
-                    _emit_langfuse=False,
-                )
-                logger.error(
-                    "read_chunks failed for workspace '%s' (doc_id='%s')",
-                    valid_ws,
-                    cleaned_doc_id,
-                    exc_info=True,
-                )
-                raise
-
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            bounded_docs = _bounded_langfuse_docs(page_chunks)
-            lf_metadata: dict[str, Any] = {
-                "workspace_id": valid_ws,
-                "doc_id": cleaned_doc_id,
-                "documents_count": len(bounded_docs),
-                "scores": [doc["score"] for doc in bounded_docs],
-                "latency_ms": round(elapsed_ms, 2),
-                "status": "success",
-            }
+            input_fields={"doc_id": cleaned_doc_id, "start_chunk": safe_start, "limit": limit},
+            base_metadata={"doc_id": cleaned_doc_id},
+            start_metadata={"start_chunk": safe_start, "limit": limit},
+            error_log_message="read_chunks failed for workspace '%s' (doc_id='%s')",
+            error_log_args=(valid_ws, cleaned_doc_id),
+        ) as trace_ctx:
+            page_chunks, total_chunks, doc_exists = self._execute_bounded_read_chunks(
+                valid_ws=valid_ws,
+                cleaned_doc_id=cleaned_doc_id,
+                safe_start=safe_start,
+                end_chunk=end_chunk,
+            )
+            trace_ctx.chunks = page_chunks
             if doc_exists:
-                lf_metadata["total_chunks"] = total_chunks
-            update_langfuse_observation(
-                lf_obs,
-                output={
-                    "documents_count": len(bounded_docs),
-                    "documents": bounded_docs,
-                    "status": "success",
-                },
-                metadata=lf_metadata,
-            )
-            _emit_retrieval_trace(
-                trace_callback,
-                query=trace_query,
-                chunks=page_chunks,
-                latency_ms=elapsed_ms,
-                status="success",
-                operation="read_chunks",
-                _emit_langfuse=False,
-            )
+                trace_ctx.total_chunks = total_chunks
         if doc_exists:
             logger.debug(
                 "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=%d, elapsed_ms=%.1f)",
@@ -983,7 +963,7 @@ class KnowledgeRetriever:
                 cleaned_doc_id,
                 total_chunks,
                 len(page_chunks),
-                elapsed_ms,
+                trace_ctx.elapsed_ms,
             )
         return ChunkReadResult(
             workspace_id=valid_ws,

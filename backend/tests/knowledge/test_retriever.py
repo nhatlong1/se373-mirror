@@ -1,6 +1,7 @@
 """Unit tests for KnowledgeRetriever and hybrid retrieval schemas."""
 
 import logging
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -1865,3 +1866,275 @@ def test_read_chunks_count_points_failure_emits_error_trace_and_reraises():
     assert len(trace_events) == 1
     assert trace_events[0]["status"] == "error"
     assert "qdrant count failed" in str(trace_events[0]["error"])
+
+
+def test_query_tracing_success_and_error_side_effect_order(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """query() emits expected Langfuse updates, local traces, and logs in exact order on success and error."""
+    from contextlib import contextmanager
+
+    meta = ChunkMetadata(
+        doc_id="policies/shipping.md",
+        content_sha256="sha-ship",
+        version=1,
+        title="Shipping Policy",
+        doc_type=DocType.MARKDOWN,
+        location="Delivery",
+        heading_path=["Delivery"],
+        chunk_index=0,
+        chunk_count=1,
+        embedding_model="test-model",
+        indexed_at="2026-11-20T00:00:00Z",
+        page_content="RAW_CHUNK_BODY_SECRET",
+    )
+    point = MagicMock()
+    point.id = "pt-ship-1"
+    point.score = 0.91
+    point.payload = meta.model_dump()
+
+    mock_vs = MagicMock()
+    mock_vs.dense_query.return_value = [point]
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query.return_value = [1.0, 0.0]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
+
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    @contextmanager
+    def _fake_langfuse_observation(name: str, **kwargs):
+        events.append(("obs_enter", {"name": name, **kwargs}))
+        yield {"span": name}
+
+    def _fake_update_langfuse_observation(obs, **kwargs):
+        events.append(("lf_update", {"obs": obs, **kwargs}))
+
+    real_emit = retriever_module._emit_retrieval_trace
+
+    def _spy_emit(*args, **kwargs):
+        events.append(("emit_trace", dict(kwargs)))
+        return real_emit(*args, **kwargs)
+
+    real_error_log = retriever_module.logger.error
+
+    def _spy_error_log(msg, *args, **kwargs):
+        events.append(("logger_error", {"msg": msg, "args": args, "exc_info": kwargs.get("exc_info")}))
+        return real_error_log(msg, *args, **kwargs)
+
+    monkeypatch.setattr(retriever_module, "langfuse_observation", _fake_langfuse_observation)
+    monkeypatch.setattr(retriever_module, "update_langfuse_observation", _fake_update_langfuse_observation)
+    monkeypatch.setattr(retriever_module, "_emit_retrieval_trace", _spy_emit)
+    monkeypatch.setattr(retriever_module.logger, "error", _spy_error_log)
+
+    # 1. Success path
+    trace_payloads: list[dict[str, object]] = []
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.retriever"):
+        res = retriever.query(
+            workspace_id="ws-trace",
+            query_text="shipping for 0901234567",
+            top_k=3,
+            relevance_threshold=0.5,
+            method="dense",
+            trace_callback=trace_payloads.append,
+        )
+
+    assert res.status == QueryStatus.RETRIEVED
+    assert len(res.chunks) == 1
+    assert [ev[0] for ev in events] == ["obs_enter", "lf_update", "emit_trace"]
+    obs_enter = events[0][1]
+    assert obs_enter["name"] == "kb.retrieve"
+    assert obs_enter["as_type"] == "retriever"
+    assert "0901234567" not in str(obs_enter["input"])
+    assert obs_enter["input"]["method"] == "dense"
+    assert obs_enter["input"]["top_k"] == 3
+    assert obs_enter["metadata"]["relevance_threshold"] == 0.5
+
+    lf_success = events[1][1]
+    assert lf_success["output"]["status"] == QueryStatus.RETRIEVED.value
+    assert lf_success["output"]["documents_count"] == 1
+    assert "RAW_CHUNK_BODY_SECRET" not in str(lf_success["output"])
+    assert lf_success["metadata"]["status"] == "success"
+    assert lf_success["metadata"]["query_status"] == QueryStatus.RETRIEVED.value
+    assert lf_success["metadata"]["method"] == "dense"
+    assert lf_success["metadata"]["scores"] == [0.91]
+    assert "total_chunks" not in lf_success["metadata"]
+    assert events[2][1]["_emit_langfuse"] is False
+    assert events[2][1]["operation"] == "retrieve"
+    assert len(trace_payloads) == 1
+    assert any("Completed knowledge query for workspace 'ws-trace'" in r.getMessage() for r in caplog.records)
+
+    # 2. Error path: exact order update_langfuse_observation -> _emit_retrieval_trace -> logger.error -> raise
+    events.clear()
+    trace_payloads.clear()
+    mock_vs.dense_query.side_effect = RuntimeError("backend down for 0901234567")
+
+    with pytest.raises(RuntimeError, match="backend down"):
+        retriever.query(
+            workspace_id="ws-trace",
+            query_text="shipping question",
+            method="dense",
+            relevance_threshold=0.5,
+            trace_callback=trace_payloads.append,
+        )
+
+    assert [ev[0] for ev in events] == ["obs_enter", "lf_update", "emit_trace", "logger_error"]
+    lf_err = events[1][1]
+    assert lf_err["level"] == "ERROR"
+    assert lf_err["status_message"] == "backend down for 0901234567"
+    assert lf_err["output"] == {"documents_count": 0, "status": "error"}
+    assert lf_err["metadata"]["status"] == "error"
+    assert lf_err["metadata"]["method"] == "dense"
+    assert "0901234567" not in str(lf_err["metadata"]["error"])
+    assert events[2][1]["_emit_langfuse"] is False
+    assert events[2][1]["status"] == "error"
+    assert events[3][1]["exc_info"] is True
+    assert events[3][1]["msg"] == "Knowledge query failed for workspace '%s' (method='%s')"
+    assert events[3][1]["args"] == ("ws-trace", "dense")
+    assert len(trace_payloads) == 1
+    assert trace_payloads[0]["status"] == "error"
+
+
+def test_read_chunks_tracing_conditional_total_chunks_and_error_order(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """read_chunks() includes total_chunks only when doc exists and preserves error side-effect order."""
+    from contextlib import contextmanager
+
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_vs.scroll_document_chunks.return_value = [
+        qdrant_models.Record(
+            id="r0",
+            payload={
+                "doc_id": "doc.md",
+                "content_sha256": "sha-1",
+                "index_generation": "gen-1",
+                "version": 1,
+                "title": "Doc",
+                "doc_type": "markdown",
+                "location": "Sec 0",
+                "heading_path": ["Sec 0"],
+                "chunk_index": 0,
+                "chunk_count": 3,
+                "embedding_model": "emb",
+                "indexed_at": "2026-11-20T00:00:00Z",
+                "page_content": "RAW_BODY_HIDDEN",
+            },
+        )
+    ]
+    mock_vs.count_points.return_value = 3
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=MagicMock())
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    @contextmanager
+    def _fake_langfuse_observation(name: str, **kwargs):
+        events.append(("obs_enter", {"name": name, **kwargs}))
+        yield {"span": name}
+
+    def _fake_update_langfuse_observation(obs, **kwargs):
+        events.append(("lf_update", {"obs": obs, **kwargs}))
+
+    real_emit = retriever_module._emit_retrieval_trace
+
+    def _spy_emit(*args, **kwargs):
+        events.append(("emit_trace", dict(kwargs)))
+        return real_emit(*args, **kwargs)
+
+    real_error_log = retriever_module.logger.error
+
+    def _spy_error_log(msg, *args, **kwargs):
+        events.append(("logger_error", {"msg": msg, "args": args, "exc_info": kwargs.get("exc_info")}))
+        return real_error_log(msg, *args, **kwargs)
+
+    monkeypatch.setattr(retriever_module, "langfuse_observation", _fake_langfuse_observation)
+    monkeypatch.setattr(retriever_module, "update_langfuse_observation", _fake_update_langfuse_observation)
+    monkeypatch.setattr(retriever_module, "_emit_retrieval_trace", _spy_emit)
+    monkeypatch.setattr(retriever_module.logger, "error", _spy_error_log)
+
+    # 1. Existing doc -> total_chunks present in metadata
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.retriever"):
+        res = retriever.read_chunks("ws-1", "doc.md", start_chunk=0, limit=2)
+    assert res.total_chunks == 3
+    assert [ev[0] for ev in events] == ["obs_enter", "lf_update", "emit_trace"]
+    assert events[0][1]["name"] == "kb.read_chunks"
+    assert events[1][1]["output"]["status"] == "success"
+    assert "RAW_BODY_HIDDEN" not in str(events[1][1]["output"])
+    assert events[1][1]["metadata"]["total_chunks"] == 3
+    assert "query_status" not in events[1][1]["metadata"]
+    assert events[2][1]["operation"] == "read_chunks"
+    assert events[2][1]["_emit_langfuse"] is False
+    assert any("Completed read_chunks for workspace 'ws-1'" in r.getMessage() for r in caplog.records)
+
+    # 2. Missing doc -> total_chunks omitted from metadata
+    events.clear()
+    mock_vs.scroll_document_chunks.return_value = []
+    mock_vs.count_points.return_value = 0
+    missing_res = retriever.read_chunks("ws-1", "missing.md", start_chunk=0, limit=2)
+    assert missing_res.total_chunks == 0
+    assert "total_chunks" not in events[1][1]["metadata"]
+
+    # 3. Error path -> exact side-effect order
+    events.clear()
+    mock_vs.scroll_document_chunks.side_effect = RuntimeError("scroll boom")
+    with pytest.raises(RuntimeError, match="scroll boom"):
+        retriever.read_chunks("ws-1", "doc.md", start_chunk=0, limit=2)
+    assert [ev[0] for ev in events] == ["obs_enter", "lf_update", "emit_trace", "logger_error"]
+    assert events[1][1]["level"] == "ERROR"
+    assert events[1][1]["status_message"] == "scroll boom"
+    assert events[2][1]["operation"] == "read_chunks"
+    assert events[2][1]["_emit_langfuse"] is False
+    assert events[3][1]["exc_info"] is True
+    assert events[3][1]["msg"] == "read_chunks failed for workspace '%s' (doc_id='%s')"
+    assert events[3][1]["args"] == ("ws-1", "doc.md")
+
+
+def test_embed_sparse_query_helper_dispatches_trace_callback_for_sparse_and_hybrid():
+    """Both sparse and hybrid query branches dispatch embed_sparse_query through the single helper."""
+    callback = MagicMock()
+    sparse_vec = SparseVector(indices=[1], values=[1.0])
+
+    # Case 1: embed_sparse_query accepts trace_callback
+    received_kwargs: list[dict[str, object]] = []
+
+    class _TracingEmbedder:
+        def embed_query(self, query_text: str, task: str = "search", trace_callback=None):
+            return [1.0, 0.0]
+
+        def embed_sparse_query(self, query_text: str, *, trace_callback=None):
+            received_kwargs.append({"query_text": query_text, "trace_callback": trace_callback})
+            return sparse_vec
+
+    mock_vs = MagicMock()
+    mock_vs.sparse_query.return_value = []
+    mock_vs.hybrid_query.return_value = []
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=cast(Any, _TracingEmbedder()))
+
+    retriever.query("ws-1", "q sparse", method="sparse", relevance_threshold=0.0, trace_callback=callback)
+    retriever.query("ws-1", "q hybrid", method="hybrid", relevance_threshold=0.5, trace_callback=callback)
+
+    assert received_kwargs == [
+        {"query_text": "q sparse", "trace_callback": callback},
+        {"query_text": "q hybrid", "trace_callback": callback},
+    ]
+
+    # Case 2: legacy embed_sparse_query without trace_callback parameter
+    legacy_calls: list[str] = []
+
+    class _LegacyEmbedder:
+        def embed_query(self, query_text: str, task: str = "search"):
+            return [1.0, 0.0]
+
+        def embed_sparse_query(self, query_text: str):
+            legacy_calls.append(query_text)
+            return sparse_vec
+
+    legacy_retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=cast(Any, _LegacyEmbedder()))
+    legacy_retriever.query("ws-1", "legacy sparse", method="sparse", relevance_threshold=0.0, trace_callback=callback)
+    legacy_retriever.query("ws-1", "legacy hybrid", method="hybrid", relevance_threshold=0.5, trace_callback=callback)
+
+    assert legacy_calls == ["legacy sparse", "legacy hybrid"]
