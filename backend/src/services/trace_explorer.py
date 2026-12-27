@@ -37,17 +37,12 @@ from schemas.ticket import conversation_channel
 
 logger = logging.getLogger(__name__)
 
-TRACE_FILE = "trace.jsonl"
 TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_tickets"})
 PREVIEW_CHARS = 140
 
 
 def _workspace_dir(workspace_id: str) -> Path:
     return get_trace_root() / workspace_id
-
-
-def _workspace_file(workspace_id: str) -> Path:
-    return _workspace_dir(workspace_id) / TRACE_FILE
 
 
 def load_records(workspace_id: str) -> list[dict[str, Any]]:

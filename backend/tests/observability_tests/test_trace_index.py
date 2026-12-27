@@ -1651,8 +1651,8 @@ def test_connection_reuse_inode_invalidation_and_writer_shutdown_cleanup(
             {"run_id": "run-c1", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
         )
         for _ in range(15):
-            rec = trace_index.query_latest_run_record(ws, ws_dir, "run-c1")
-            assert rec is not None and rec["run_id"] == "run-c1"
+            recs = trace_index.query_run_records(ws, ws_dir, "run-c1")
+            assert recs is not None and recs[-1]["run_id"] == "run-c1"
         assert connect_calls == 1
 
         # Deleting and recreating the DB file (inode change) transparently reopens a new handle.
@@ -1668,7 +1668,7 @@ def test_connection_reuse_inode_invalidation_and_writer_shutdown_cleanup(
             {"run_id": "run-c2", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
         )
         assert connect_calls == 2
-        assert trace_index.query_latest_run_record(ws, ws_dir, "run-c2") is not None
+        assert trace_index.query_run_records(ws, ws_dir, "run-c2") is not None
 
     # ManagedTraceWriter.shutdown closes cached thread-local connections across worker threads.
     writer = ManagedTraceWriter(max_workers=2, thread_name_prefix="test-conn-cleanup")

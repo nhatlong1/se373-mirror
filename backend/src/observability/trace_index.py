@@ -1630,30 +1630,6 @@ def query_workspace_records(
         return records
 
 
-def query_latest_run_record(
-    workspace_id: str,
-    ws_dir: Path,
-    run_id: str,
-) -> dict[str, Any] | None:
-    """Return the most recent canonical trace record for a single ``run_id``."""
-    with _cached_read_connection(workspace_id, ws_dir) as conn:
-        if conn is None:
-            return None
-        row = conn.execute(
-            "SELECT record_json FROM trace_records WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
-            (run_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        try:
-            rec = json.loads(row["record_json"])
-        except json.JSONDecodeError:
-            return None
-        if not isinstance(rec, dict) or rec.get("workspace_id", workspace_id) != workspace_id:
-            return None
-        return rec
-
-
 def iter_workspace_records_jsonl(
     workspace_id: str,
     ws_dir: Path,
