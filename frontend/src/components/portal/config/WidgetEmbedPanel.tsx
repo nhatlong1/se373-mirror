@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetConfigView } from "@/types/portalConfig";
 import { ErrorRetryState, Field, LoadingRow, Notice, Panel, copyText, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
+import { useWorkspaceResource } from "./useWorkspaceResource";
 
 const DOMAIN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-";
 const MAX_DOMAINS = 20;
@@ -30,8 +31,6 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   const [domains, setDomains] = useState<string[]>([]);
   const [newDomain, setNewDomain] = useState("");
   const [domainError, setDomainError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -45,52 +44,28 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   const [testResult, setTestResult] = useState<{ allowed: boolean; detail: string } | null>(null);
   const domainInputId = useId();
   const domainErrorId = `${domainInputId}-error`;
-  const reqSeqRef = useRef(0);
 
-  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
-  if (prevWorkspaceId !== workspaceId) {
-    setPrevWorkspaceId(workspaceId);
-    setCfg(null);
-    setLoadError(null);
-    setNotice(null);
-    setTestResult(null);
-    setLoading(true);
-  }
-
-  const fetchWidget = useCallback(() => {
-    const reqId = ++reqSeqRef.current;
-    return portalConfigService
-      .getWidget(workspaceId)
-      .then((w) => {
-        if (reqId !== reqSeqRef.current) return;
-        setCfg(w);
-        setDomains(w.allowed_domains);
-        setLoadError(null);
-      })
-      .catch((e: unknown) => {
-        if (reqId !== reqSeqRef.current) return;
-        setLoadError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (reqId === reqSeqRef.current) {
-          setLoading(false);
-        }
-      });
-  }, [workspaceId]);
-
-  const loadWidget = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    setTestResult(null);
-    await fetchWidget();
-  }, [fetchWidget]);
-
-  useEffect(() => {
-    void fetchWidget();
-    return () => {
-      reqSeqRef.current += 1;
-    };
-  }, [fetchWidget]);
+  const {
+    loading,
+    loadError,
+    reload: loadWidget,
+  } = useWorkspaceResource<WidgetConfigView>({
+    workspaceId,
+    fetcher: (wsId) => portalConfigService.getWidget(wsId),
+    onSuccess: (w) => {
+      setCfg(w);
+      setDomains(w.allowed_domains);
+    },
+    onWorkspaceChange: () => {
+      setCfg(null);
+      setNotice(null);
+      setTestResult(null);
+    },
+    onBeforeReload: () => {
+      setNotice(null);
+      setTestResult(null);
+    },
+  });
 
   const snippet = useMemo(
     () =>

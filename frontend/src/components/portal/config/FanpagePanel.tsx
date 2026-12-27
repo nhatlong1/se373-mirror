@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -23,6 +23,7 @@ import {
   usePanelAction,
 } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
+import { useWorkspaceResource } from "./useWorkspaceResource";
 
 function Step({
   n,
@@ -60,13 +61,10 @@ export function FanpagePanel({
   const [pageId, setPageId] = useState("");
   const [pageName, setPageName] = useState("");
   const [token, setToken] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const { busy, notice, setNotice, run } = usePanelAction();
   const [selfTest, setSelfTest] = useState<ConnectionCheck | null>(null);
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
-  const reqSeqRef = useRef(0);
 
   const apply = useCallback((v: FanpageView) => {
     setView(v);
@@ -75,49 +73,25 @@ export function FanpagePanel({
     setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
   }, []);
 
-  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
-  if (prevWorkspaceId !== workspaceId) {
-    setPrevWorkspaceId(workspaceId);
-    setView(null);
-    setLoadError(null);
-    setNotice(null);
-    setSelfTest(null);
-    setLoading(true);
-  }
-
-  const fetchFanpage = useCallback(() => {
-    const reqId = ++reqSeqRef.current;
-    return portalConfigService
-      .getFanpage(workspaceId)
-      .then((v) => {
-        if (reqId !== reqSeqRef.current) return;
-        apply(v);
-        setLoadError(null);
-      })
-      .catch((e: unknown) => {
-        if (reqId !== reqSeqRef.current) return;
-        setLoadError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (reqId === reqSeqRef.current) {
-          setLoading(false);
-        }
-      });
-  }, [workspaceId, apply]);
-
-  const loadFanpage = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    setSelfTest(null);
-    await fetchFanpage();
-  }, [fetchFanpage, setNotice]);
-
-  useEffect(() => {
-    void fetchFanpage();
-    return () => {
-      reqSeqRef.current += 1;
-    };
-  }, [fetchFanpage]);
+  const {
+    loading,
+    loadError,
+    reload: loadFanpage,
+    runGuarded,
+  } = useWorkspaceResource<FanpageView>({
+    workspaceId,
+    fetcher: (wsId) => portalConfigService.getFanpage(wsId),
+    onSuccess: apply,
+    onWorkspaceChange: () => {
+      setView(null);
+      setNotice(null);
+      setSelfTest(null);
+    },
+    onBeforeReload: () => {
+      setNotice(null);
+      setSelfTest(null);
+    },
+  });
 
   const pageIdError = pageId && ![...pageId].every((ch) => ch >= "0" && ch <= "9") ? "Page ID chỉ gồm chữ số" : null;
   const dirty =
@@ -202,13 +176,14 @@ export function FanpagePanel({
   const testWebhook = () => run("selftest", async () => setSelfTest(await portalConfigService.selfTestWebhook(workspaceId)));
 
   const refreshTelemetry = () =>
-    run("refresh", async () => {
-      const reqId = ++reqSeqRef.current;
-      const v = await portalConfigService.getFanpage(workspaceId);
-      if (reqId !== reqSeqRef.current) return;
-      setView(v);
-      setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
-    });
+    run("refresh", () =>
+      runGuarded(async (isCurrent) => {
+        const v = await portalConfigService.getFanpage(workspaceId);
+        if (!isCurrent()) return;
+        setView(v);
+        setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
+      })
+    );
 
   const recentSends = view.recent_sends.slice(0, 8);
 
