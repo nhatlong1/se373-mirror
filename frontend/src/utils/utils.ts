@@ -21,9 +21,14 @@ export function createId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const MESSAGE_TIME_FORMATTER = new Intl.DateTimeFormat("vi-VN", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 /** Đổi thời điểm ISO thành giờ:phút kiểu Việt Nam, vd "14:05". Sai định dạng → chuỗi rỗng. */
 export function formatMessageTime(isoTimestamp: string): string {
   const date = new Date(isoTimestamp);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  return MESSAGE_TIME_FORMATTER.format(date);
 }

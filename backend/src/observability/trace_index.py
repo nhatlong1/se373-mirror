@@ -18,9 +18,10 @@ import os
 import sqlite3
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -41,6 +42,8 @@ _DEFAULT_MAX_RUNS = 10_000
 _EXPORT_FETCH_BATCH_SIZE = 500
 _ORPHAN_DELETE_BATCH_SIZE = 500
 _INCREMENTAL_VACUUM_MAX_PAGES = 256
+_DASHBOARD_VERSION_META_KEY = "dashboard_version"
+_DASHBOARD_CACHE_MAX_ENTRIES = 128
 
 _init_lock = threading.Lock()
 _initialized_dbs: set[tuple[str, int]] = set()
@@ -50,6 +53,17 @@ _conn_local = threading.local()
 _conn_registry_lock = threading.Lock()
 _all_cached_conns: set[sqlite3.Connection] = set()
 _cache_generation = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _DashboardCacheEntry:
+    cached_since: str
+    earliest_ts: str | None
+    payload: dict[str, Any]
+
+
+_dashboard_cache_lock = threading.Lock()
+_dashboard_cache: OrderedDict[tuple[str, int, str, int, str], _DashboardCacheEntry] = OrderedDict()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -489,6 +503,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
             (SCHEMA_VERSION,),
         )
+        _bump_dashboard_version(conn)
 
     _run_write_tx(conn, _create)
 
@@ -528,6 +543,39 @@ def _write_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
         "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
         list(values.items()),
     )
+
+
+def _bump_dashboard_version(conn: sqlite3.Connection) -> None:
+    """Atomically increment the monotonic dashboard write version inside an active write tx."""
+    conn.execute(
+        """
+        INSERT INTO index_meta (key, value) VALUES (?, '1')
+        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+        """,
+        (_DASHBOARD_VERSION_META_KEY,),
+    )
+
+
+def _clone_dashboard_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a defensive copy of a dashboard aggregate payload so callers cannot mutate cached entries."""
+    return {
+        "totals": dict(payload["totals"]),
+        "by_status": dict(payload["by_status"]),
+        "by_flag": dict(payload["by_flag"]),
+        "by_handler": dict(payload["by_handler"]),
+        "by_use_case": dict(payload["by_use_case"]),
+        "by_intent": dict(payload["by_intent"]),
+        "by_channel": dict(payload["by_channel"]),
+        "uc08_verdicts": dict(payload["uc08_verdicts"]),
+        "staff_reviews": dict(payload["staff_reviews"]),
+        "series": [dict(item) for item in payload["series"]],
+    }
+
+
+def clear_dashboard_cache() -> None:
+    """Clear the in-memory dashboard aggregate cache."""
+    with _dashboard_cache_lock:
+        _dashboard_cache.clear()
 
 
 def _head_sha256(trace_file: Path, length: int) -> str:
@@ -1189,6 +1237,7 @@ def _import_legacy_jsonl_in_tx(
             "jsonl_head_sha256": new_head_sha,
         },
     )
+    _bump_dashboard_version(conn)
     return imported
 
 
@@ -1264,6 +1313,7 @@ def append_trace_record(
             if run_id and _valid_record(record, workspace_id):
                 seq = int(cur.lastrowid or 0)
                 _update_run_summary_incremental(conn, run_id, seq, record)
+            _bump_dashboard_version(conn)
 
         _run_write_tx(conn, _insert)
 
@@ -1491,6 +1541,7 @@ def prune_workspace_traces(
                         )
                         tx_deleted_runs += max(0, cur_run.rowcount)
                 _write_meta(conn, {"last_prune_at": now.isoformat()})
+                _bump_dashboard_version(conn)
                 return tx_deleted_runs, tx_deleted_records
 
             deleted_runs, deleted_records = _run_write_tx(conn, _delete_expired)
@@ -1783,7 +1834,9 @@ def query_dashboard_aggregates(
     since: str,
 ) -> dict[str, Any]:
     """Indexed SQLite aggregates for ``trace_explorer.dashboard``."""
-    start = (datetime.now(UTC) - timedelta(days=days - 1)).date()
+    now_utc = datetime.now(UTC)
+    utc_date = now_utc.date().isoformat()
+    start = (now_utc - timedelta(days=days - 1)).date()
     with _cached_read_connection(workspace_id, ws_dir) as conn:
         if conn is None:
             return {
@@ -1822,6 +1875,30 @@ def query_dashboard_aggregates(
 
         cur = conn.cursor()
         cur.row_factory = None
+        db_path = _index_path(ws_dir)
+        try:
+            db_ino = db_path.stat().st_ino
+        except OSError:
+            db_ino = 0
+
+        ver_row = cur.execute(
+            "SELECT value FROM index_meta WHERE key = ?",
+            (_DASHBOARD_VERSION_META_KEY,),
+        ).fetchone()
+        dashboard_version = str(ver_row[0]) if ver_row is not None else "0"
+
+        cache_key: tuple[str, int, str, int, str] | None = (
+            (str(db_path), db_ino, dashboard_version, int(days), utc_date) if db_ino else None
+        )
+        if cache_key is not None:
+            with _dashboard_cache_lock:
+                entry = _dashboard_cache.get(cache_key)
+                if entry is not None:
+                    if since >= entry.cached_since and (entry.earliest_ts is None or since <= entry.earliest_ts):
+                        _dashboard_cache.move_to_end(cache_key)
+                        return _clone_dashboard_payload(entry.payload)
+                    _dashboard_cache.pop(cache_key, None)
+
         totals_row = cur.execute(
             """
             SELECT
@@ -1834,7 +1911,8 @@ def query_dashboard_aggregates(
                     SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN CAST(latency_ms AS REAL) ELSE 0.0 END),
                     0.0
                 ),
-                COALESCE(SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END), 0),
+                MIN(timestamp)
             FROM trace_runs
             WHERE timestamp >= ?
             """,
@@ -1848,6 +1926,7 @@ def query_dashboard_aggregates(
         api_unavailable = int(totals_row[4])
         lat_cnt = int(totals_row[6])
         lat_sum = float(totals_row[5]) if lat_cnt > 0 else 0.0
+        earliest_ts = str(totals_row[7]) if totals_row[7] is not None else None
 
         avg_latency_ms = round(lat_sum / lat_cnt) if lat_cnt > 0 else None
         p95_latency_ms: int | None = None
@@ -1988,7 +2067,7 @@ def query_dashboard_aggregates(
                 }
             )
 
-        return {
+        result = {
             "totals": {
                 "runs": runs,
                 "conversations": conversations,
@@ -2013,3 +2092,16 @@ def query_dashboard_aggregates(
             "staff_reviews": staff_reviews,
             "series": series,
         }
+
+        if cache_key is not None:
+            with _dashboard_cache_lock:
+                _dashboard_cache[cache_key] = _DashboardCacheEntry(
+                    cached_since=since,
+                    earliest_ts=earliest_ts,
+                    payload=_clone_dashboard_payload(result),
+                )
+                _dashboard_cache.move_to_end(cache_key)
+                while len(_dashboard_cache) > _DASHBOARD_CACHE_MAX_ENTRIES:
+                    _dashboard_cache.popitem(last=False)
+
+        return result

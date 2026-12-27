@@ -7,6 +7,8 @@ import json
 import multiprocessing
 import sqlite3
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1772,3 +1774,362 @@ def test_v5_to_v6_schema_migration_backfills_summary_state_json(
         assert row is not None and isinstance(row["summary_state_json"], str)
         parsed_state = json.loads(row["summary_state_json"])
         assert parsed_state["v"] == 1 and parsed_state["rid"] == "run-v5-001"
+
+
+def _read_dashboard_version(db_path: Path) -> int:
+    with sqlite3.connect(str(db_path)) as conn:
+        row = conn.execute(
+            "SELECT value FROM index_meta WHERE key = ?",
+            (trace_index._DASHBOARD_VERSION_META_KEY,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_dashboard_cache_hit_skips_aggregate_queries_and_returns_defensive_copies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.clear_dashboard_cache()
+    ws = "ws-dash-cache-hit"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC)
+
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-cache-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-1",
+            "timestamp": (now - timedelta(hours=2)).isoformat(),
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 120,
+            "intent": {"primary_intent": "faq"},
+            "token_usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "estimated_cost_usd": 0.0002,
+            },
+        },
+    )
+
+    executed_sql: list[str] = []
+    real_cached_read = trace_index._cached_read_connection
+
+    class _SpyCursor:
+        def __init__(self, inner: sqlite3.Cursor) -> None:
+            self._inner = inner
+
+        @property
+        def row_factory(self) -> Any:
+            return self._inner.row_factory
+
+        @row_factory.setter
+        def row_factory(self, value: Any) -> None:
+            self._inner.row_factory = value
+
+        def execute(self, sql: str, params: Any = ()) -> Any:
+            executed_sql.append(sql)
+            return self._inner.execute(sql, params)
+
+    class _SpyConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def cursor(self) -> _SpyCursor:
+            return _SpyCursor(self._inner.cursor())
+
+        def close(self) -> None:
+            self._inner.close()
+
+    @contextmanager
+    def _spy_cached_read(w: str, d: Path) -> Generator[Any, None, None]:
+        with real_cached_read(w, d) as conn:
+            yield _SpyConn(conn) if conn is not None else None
+
+    since = (now - timedelta(days=14)).isoformat()
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index, "_cached_read_connection", _spy_cached_read)
+        first = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+        first_trace_run_queries = [s for s in executed_sql if "trace_runs" in s]
+        assert len(first_trace_run_queries) == 11
+
+        executed_sql.clear()
+        second = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+        second_trace_run_queries = [s for s in executed_sql if "trace_runs" in s]
+        assert second_trace_run_queries == []
+        assert len(executed_sql) == 1
+        assert "index_meta" in executed_sql[0]
+
+    assert second == first
+
+    # Mutate every mutable container in the returned payload and verify cache isolation.
+    second["totals"]["runs"] = 999
+    second["by_status"]["tampered"] = 1
+    second["by_flag"]["tampered"] = 1
+    second["by_handler"]["tampered"] = 1
+    second["by_use_case"]["tampered"] = 1
+    second["by_intent"]["tampered"] = 1
+    second["by_channel"]["tampered"] = 1
+    second["uc08_verdicts"]["tampered"] = 1
+    second["staff_reviews"]["tampered"] = 1
+    second["series"][0]["runs"] = 999
+
+    third = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+    assert third == first
+    assert third["totals"]["runs"] == 1
+    assert "tampered" not in third["by_status"]
+    assert third["series"][0]["runs"] != 999
+
+
+def test_dashboard_cache_invalidates_on_writes_inplace_updates_prune_import_and_schema_rebuild(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.clear_dashboard_cache()
+    ws = "ws-dash-invalidations"
+    ws_dir = tmp_path / ws
+    ws_dir.mkdir(parents=True)
+    now = datetime.now(UTC)
+
+    # 1. Legacy JSONL import bumps dashboard_version
+    legacy_rec = {
+        "run_id": "run-legacy",
+        "node": "workflow",
+        "workspace_id": ws,
+        "conversation_id": "conv-legacy",
+        "timestamp": (now - timedelta(hours=5)).isoformat(),
+        "handler": "uc03",
+        "status": "pending_review",
+        "total_latency_ms": 200,
+        "review": {"status": "pending", "review_id": "rv-1"},
+    }
+    (ws_dir / trace_index.TRACE_FILE).write_text(json.dumps(legacy_rec) + "\n", encoding="utf-8")
+
+    since = (now - timedelta(days=14)).isoformat()
+    dash_v1 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+    db_path = ws_dir / trace_index.INDEX_FILE
+    ver_after_import = _read_dashboard_version(db_path)
+    assert ver_after_import >= 2  # _init_schema + _import_legacy_jsonl_in_tx
+    assert dash_v1["totals"]["runs"] == 1
+    assert dash_v1["totals"]["pending_reviews"] == 1
+    assert dash_v1["staff_reviews"] == {"pending": 1}
+
+    # 2. In-place run update (staff review decision on existing run_id) invalidates cache
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-legacy",
+            "node": "review_decision",
+            "workspace_id": ws,
+            "conversation_id": "conv-legacy",
+            "timestamp": (now - timedelta(hours=4)).isoformat(),
+            "review": {"status": "approved", "review_id": "rv-1", "reason": "OK"},
+            "final_response": "Đã duyệt.",
+        },
+    )
+    ver_after_review = _read_dashboard_version(db_path)
+    assert ver_after_review > ver_after_import
+
+    dash_v2 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+    assert dash_v2["totals"]["runs"] == 1
+    assert dash_v2["staff_reviews"] == {"approved": 1}
+
+    # 3. New run insert invalidates cache
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-new-2",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-2",
+            "timestamp": (now - timedelta(hours=1)).isoformat(),
+            "handler": "uc02",
+            "status": "error",
+            "total_latency_ms": 300,
+        },
+    )
+    ver_after_insert = _read_dashboard_version(db_path)
+    assert ver_after_insert > ver_after_review
+
+    dash_v3 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+    assert dash_v3["totals"]["runs"] == 2
+    assert dash_v3["totals"]["errors"] == 1
+
+    # 4. Retention prune invalidates cache
+    pruned = trace_index.prune_workspace_traces(ws, ws_dir, max_age_days=30, max_runs=1)
+    assert pruned["deleted_runs"] == 1
+    ver_after_prune = _read_dashboard_version(db_path)
+    assert ver_after_prune > ver_after_insert
+
+    dash_v4 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=14, since=since)
+    assert dash_v4["totals"]["runs"] == 1
+    assert dash_v4["totals"]["errors"] == 1
+
+    # 5. Schema rebuild (_init_schema) increments dashboard_version
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        trace_index._init_schema(conn)
+    ver_after_init = _read_dashboard_version(db_path)
+    assert ver_after_init > ver_after_prune
+
+
+def test_dashboard_cache_invalidates_on_since_boundary_utc_rollover_and_inode_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.clear_dashboard_cache()
+    ws = "ws-dash-window"
+    ws_dir = tmp_path / ws
+    base = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+    t1 = (base - timedelta(hours=5)).isoformat()
+    t2 = (base - timedelta(hours=1)).isoformat()
+
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-early",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-1",
+            "timestamp": t1,
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 100,
+        },
+    )
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-late",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-2",
+            "timestamp": t2,
+            "handler": "uc03",
+            "status": "success",
+            "total_latency_ms": 200,
+        },
+    )
+
+    class _FakeDateTime:
+        current_utc = base
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls.current_utc
+
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index, "datetime", _FakeDateTime)
+
+        # Warm cache with since before t1 -> both runs included, earliest_ts == t1
+        since_before_t1 = (base - timedelta(hours=6)).isoformat()
+        dash_both = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since_before_t1)
+        assert dash_both["totals"]["runs"] == 2
+        assert dash_both["series"][-1]["date"] == "2026-06-15"
+
+        # Advancing since up to t1 (<= earliest_ts) stays a cache hit with identical totals
+        dash_at_t1 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=t1)
+        assert dash_at_t1["totals"]["runs"] == 2
+
+        # Advancing since past t1 (> earliest_ts) invalidates cache and drops run-early
+        since_after_t1 = (base - timedelta(hours=4)).isoformat()
+        dash_after_t1 = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since_after_t1)
+        assert dash_after_t1["totals"]["runs"] == 1
+        assert dash_after_t1["by_handler"] == {"uc03": 1}
+
+        # Moving since backward (< cached_since) invalidates cache and re-includes run-early
+        dash_back = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since_before_t1)
+        assert dash_back["totals"]["runs"] == 2
+
+        # UTC calendar date rollover invalidates cache and shifts series dates
+        _FakeDateTime.current_utc = base + timedelta(days=1)
+        dash_next_day = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since_before_t1)
+        assert dash_next_day["series"][-1]["date"] == "2026-06-16"
+
+    # Replacing trace_index.db with a different inode invalidates cache even with matching dashboard_version
+    db_path = ws_dir / trace_index.INDEX_FILE
+    orig_ver = _read_dashboard_version(db_path)
+    replacement_dir = tmp_path / "ws-replacement-src"
+    trace_index.append_trace_record(
+        ws,
+        replacement_dir,
+        {
+            "run_id": "run-replaced",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-replaced",
+            "timestamp": t2,
+            "handler": "uc01",
+            "status": "degraded",
+            "total_latency_ms": 50,
+        },
+    )
+    replacement_db = replacement_dir / trace_index.INDEX_FILE
+    with sqlite3.connect(str(replacement_db)) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
+            (trace_index._DASHBOARD_VERSION_META_KEY, str(orig_ver)),
+        )
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_path}{suffix}")
+        if sidecar.exists():
+            sidecar.unlink()
+    old_ino = db_path.stat().st_ino
+    replacement_db.replace(db_path)
+    assert db_path.stat().st_ino != old_ino
+
+    since_replaced = (base - timedelta(hours=6)).isoformat()
+    dash_replaced = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since_replaced)
+    assert dash_replaced["totals"]["runs"] == 1
+    assert dash_replaced["totals"]["degraded"] == 1
+    assert dash_replaced["by_handler"] == {"uc01": 1}
+
+
+def test_dashboard_cache_enforces_bounded_lru_size(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.clear_dashboard_cache()
+    ws = "ws-dash-lru"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC)
+
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-lru-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-lru",
+            "timestamp": now.isoformat(),
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 50,
+        },
+    )
+
+    since = (now - timedelta(days=1)).isoformat()
+    total_keys = trace_index._DASHBOARD_CACHE_MAX_ENTRIES + 12
+    for d in range(1, total_keys + 1):
+        trace_index.query_dashboard_aggregates(ws, ws_dir, days=d, since=since)
+
+    assert len(trace_index._dashboard_cache) == trace_index._DASHBOARD_CACHE_MAX_ENTRIES
+    cached_days = {key[3] for key in trace_index._dashboard_cache}
+    assert 1 not in cached_days
+    assert total_keys in cached_days
