@@ -398,68 +398,6 @@ class AuthService:
                 (binding["user_id"], binding["workspace_id"], binding["role"]),
             )
 
-    def register_user(
-        self,
-        username: str,
-        email: str,
-        password: str,
-        role: UserRole = UserRole.OWNER,
-        full_name: str = "",
-    ) -> User:
-        """Register a new user account with role assignment."""
-        cleaned_username = username.strip().lower()
-        cleaned_email = email.strip().lower()
-        user_id = f"usr_{secrets.token_hex(8)}"
-        salt = secrets.token_hex(16)
-        pw_hash = hash_password(password, salt)
-        now_iso = datetime.now(UTC).isoformat()
-
-        with self._lock:
-            with self._connect() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT username, email FROM users WHERE username = ? OR email = ?",
-                    (cleaned_username, cleaned_email),
-                )
-                existing = cursor.fetchone()
-                if existing:
-                    if existing["username"] == cleaned_username:
-                        raise BadRequestError(detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại.")
-                    raise BadRequestError(detail=f"Email '{cleaned_email}' đã được đăng ký.")
-
-                cursor.execute(
-                    """
-                    INSERT INTO users (user_id, username, email, password_hash, salt, role, full_name, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        cleaned_username,
-                        cleaned_email,
-                        pw_hash,
-                        salt,
-                        role.value,
-                        full_name,
-                        now_iso,
-                    ),
-                )
-                conn.commit()
-
-        logger.info(
-            "Registered user %s (user_id=%s, role=%s)",
-            cleaned_username,
-            user_id,
-            role.value,
-        )
-        return User(
-            user_id=user_id,
-            username=cleaned_username,
-            email=cleaned_email,
-            role=role,
-            full_name=full_name,
-            created_at=now_iso,
-        )
-
     def register_user_with_workspace(
         self,
         username: str,
@@ -743,21 +681,6 @@ class AuthService:
             (now_iso,),
         )
         return [(str(r["token"]), str(r["user_id"])) for r in cursor.fetchall()]
-
-    def _purge_expired_sessions(self, cursor: sqlite3.Cursor, now: datetime) -> int:
-        """Delete sessions whose expiry has elapsed and return the number removed.
-
-        Args:
-            cursor: Active SQLite cursor bound to the sessions connection.
-            now: Current UTC timestamp used as the expiry cut-off.
-
-        Returns:
-            Count of deleted session rows.
-        """
-        expired = self._purge_expired_sessions_with_tokens(cursor, now)
-        if expired:
-            self._session_cache.evict_tokens(expired)
-        return len(expired)
 
     def revoke_session(self, token: str) -> bool:
         """Delete a single session token, returning whether a session was revoked.

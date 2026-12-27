@@ -141,7 +141,7 @@ def test_sqlite_wal_mode_and_busy_timeout_enabled(tmp_path: Path) -> None:
 def test_in_memory_sqlite_works_without_valkey() -> None:
     """AuthService works cleanly with :memory: SQLite and zero external Valkey dependency."""
     svc = AuthService(db_path=":memory:", seed_fixtures=False)
-    user = svc.register_user(
+    _, user, _, _ = svc.register_user_with_workspace(
         username="mem_owner",
         email="mem_owner@bizcare.vn",
         password="mem_password_123",  # pragma: allowlist secret
@@ -174,8 +174,8 @@ def test_pbkdf2_runs_outside_auth_lock_and_preserves_100k_iterations(tmp_path: P
 
     monkeypatch.setattr(auth_module, "hash_password", spy_hash)
 
-    # 1. register_user
-    owner = svc.register_user(
+    # 1. register_user_with_workspace
+    _, owner, _, _ = svc.register_user_with_workspace(
         username="lock_owner",
         email="lock_owner@bizcare.vn",
         password="owner_pass_123",  # pragma: allowlist secret
@@ -213,7 +213,7 @@ def test_valkey_cache_hit_ttl_bounding_and_never_caches_invalid_states(tmp_path:
     assert svc.get_user_by_token("nonexistent-token") is None
     assert fake_valkey.kv == {}
 
-    owner = svc.register_user(
+    _, owner, _, _ = svc.register_user_with_workspace(
         username="ttl_owner",
         email="ttl_owner@bizcare.vn",
         password="ttl_password_123",  # pragma: allowlist secret
@@ -288,11 +288,12 @@ def test_cross_worker_revocation_evicts_valkey_immediately(tmp_path: Path) -> No
     worker_a = AuthService(db_path=db_file, seed_fixtures=False, session_cache=AuthSessionCache(shared_valkey))
     worker_b = AuthService(db_path=db_file, seed_fixtures=False, session_cache=AuthSessionCache(shared_valkey))
 
-    owner = worker_a.register_user(
+    initial_token, owner, _, _ = worker_a.register_user_with_workspace(
         username="rev_owner",
         email="rev_owner@bizcare.vn",
         password="owner_pass_123",  # pragma: allowlist secret
     )
+    worker_a.revoke_session(initial_token)
     worker_a.create_workspace(owner, WorkspaceCreateRequest(workspace_id="rev-ws", name="Rev WS"))
 
     # 1. Logout on worker A immediately invalidates cached session on worker B
@@ -377,7 +378,7 @@ def test_valkey_outage_falls_back_cleanly_to_sqlite_without_500(tmp_path: Path) 
     fake_valkey = FakeValkeyClient()
     svc = AuthService(db_path=db_file, seed_fixtures=False, session_cache=AuthSessionCache(fake_valkey))
 
-    svc.register_user(
+    svc.register_user_with_workspace(
         username="fallback_owner",
         email="fallback_owner@bizcare.vn",
         password="fallback_pass_123",  # pragma: allowlist secret
@@ -411,7 +412,7 @@ def test_contended_get_user_by_token_p95_under_5ms_during_login_burst(tmp_path: 
     fake_valkey = FakeValkeyClient()
     svc = AuthService(db_path=db_file, seed_fixtures=False, session_cache=AuthSessionCache(fake_valkey))
 
-    svc.register_user(
+    svc.register_user_with_workspace(
         username="bench_owner",
         email="bench_owner@bizcare.vn",
         password="bench_password_123",  # pragma: allowlist secret

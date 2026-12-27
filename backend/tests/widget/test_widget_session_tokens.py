@@ -160,7 +160,7 @@ def test_malformed_tampered_expired_and_staff_tokens_rejected(tmp_path):
 
     # 4. Staff/owner bearer token from AuthService must never be accepted as a widget session token
     auth_svc = AuthService(db_path=str(tmp_path / "auth.db"))
-    auth_svc.register_user(
+    auth_svc.register_user_with_workspace(
         username="owner_probe",
         email="owner_probe@test.local",
         password="Password123!",  # pragma: allowlist secret
