@@ -106,7 +106,10 @@ class KnowledgeService:
         pool_workers = max_workers or max(self._gate.global_limit, 10)
         query_pool_workers = query_max_workers or max(self._gate.global_limit, 10)
         self._pipeline = pipeline or IngestionPipeline(
-            document_store=DocumentStore(max_pool_connections=pool_workers + query_pool_workers),
+            document_store=DocumentStore(
+                max_pool_connections=pool_workers + query_pool_workers,
+                use_shared_index_cache=True,
+            ),
             embedding_limit=self._gate.embed_limit,
         )
         if self._pipeline.dry_run:
