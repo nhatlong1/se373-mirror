@@ -154,7 +154,6 @@ const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => (
 const ACTIVE_OP_TOAST_ID = "portal-active-op";
 const FETCH_DEBOUNCE_MS = 300;
 const FETCH_MAX_WAIT_MS = 1500;
-const FALLBACK_POLL_CONCURRENCY = 4;
 const emptySubscribe = () => () => {};
 
 function getUrlPortalTab(): PortalTab | null {
@@ -192,11 +191,6 @@ function PortalPageContent() {
   const [selectedTraceRunId, setSelectedTraceRunId] = useState<string | null>(null);
   const urlTab = useSyncExternalStore(emptySubscribe, getUrlPortalTab, () => null);
   const activeTab: PortalTab = selectedTab ?? urlTab ?? "kb";
-  const isKbTab = activeTab === "kb";
-  const isKbTabRef = useRef<boolean>(isKbTab);
-  useEffect(() => {
-    isKbTabRef.current = isKbTab;
-  }, [isKbTab]);
   const isHydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -446,12 +440,7 @@ function PortalPageContent() {
   }, [currentUser, activeWorkspaceId]);
 
   const scheduleFetchDocuments = useCallback(() => {
-    if (
-      !isKbTab ||
-      !currentUser ||
-      currentUser.role !== "owner" ||
-      !activeWorkspaceId
-    ) {
+    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return;
     }
     if (fetchDebounceTimerRef.current !== null) {
@@ -466,7 +455,7 @@ function PortalPageContent() {
     if (fetchMaxWaitTimerRef.current === null) {
       fetchMaxWaitTimerRef.current = setTimeout(flush, FETCH_MAX_WAIT_MS);
     }
-  }, [isKbTab, currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
+  }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
 
   const scheduleFetchDocumentsRef = useRef(scheduleFetchDocuments);
   useEffect(() => {
@@ -511,7 +500,7 @@ function PortalPageContent() {
   }, [currentUser, activeWorkspaceId, cancelScheduledFetch, fetchDocumentsAsync]);
 
   const docsFetchKey =
-    isKbTab && currentUser && currentUser.role === "owner" && activeWorkspaceId
+    currentUser && currentUser.role === "owner" && activeWorkspaceId
       ? `${currentUser.user_id}:${activeWorkspaceId}`
       : "";
   const [prevDocsFetchKey, setPrevDocsFetchKey] = useState(docsFetchKey);
@@ -705,14 +694,8 @@ function PortalPageContent() {
     };
   }, [sseSessionKey]);
 
-  const hasTrackedOps = trackedOpIds.length > 0;
-  const trackedOpIdsRef = useRef<string[]>(trackedOpIds);
-  useEffect(() => {
-    trackedOpIdsRef.current = trackedOpIds;
-  }, [trackedOpIds]);
-
   const { connected: sseConnected } = useSseSubscription({
-    enabled: Boolean(sseSessionKey) && (isKbTab || hasTrackedOps),
+    enabled: Boolean(sseSessionKey),
     subscriptionKey: sseSessionKey || null,
     subscribe: ({ signal, onOpen, onError, isActive }) =>
       portalKbService.subscribeWorkspaceEvents(
@@ -728,9 +711,7 @@ function PortalPageContent() {
       sseConnectedRef.current = true;
     },
     onReconnect: () => {
-      if (isKbTabRef.current) {
-        scheduleFetchDocumentsRef.current();
-      }
+      scheduleFetchDocumentsRef.current();
     },
     onDisconnect: () => {
       sseConnectedRef.current = false;
@@ -744,54 +725,30 @@ function PortalPageContent() {
       !currentUserId ||
       currentUserRole !== "owner" ||
       !activeWorkspaceId ||
-      !hasTrackedOps ||
+      trackedOpIds.length === 0 ||
       sseConnected
     ) {
       return;
     }
 
-    let cancelled = false;
-    const stopPoll = startVisibilityGuardedPoll(async () => {
-      const currentOps = [...trackedOpIdsRef.current];
-      if (currentOps.length === 0) {
-        return;
-      }
-
-      let nextIndex = 0;
-      const runWorker = async () => {
-        while (!cancelled) {
-          const currentIndex = nextIndex;
-          if (currentIndex >= currentOps.length) {
-            return;
-          }
-          nextIndex += 1;
-          const opId = currentOps[currentIndex];
+    return startVisibilityGuardedPoll(async () => {
+      const currentOps = [...trackedOpIds];
+      await Promise.all(
+        currentOps.map(async (opId) => {
           try {
             const ev = await portalKbService.getOperation(
               activeWorkspaceId,
               opId
             );
-            if (!cancelled) {
-              handleOperationEventRef.current(ev);
-            }
+            handleOperationEventRef.current(ev);
           } catch {
             // Stop polling evicted/unknown op IDs cleanly
-            if (!cancelled) {
-              setTrackedOpIds((prev) => prev.filter((id) => id !== opId));
-            }
+            setTrackedOpIds((prev) => prev.filter((id) => id !== opId));
           }
-        }
-      };
-
-      const workerCount = Math.min(FALLBACK_POLL_CONCURRENCY, currentOps.length);
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        })
+      );
     }, 2000);
-
-    return () => {
-      cancelled = true;
-      stopPoll();
-    };
-  }, [currentUserId, currentUserRole, activeWorkspaceId, hasTrackedOps, sseConnected]);
+  }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds, sseConnected]);
 
   const trackNewOperation = (
     handle: OperationHandle,
