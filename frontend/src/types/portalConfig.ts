@@ -361,6 +361,17 @@ export interface TraceFastPath {
   confidence?: number | null;
 }
 
+export interface TraceCompactionInfo {
+  compacted?: boolean;
+  turn?: number | null;
+  messages_before?: number | null;
+  messages_after?: number | null;
+  latency_ms?: number | null;
+  rejected?: string | boolean | null;
+  summary?: string | null;
+  [key: string]: unknown;
+}
+
 export interface TraceRunDetail {
   summary: TraceRunSummary;
   langfuse_trace_id?: string | null;
@@ -411,7 +422,7 @@ export interface TraceRunDetail {
     unpriced_models?: string[];
   };
   memory: { history_turns?: number } | null;
-  compaction: Record<string, unknown> | null;
+  compaction: TraceCompactionInfo | null;
   ticket_branch: Record<string, unknown>[];
   money_guard: Record<string, unknown> | null;
   confirmations: Record<string, unknown>[];
