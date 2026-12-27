@@ -38,7 +38,3 @@ export type SessionListResponse = SessionInfo[];
 export interface RevokeSessionsResponse {
   revoked_count: number;
 }
-
-export interface LogoutResponse {
-  status: string;
-}

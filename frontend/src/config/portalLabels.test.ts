@@ -6,10 +6,8 @@ import {
   DELIVERY_STATUS_META,
   DOCUMENT_INDEX_STATUS_LABELS,
   DOCUMENT_STATE_LABELS,
-  RETRIEVAL_METHOD_LABELS,
   REVIEW_INTENT_LABELS,
   REVIEW_STATUS_LABELS,
-  REVIEW_VERDICT_LABELS,
   RUN_STATUS_META,
   SEND_REASON_LABELS,
   TOOL_RESULT_STATUS_LABELS,
@@ -22,11 +20,9 @@ import {
   getDeliveryStatusMeta,
   getDocumentIndexStatusLabel,
   getDocumentStateLabel,
-  getRetrievalMethodLabel,
   getReviewIntentLabel,
   getReviewReasonLabel,
   getReviewStatusLabel,
-  getReviewVerdictLabel,
   getRunStatusMeta,
   getSendReasonLabel,
   getToolResultStatusLabel,
@@ -74,12 +70,7 @@ describe("portalLabels", () => {
     expect(getAuditEventLabel(null)).toBe("Sự kiện hệ thống");
   });
 
-  it("maps retrieval methods, API tool states, and tool result statuses", () => {
-    for (const [key, label] of Object.entries(RETRIEVAL_METHOD_LABELS)) {
-      expect(getRetrievalMethodLabel(key)).toBe(label);
-    }
-    expect(getRetrievalMethodLabel("bm25_v2")).toBe("Tìm kiếm mặc định");
-
+  it("maps API tool states and tool result statuses", () => {
     expect(getApiToolStateLabel(true)).toBe(API_TOOL_STATE_LABELS.enabled);
     expect(getApiToolStateLabel(false)).toBe("Chưa hỗ trợ");
     expect(getApiToolStateLabel("not_connected")).toBe("Chưa kết nối");
@@ -104,7 +95,7 @@ describe("portalLabels", () => {
     expect(getRunStatusMeta(null)).toEqual(RUN_STATUS_META.pending_review);
   });
 
-  it("maps review intents, reasons, statuses, and verdicts with safe fallbacks", () => {
+  it("maps review intents, reasons, and statuses with safe fallbacks", () => {
     for (const [key, label] of Object.entries(REVIEW_INTENT_LABELS)) {
       expect(getReviewIntentLabel(key)).toBe(label);
     }
@@ -118,9 +109,6 @@ describe("portalLabels", () => {
 
     expect(getReviewStatusLabel("pending")).toBe(REVIEW_STATUS_LABELS.pending);
     expect(getReviewStatusLabel("unknown")).toBe("Đang xử lý");
-
-    expect(getReviewVerdictLabel("revise")).toBe(REVIEW_VERDICT_LABELS.revise);
-    expect(getReviewVerdictLabel("unknown")).toBe("Đã kiểm tra");
   });
 
   it("re-exports shared maps from labels.ts without duplication", () => {

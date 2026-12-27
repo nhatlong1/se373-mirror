@@ -28,10 +28,7 @@ export {
 } from "./labels";
 
 import type { RunStatus } from "@/types/portalConfig";
-import {
-  REVIEW_STATUS_LABELS,
-  REVIEW_VERDICT_LABELS,
-} from "./labels";
+import { REVIEW_STATUS_LABELS } from "./labels";
 
 function normalizeLower(value?: string | null): string {
   return (value ?? "").trim().toLowerCase();
@@ -134,12 +131,6 @@ export const RETRIEVAL_TASK_LABELS: Record<string, string> = {
   clustering: "Phân nhóm (clustering)",
   similarity: "Độ tương đồng ngữ nghĩa (similarity)",
 };
-
-export function getRetrievalMethodLabel(method?: string | null): string {
-  const key = normalizeLower(method);
-  if (!key) return "Tìm kiếm mặc định";
-  return RETRIEVAL_METHOD_LABELS[key] ?? "Tìm kiếm mặc định";
-}
 
 /** Business API tool availability states. */
 export const API_TOOL_STATE_LABELS: Record<string, string> = {
@@ -250,10 +241,4 @@ export function getReviewStatusLabel(status?: string | null): string {
   const key = normalizeLower(status);
   if (!key) return "Đang xử lý";
   return REVIEW_STATUS_LABELS[key] ?? "Đang xử lý";
-}
-
-export function getReviewVerdictLabel(verdict?: string | null): string {
-  const key = normalizeLower(verdict);
-  if (!key) return "Đã kiểm tra";
-  return REVIEW_VERDICT_LABELS[key] ?? "Đã kiểm tra";
 }

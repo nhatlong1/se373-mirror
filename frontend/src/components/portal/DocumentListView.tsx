@@ -315,14 +315,6 @@ function ToolbarOverflowMenu({
   );
 }
 
-export function resolvePortalIndexStatus(
-  doc: IndexDocumentEntry,
-  latestOp?: OperationEvent | null,
-  fallbackError?: DocumentError | null
-): string {
-  return resolveDocumentPortalStatus(doc, latestOp, fallbackError).status;
-}
-
 export function DocumentListView({
   documents,
   latestOpsByDocId,
