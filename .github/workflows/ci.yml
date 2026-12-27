@@ -61,6 +61,10 @@ jobs:
       - name: Workflow action SHA pinning
         run: python tools/check_workflow_action_pins.py
 
+      # Tool parity guardrail: shared lint tool versions must match across CI, pre-commit, and backend/pyproject.toml
+      - name: Lint tool version parity
+        run: python tools/check_lint_tool_versions.py
+
       - name: Detect secrets
         run: |
           git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
