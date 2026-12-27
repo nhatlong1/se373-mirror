@@ -1,7 +1,15 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ErrorRetryState, Field, FieldGroup } from "./shared";
+import { ConnectionCheck } from "@/types/portalConfig";
+import {
+  ConnectionCheckBanner,
+  ConnectionCheckList,
+  ErrorRetryState,
+  Field,
+  FieldGroup,
+  usePanelAction,
+} from "./shared";
 
 describe("portal config Field & FieldGroup", () => {
   it("pairs label htmlFor with control id and links hint via aria-describedby", () => {
@@ -112,5 +120,119 @@ describe("ErrorRetryState", () => {
     expect(retryBtn).toHaveAttribute("aria-busy", "true");
     fireEvent.click(retryBtn);
     expect(onRetry).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionCheckList & ConnectionCheckBanner", () => {
+  const sampleChecks: ConnectionCheck[] = [
+    { key: "token", label: "Mã truy cập hợp lệ", ok: true, detail: "" },
+    {
+      key: "webhook",
+      label: "Webhook phản hồi",
+      ok: false,
+      detail: "HTTP 502 từ https://api.example.com/webhooks/messenger/very-long-endpoint",
+    },
+  ];
+
+  it("renders ConnectionCheckList items with StatusPill, min-w-0 text wrapper, and optional detail", () => {
+    render(<ConnectionCheckList checks={sampleChecks} />);
+
+    expect(screen.getByText("Đạt")).toBeInTheDocument();
+    expect(screen.getByText("Không đạt")).toBeInTheDocument();
+    expect(screen.getByText("Mã truy cập hợp lệ")).toBeInTheDocument();
+
+    const detail = screen.getByText("HTTP 502 từ https://api.example.com/webhooks/messenger/very-long-endpoint");
+    expect(detail).toHaveClass("break-all");
+    expect(detail.parentElement).toHaveClass("min-w-0");
+  });
+
+  it("renders ConnectionCheckBanner with success tone, optional meta, and check details", () => {
+    render(
+      <ConnectionCheckBanner
+        ok={true}
+        heading="✓ Kết nối hợp lệ"
+        meta={<span>Lúc 10:00</span>}
+        checks={[sampleChecks[0]]}
+      />
+    );
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveClass("border-accent/25", "bg-accent-soft");
+    expect(status).toHaveTextContent("✓ Kết nối hợp lệ");
+    expect(status).toHaveTextContent("Lúc 10:00");
+    expect(status).toHaveTextContent("Mã truy cập hợp lệ");
+  });
+
+  it("renders ConnectionCheckBanner with error tone and no meta row when meta is omitted", () => {
+    render(
+      <ConnectionCheckBanner
+        ok={false}
+        heading="✕ Chưa kết nối được"
+        checks={sampleChecks}
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("border-status-urgent/25", "bg-status-urgent/[0.06]");
+    expect(alert).toHaveTextContent("✕ Chưa kết nối được");
+    expect(alert).toHaveTextContent("Webhook phản hồi");
+    expect(alert).toHaveTextContent("HTTP 502 từ https://api.example.com/webhooks/messenger/very-long-endpoint");
+  });
+});
+
+describe("usePanelAction", () => {
+  it("tracks busy state while running, clears prior notice, and returns true on success", async () => {
+    let resolveFn!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resolveFn = resolve;
+    });
+
+    const { result } = renderHook(() => usePanelAction());
+
+    act(() => {
+      result.current.setNotice({ kind: "info", text: "Thông báo cũ" });
+    });
+    expect(result.current.notice).toEqual({ kind: "info", text: "Thông báo cũ" });
+
+    let runPromise!: Promise<boolean>;
+    act(() => {
+      runPromise = result.current.run("save", () => pending);
+    });
+
+    expect(result.current.busy).toBe("save");
+    expect(result.current.notice).toBeNull();
+
+    await act(async () => {
+      resolveFn();
+      const ok = await runPromise;
+      expect(ok).toBe(true);
+    });
+
+    expect(result.current.busy).toBeNull();
+  });
+
+  it("captures thrown errors into an error notice, clears busy, and returns false", async () => {
+    const { result } = renderHook(() => usePanelAction());
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.run("check", async () => {
+        throw new Error("Không thể kết nối máy chủ");
+      });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.busy).toBeNull();
+    expect(result.current.notice).toEqual({ kind: "error", text: "Không thể kết nối máy chủ" });
+
+    await act(async () => {
+      ok = await result.current.run("check", async () => {
+        throw "Lỗi dạng chuỗi";
+      });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.busy).toBeNull();
+    expect(result.current.notice).toEqual({ kind: "error", text: "Lỗi dạng chuỗi" });
   });
 });

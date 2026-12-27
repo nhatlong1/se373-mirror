@@ -24,7 +24,7 @@ def test_rbac_reads_reuse_single_thread_local_connection(tmp_path):
     db_file = tmp_path / "reuse.db"
     svc = _make_service(str(db_file))
     try:
-        owner = svc.register_user(
+        _, owner, _, _ = svc.register_user_with_workspace(
             username="reuse_owner",
             email="reuse_owner@bizcare.vn",
             password="secure_password_123",  # pragma: allowlist secret
@@ -67,7 +67,7 @@ def test_close_closes_cached_connections_and_allows_reopen(tmp_path):
     """close() closes all tracked thread-local read connections and allows fresh connections afterward."""
     db_file = tmp_path / "close_test.db"
     svc = _make_service(str(db_file))
-    owner = svc.register_user(
+    _, owner, _, _ = svc.register_user_with_workspace(
         username="close_owner",
         email="close_owner@bizcare.vn",
         password="secure_password_123",  # pragma: allowlist secret
@@ -124,7 +124,7 @@ def test_cross_thread_wal_visibility_on_staff_revocation_and_workspace_delete(tm
     db_file = tmp_path / "visibility.db"
     svc = _make_service(str(db_file))
     try:
-        owner = svc.register_user(
+        _, owner, _, _ = svc.register_user_with_workspace(
             username="vis_owner",
             email="vis_owner@bizcare.vn",
             password="secure_password_123",  # pragma: allowlist secret
@@ -196,12 +196,13 @@ def test_sessions_expires_at_index_and_delete_returning_query_plan(tmp_path):
     db_file = tmp_path / "index_plan.db"
     svc = _make_service(str(db_file))
     try:
-        owner = svc.register_user(
+        initial_token, owner, _, _ = svc.register_user_with_workspace(
             username="idx_owner",
             email="idx_owner@bizcare.vn",
             password="secure_password_123",  # pragma: allowlist secret
             role=UserRole.OWNER,
         )
+        svc.revoke_session(initial_token)
 
         now = datetime.now(UTC)
         past = (now - timedelta(hours=2)).isoformat()
@@ -256,7 +257,7 @@ def test_sessions_expires_at_index_and_delete_returning_query_plan(tmp_path):
 def test_memory_database_preserves_shared_connection_and_close():
     """In-memory AuthService keeps using _memory_conn protected by _lock and closes cleanly."""
     svc = _make_service(":memory:")
-    owner = svc.register_user(
+    _, owner, _, _ = svc.register_user_with_workspace(
         username="mem_owner",
         email="mem_owner@bizcare.vn",
         password="secure_password_123",  # pragma: allowlist secret

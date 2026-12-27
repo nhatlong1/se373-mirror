@@ -141,7 +141,7 @@ pip install pre-commit
 pre-commit install
 ```
 
-Hook sẽ tự chạy `ruff`, `ruff-format`, `detect-secrets` và `ty` (kiểm tra kiểu cho `backend/` dựa trên `backend/ty-baseline.json`, yêu cầu đã chạy `cd backend && uv sync`). Có thể chạy kiểm tra kiểu thủ công bất cứ lúc nào:
+Hook sẽ tự chạy `ruff-check`, `ruff-format`, `detect-secrets` và `ty` (kiểm tra kiểu cho `backend/` dựa trên `backend/ty-baseline.json`, yêu cầu đã chạy `cd backend && uv sync`). Có thể chạy kiểm tra kiểu thủ công bất cứ lúc nào:
 
 ```powershell
 cd backend
@@ -293,7 +293,7 @@ git add . && git commit -m "feat: mô tả ngắn"   # hook tự chạy ruff + d
 git push -u origin <ten-nhanh>       # rồi mở Pull Request, chờ CI xanh mới merge
 ```
 
-- `ruff`/`ruff-format` báo Failed: hook đã tự sửa file, `git add .` rồi commit lại.
+- `ruff-check`/`ruff-format` báo Failed: hook đã tự sửa file, `git add .` rồi commit lại.
 - `ty` báo Failed: có lỗi kiểu (type error) mới trong `backend/`; chạy `cd backend && uv run ty check --baseline ty-baseline.json` để xem chi tiết và sửa trước khi commit.
 - `detect-secrets` báo Failed: có key/token trong file, chuyển vào `.env`.
 - **Tuyệt đối không commit `.env`, API key, token** (vi phạm bị trừ 1,0 điểm đồ án).

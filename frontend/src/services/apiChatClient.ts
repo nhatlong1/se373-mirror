@@ -81,15 +81,6 @@ function persistWidgetSession(auth: WidgetSessionAuth): void {
   }
 }
 
-function removePersistedWidgetSession(workspaceId: string): void {
-  if (!isBrowser()) return;
-  try {
-    window.localStorage.removeItem(WIDGET_SESSION_STORAGE_PREFIX + workspaceId);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function onWidgetSessionChange(listener: WidgetSessionListener): () => void {
   widgetSessionListeners.add(listener);
   return () => {
@@ -118,11 +109,6 @@ export function getWidgetSession(workspaceId: string): WidgetSessionAuth | null 
     return persisted;
   }
   return null;
-}
-
-export function clearWidgetSession(workspaceId: string): void {
-  widgetSessions.delete(workspaceId);
-  removePersistedWidgetSession(workspaceId);
 }
 
 export function registerWidgetBootstrap(

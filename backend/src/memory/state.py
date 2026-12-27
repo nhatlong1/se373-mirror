@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, TypedDict
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -34,27 +34,3 @@ class ConversationState(BaseModel):
     def update_verified_info(self, key: str, value: Any) -> None:
         """Update or add a verified piece of information."""
         self.verified_info[key] = value
-
-    def clear_verified_info(self) -> None:
-        """Clear verified info upon session completion or user erasure request."""
-        self.verified_info.clear()
-
-
-def _merge_dicts(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
-    """Reducer for merging dictionary channels in LangGraph."""
-    res = dict(left)
-    res.update(right)
-    return res
-
-
-class LangGraphConversationState(TypedDict, total=False):
-    """TypedDict schema suitable for LangGraph StateGraph channel definitions."""
-
-    messages: Annotated[list[Any], "Messages channel"]
-    primary_intent: Annotated[str | None, "Primary intent"]
-    verified_info: Annotated[dict[str, Any], _merge_dicts]
-    next_step: Annotated[str | None, "Next step or pending action"]
-    turn_count: Annotated[int, "Turn counter"]
-    workspace_id: Annotated[str, "Tenant workspace"]
-    conversation_id: Annotated[str, "Conversation ID"]
-    summary: Annotated[str | None, "Compacted summary"]

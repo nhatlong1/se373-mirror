@@ -15,7 +15,6 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from memory.state import ConversationState
 from observability.pii_masker import mask_sensitive_data
 from utils.pii_mask import _overlaps_business_code
 
@@ -226,54 +225,6 @@ def sanitize_message(msg: Any) -> Any:
         return sanitize_text(msg)
 
     return msg
-
-
-def sanitize_conversation_state(state: ConversationState) -> ConversationState:
-    """Sanitize all fields in a ConversationState object before checkpoint persistence."""
-    cleaned_verified: dict[str, Any] = {}
-    for k, v in state.verified_info.items():
-        key_lower = str(k).lower()
-        if "phone" in key_lower and key_lower != "phone_masked":
-            # Preserve verified phone intact so agent can recall and invoke tools in subsequent turns
-            cleaned_verified[k] = str(v)
-        else:
-            cleaned_verified[k] = mask_sensitive_data(v)
-
-    cleaned_metadata = mask_sensitive_data(state.metadata)
-    cleaned_summary = sanitize_text(state.summary) if state.summary else None
-    cleaned_next_step = sanitize_text(state.next_step) if state.next_step else None
-
-    return ConversationState(
-        workspace_id=state.workspace_id,
-        conversation_id=state.conversation_id,
-        primary_intent=state.primary_intent,
-        verified_info=cleaned_verified,
-        next_step=cleaned_next_step,
-        turn_count=state.turn_count,
-        summary=cleaned_summary,
-        metadata=cleaned_metadata,
-    )
-
-
-def sanitize_state_dict(state_dict: dict[str, Any]) -> dict[str, Any]:
-    """Sanitize state channels dictionary (e.g. for LangGraph checkpointer.put)."""
-    cleaned: dict[str, Any] = {}
-    for k, v in state_dict.items():
-        if k == "messages" and isinstance(v, list):
-            cleaned[k] = [sanitize_message(m) for m in v]
-        elif k == "verified_info" and isinstance(v, dict):
-            cleaned_vi = {}
-            for vk, vv in v.items():
-                if "phone" in str(vk).lower() and str(vk).lower() != "phone_masked":
-                    cleaned_vi[vk] = str(vv)
-                else:
-                    cleaned_vi[vk] = mask_sensitive_data(vv)
-            cleaned[k] = cleaned_vi
-        elif k in ("summary", "next_step") and isinstance(v, str):
-            cleaned[k] = sanitize_text(v)
-        else:
-            cleaned[k] = mask_sensitive_data(v)
-    return cleaned
 
 
 def apply_extra_patterns_backstop(obj: Any, *, _in_verified_info: bool = False) -> Any:

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { extractSseDataPayloads, portalKbService } from "./portalKbService";
+import { portalKbService } from "./portalKbService";
 import { OperationEvent } from "@/types/portal";
 
 function makeOpEvent(overrides: Partial<OperationEvent> = {}): OperationEvent {
@@ -49,14 +49,6 @@ describe("portalKbService SSE helpers", () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
-  });
-
-  it("extractSseDataPayloads parses frames, ignores keepalive comments, and keeps remainder", () => {
-    const raw =
-      ': keepalive\n\ndata: {"op_id":"1"}\n\ndata: {"op_id":"2"}\n\ndata: {"partial"';
-    const { payloads, remainder } = extractSseDataPayloads(raw);
-    expect(payloads).toEqual(['{"op_id":"1"}', '{"op_id":"2"}']);
-    expect(remainder).toBe('data: {"partial"');
   });
 
   it("subscribeOperationEvents streams events from /operations/{op_id}/events and calls onOpen", async () => {

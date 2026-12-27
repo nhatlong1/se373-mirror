@@ -4,31 +4,26 @@ import React, { useCallback, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { LiveBanner } from "@/components/ui/LiveBanner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { getDeliveryKindLabel, getDeliveryStatusMeta, getSendReasonLabel } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
 import { cn } from "@/utils";
-import { ErrorRetryState, Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
+import {
+  ConnectionCheckBanner,
+  ErrorRetryState,
+  Field,
+  LoadingRow,
+  Notice,
+  Panel,
+  StatusPill,
+  copyText,
+  formatDateTime,
+  inputClass,
+  usePanelAction,
+} from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 import { useWorkspaceResource } from "./useWorkspaceResource";
-
-function CheckList({ checks }: { checks: ConnectionCheck[] }) {
-  return (
-    <ul className="space-y-2">
-      {checks.map((c) => (
-        <li key={c.key} className="flex items-start gap-3 text-sm">
-          <StatusPill state={c.ok ? "ok" : "fail"} />
-          <div>
-            <div className="font-medium">{c.label}</div>
-            {c.detail && <div className="text-xs text-ink-mute break-all">{c.detail}</div>}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 function Step({
   n,
@@ -66,9 +61,8 @@ export function FanpagePanel({
   const [pageId, setPageId] = useState("");
   const [pageName, setPageName] = useState("");
   const [token, setToken] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
+  const { busy, notice, setNotice, run } = usePanelAction();
   const [selfTest, setSelfTest] = useState<ConnectionCheck | null>(null);
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
 
@@ -99,20 +93,6 @@ export function FanpagePanel({
     },
   });
 
-  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
-    setBusy(name);
-    setNotice(null);
-    try {
-      await fn();
-      return true;
-    } catch (e: unknown) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }, []);
-
   const pageIdError = pageId && ![...pageId].every((ch) => ch >= "0" && ch <= "9") ? "Page ID chỉ gồm chữ số" : null;
   const dirty =
     view !== null &&
@@ -132,7 +112,7 @@ export function FanpagePanel({
       apply(v);
       setNotice({ kind: "success", text: "Đã lưu. Token được mã hoá phía server và không bao giờ gửi lại trình duyệt." });
     });
-  }, [apply, isValid, pageId, pageName, run, token, view, workspaceId]);
+  }, [apply, isValid, pageId, pageName, run, setNotice, token, view, workspaceId]);
 
   const reset = useCallback(() => {
     if (!view) return;
@@ -140,7 +120,7 @@ export function FanpagePanel({
     setPageName(view.page_name ?? "");
     setToken("");
     setNotice(null);
-  }, [view]);
+  }, [setNotice, view]);
 
   useUnsavedChangesGuard("fanpage", {
     dirty,
@@ -391,20 +371,15 @@ export function FanpagePanel({
           {checks && <span className="text-xs text-ink-mute">Lần kiểm tra gần nhất: {formatDateTime(checks.at)}</span>}
         </div>
         {checks && (
-          <LiveBanner
-            tone={checks.ok ? "success" : "error"}
-            unstyled
-            className={`rounded-lg border p-4 ${
+          <ConnectionCheckBanner
+            ok={checks.ok}
+            heading={
               checks.ok
-                ? "border-accent/25 bg-accent-soft"
-                : "border-status-urgent/25 bg-status-urgent/[0.06]"
-            }`}
-          >
-            <div className="text-sm font-semibold mb-3 text-ink">
-              {checks.ok ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới hệ thống" : "✕ Chưa kết nối được: xem mục không đạt bên dưới"}
-            </div>
-            <CheckList checks={checks.list} />
-          </LiveBanner>
+                ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới hệ thống"
+                : "✕ Chưa kết nối được: xem mục không đạt bên dưới"
+            }
+            checks={checks.list}
+          />
         )}
       </Step>
 

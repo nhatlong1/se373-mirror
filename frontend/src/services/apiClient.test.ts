@@ -4,7 +4,6 @@ import {
   buildAuthHeaders,
   parseApiError,
 } from "./apiClient";
-import { parseApiError as authServiceParseApiError } from "./authService";
 
 function jsonResponse(body: unknown, status = 400): Response {
   return new Response(JSON.stringify(body), {
@@ -82,10 +81,6 @@ describe("buildAuthHeaders", () => {
 });
 
 describe("parseApiError", () => {
-  it("is re-exported from authService for backward compatibility", () => {
-    expect(authServiceParseApiError).toBe(parseApiError);
-  });
-
   it("parses RFC 9457 error.invalid_params and strips 'Value error, ' prefix", async () => {
     const res = jsonResponse(
       {

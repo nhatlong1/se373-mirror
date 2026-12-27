@@ -363,20 +363,6 @@
         "lineCount": 1
       }
     ],
-    "tests/knowledge/test_document_store.py": [
-      {
-        "rule": "unused-ignore-comment",
-        "startColumn": 45,
-        "endColumn": 77,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-ignore-comment",
-        "startColumn": 42,
-        "endColumn": 74,
-        "lineCount": 1
-      }
-    ],
     "tests/knowledge/test_knowledge_operations_sse.py": [
       {
         "rule": "invalid-argument-type",
@@ -388,14 +374,6 @@
         "rule": "missing-attribute",
         "startColumn": 10,
         "endColumn": 20,
-        "lineCount": 1
-      }
-    ],
-    "tests/knowledge/test_knowledge_service.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 15,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],

@@ -580,13 +580,13 @@ def test_app_exception_handler_logs_warning_for_4xx_and_error_for_5xx(caplog: py
 
 
 def test_auth_register_does_not_log_raw_email(tmp_path, caplog: pytest.LogCaptureFixture):
-    """AuthService registration methods must never emit raw user email to logs."""
+    """AuthService registration must never emit raw user email to logs."""
     auth_svc = AuthService(db_path=tmp_path / "auth.db")
     raw_email_1 = "private.owner@example.com"
     raw_email_2 = "second.owner@example.com"
     with caplog.at_level(logging.INFO, logger="services.auth"):
         caplog.clear()
-        auth_svc.register_user(
+        auth_svc.register_user_with_workspace(
             username="newowner",
             email=raw_email_1,
             password="Str0ngPassword!123",  # pragma: allowlist secret
@@ -595,6 +595,8 @@ def test_auth_register_does_not_log_raw_email(tmp_path, caplog: pytest.LogCaptur
             username="secondowner",
             email=raw_email_2,
             password="Str0ngPassword!123",  # pragma: allowlist secret
+            initial_workspace_id="second-shop",
+            initial_workspace_name="Second Shop",
         )
 
     assert len(caplog.records) >= 2

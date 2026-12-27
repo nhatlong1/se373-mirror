@@ -46,8 +46,6 @@ async function parseKbError(response: Response, fallback: string): Promise<strin
   return parseApiError(response, fallback);
 }
 
-export { extractSseDataPayloads } from "./sseClient";
-
 export interface SubscribeEventsOptions {
   signal?: AbortSignal;
   onOpen?: () => void;

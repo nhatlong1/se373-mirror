@@ -11,8 +11,6 @@ import {
 
 import { AUTH_TOKEN_STORAGE_KEY, parseApiError } from "./apiClient";
 
-export { parseApiError };
-
 const TOKEN_KEY = AUTH_TOKEN_STORAGE_KEY;
 const USER_KEY = "bizcare_auth_user";
 const WORKSPACE_KEY = "bizcare_active_workspace";

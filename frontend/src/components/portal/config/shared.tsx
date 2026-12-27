@@ -1,9 +1,11 @@
 "use client";
 import { AlertTriangle, Check, CheckCircle2, Info, Minus, RefreshCw, X, XCircle } from "lucide-react";
 
-import React, { useId } from "react";
-import { cn } from "@/utils";
+import React, { useCallback, useId, useState } from "react";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SkeletonLine } from "@/components/ui/Skeleton";
+import { ConnectionCheck } from "@/types/portalConfig";
+import { cn } from "@/utils";
 
 /**
  * Building blocks shared by the Portal configuration panels.
@@ -31,8 +33,6 @@ export function Panel({
   children,
 }: {
   title: string;
-  /** Kept for call-site compatibility; internal spec codes are no longer rendered. */
-  code?: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
   tone?: "default" | "danger";
@@ -309,6 +309,78 @@ export function StatusPill({ state, label }: { state: "ok" | "fail" | "na" | "wa
       {label ?? map.text}
     </span>
   );
+}
+
+export function ConnectionCheckList({ checks }: { checks: ConnectionCheck[] }) {
+  return (
+    <ul className="space-y-2">
+      {checks.map((c) => (
+        <li key={c.key} className="flex items-start gap-3 text-sm">
+          <StatusPill state={c.ok ? "ok" : "fail"} />
+          <div className="min-w-0">
+            <div className="font-medium">{c.label}</div>
+            {c.detail && <div className="break-all text-xs text-ink-mute">{c.detail}</div>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export interface ConnectionCheckBannerProps {
+  ok: boolean;
+  heading: React.ReactNode;
+  checks: ConnectionCheck[];
+  meta?: React.ReactNode;
+}
+
+export function ConnectionCheckBanner({ ok, heading, checks, meta }: ConnectionCheckBannerProps) {
+  return (
+    <LiveBanner
+      tone={ok ? "success" : "error"}
+      unstyled
+      className={cn(
+        "rounded-lg border p-4",
+        ok ? "border-accent/25 bg-accent-soft" : "border-status-urgent/25 bg-status-urgent/[0.06]"
+      )}
+    >
+      {meta ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-ink">
+          <span>{heading}</span>
+          {meta}
+        </div>
+      ) : (
+        <div className="mb-3 text-sm font-semibold text-ink">{heading}</div>
+      )}
+      <ConnectionCheckList checks={checks} />
+    </LiveBanner>
+  );
+}
+
+export interface PanelNotice {
+  kind: NoticeKind;
+  text: string;
+}
+
+export function usePanelAction() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PanelNotice | null>(null);
+
+  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
+    setBusy(name);
+    setNotice(null);
+    try {
+      await fn();
+      return true;
+    } catch (e: unknown) {
+      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  return { busy, notice, setNotice, run };
 }
 
 export function LoadingRow({ text = "Đang tải..." }: { text?: string }) {

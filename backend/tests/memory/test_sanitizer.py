@@ -3,13 +3,10 @@
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from memory.sanitizer import (
-    sanitize_conversation_state,
     sanitize_message,
-    sanitize_state_dict,
     sanitize_text,
     scan_for_unmasked_pii,
 )
-from memory.state import ConversationState
 
 
 def test_sanitize_human_message_masks_cccd_and_card_and_phone():
@@ -76,49 +73,6 @@ def test_sanitize_tool_message_output():
     assert "123456" not in clean_msg.content
     assert "[REDACTED_CARD]" in clean_msg.content
     assert "[REDACTED_OTP]" in clean_msg.content
-
-
-def test_sanitize_conversation_state_verified_info():
-    state = ConversationState(
-        workspace_id="moc-mien-florist",
-        conversation_id="conv-001",
-        primary_intent="order_status",
-        verified_info={
-            "order_code": "MM10131",
-            "phone": "0393826437",
-            "access_token": "EAAG1234567890abcdef",
-        },
-        next_step="Khách gửi password: mysecretpassword",
-    )
-    clean_state = sanitize_conversation_state(state)
-
-    assert clean_state.verified_info["order_code"] == "MM10131"
-    # Preserves verified phone so agent can recall and invoke tools in subsequent turns
-    assert clean_state.verified_info["phone"] == "0393826437"
-    assert clean_state.verified_info["access_token"] == "[REDACTED_SECRET]"
-    assert "mysecretpassword" not in (clean_state.next_step or "")
-    assert "[REDACTED_PASSWORD]" in (clean_state.next_step or "")
-
-    violations = scan_for_unmasked_pii(clean_state.model_dump())
-    assert violations == []
-
-
-def test_sanitize_state_dict_channels():
-    state_dict = {
-        "messages": [
-            HumanMessage(content="OTP của tôi là 654321"),
-            AIMessage(content="Bearer secrettoken1234567890"),
-        ],
-        "verified_info": {"phone": "0987654321"},
-        "summary": "CCCD 123456789012 đã xác nhận",
-    }
-    clean_dict = sanitize_state_dict(state_dict)
-
-    assert "[REDACTED_OTP]" in clean_dict["messages"][0].content
-    assert "654321" not in clean_dict["messages"][0].content
-    assert "[REDACTED_SECRET]" in clean_dict["messages"][1].content
-    assert clean_dict["verified_info"]["phone"] == "0987654321"
-    assert "[REDACTED_CCCD]" in clean_dict["summary"]
 
 
 def test_sanitize_text_masks_cccd_and_card_when_redacted_placeholder_present():

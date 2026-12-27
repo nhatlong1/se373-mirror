@@ -114,16 +114,6 @@ export interface ChatMessage {
   review_status?: string;
 }
 
-export interface ChatSessionState {
-  workspaceId: string;
-  sessionId: string;
-  messages: ChatMessage[];
-  isOpen: boolean;
-  isReady: boolean;
-  isLoading: boolean;
-  error: string | null;
-}
-
 export interface CreateSupportTicketPayload {
   workspace_id: string;
   session_id: string;
