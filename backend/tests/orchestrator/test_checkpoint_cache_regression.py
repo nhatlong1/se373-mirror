@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -203,4 +204,77 @@ def test_standalone_uc03_run_reads_memory_checkpoint_at_most_once(tmp_path):
         assert memory_reads == 1, f"Expected 1 memory get_tuple call in standalone UC03Agent.run, got {memory_reads}"
     finally:
         agent.close()
+        close_all_checkpointers()
+
+
+def test_async_uc03_turn_reads_memory_checkpoint_at_most_once(tmp_path):
+    """An async UC-03 turn via BizCareOrchestrator.ahandle must invoke SqliteSaver.get_tuple at most once for memory."""
+    session_id = "sess-async-uc03-once"
+    memory = ConversationMemoryManager(WS, db_path=tmp_path / "async_uc03_mem.db")
+    _seed_history(memory, session_id, turns=3)
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+    mock_bound.invoke.return_value = AIMessage(
+        content="Dạ tiệm hiện còn nhiều bó hoa hồng tươi ạ.",
+        tool_calls=[],
+    )
+
+    clf = FakeClassifier(intent(["order_status"], {"order_id": "MM10131"}))
+    uc01 = UC01Workflow(
+        classifier=cast(Any, clf),
+        profile_loader=lambda ws: PROFILE,
+        ticket_creator=lambda *a: {"ok": True, "ticket_id": "TK1"},
+    )
+    traces: list[dict] = []
+    shared_uc03: list[UC03Agent] = []
+
+    def _uc03_factory(ws: str) -> UC03Agent:
+        if not shared_uc03:
+            shared_uc03.append(
+                UC03Agent(
+                    workspace_id=ws,
+                    llm=mock_llm,
+                    memory_manager=memory,
+                    checkpointer=memory.checkpointer,
+                )
+            )
+        return shared_uc03[0]
+
+    orch = BizCareOrchestrator(
+        WS,
+        enable_reviewer=False,
+        uc01=uc01,
+        uc03_factory=_uc03_factory,
+        memory=memory,
+        trace_writer=lambda ws, record: traces.append(record),
+    )
+
+    memory_thread_id = build_thread_id(WS, session_id)
+    orig_get_tuple = SqliteSaver.get_tuple
+    memory_reads = 0
+
+    def _counting_get_tuple(self, config):
+        nonlocal memory_reads
+        tid = (config.get("configurable") or {}).get("thread_id") if isinstance(config, dict) else None
+        if tid == memory_thread_id:
+            memory_reads += 1
+        return orig_get_tuple(self, config)
+
+    try:
+        with patch.object(SqliteSaver, "get_tuple", _counting_get_tuple):
+            res = asyncio.run(orch.ahandle("Kiểm tra giúp mình đơn MM10131", session_id))
+
+        assert res.handler == "uc03"
+        assert "hoa hồng" in res.reply
+        assert res.is_resumed is True
+        assert memory_reads == 1, f"Expected 1 memory get_tuple call on async UC-03 turn, got {memory_reads}"
+
+        reloaded = memory.load_state(session_id)
+        assert reloaded.turn_count == 4
+    finally:
+        for agent in shared_uc03:
+            agent.close()
+        orch.close()
         close_all_checkpointers()

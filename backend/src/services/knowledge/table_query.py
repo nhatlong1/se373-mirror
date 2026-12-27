@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 import time
+import weakref
 from collections import Counter, OrderedDict
 from typing import Any, Literal
 
@@ -20,6 +21,7 @@ from services.knowledge.document_store import (
     normalize_doc_id,
     validate_workspace_id,
 )
+from services.knowledge.index_cache import register_index_invalidation_hook
 from services.knowledge.normalizer import _normalize_csv_text
 from services.knowledge.schemas import DocType, DocumentState
 from utils.text import fold
@@ -280,12 +282,34 @@ def format_table_result(
 
 
 class _CachedTable:
-    __slots__ = ("expires_at", "payload", "size_bytes")
+    __slots__ = (
+        "content_sha256",
+        "doc_type",
+        "expires_at",
+        "payload",
+        "size_bytes",
+        "title",
+        "version",
+    )
 
-    def __init__(self, payload: dict[str, Any], size_bytes: int, expires_at: float) -> None:
+    def __init__(
+        self,
+        payload: dict[str, Any],
+        size_bytes: int,
+        expires_at: float,
+        *,
+        content_sha256: str,
+        version: int,
+        doc_type: DocType,
+        title: str,
+    ) -> None:
         self.payload = payload
         self.size_bytes = size_bytes
         self.expires_at = expires_at
+        self.content_sha256 = content_sha256
+        self.version = version
+        self.doc_type = doc_type
+        self.title = title
 
 
 class TableQueryService:
@@ -303,11 +327,42 @@ class TableQueryService:
         self._max_cached_tables = max(1, max_cached_tables)
         self._max_cache_bytes = max(1, max_cache_bytes)
         self._cache_ttl_seconds = max(0.0, cache_ttl_seconds)
-        self._cache: OrderedDict[tuple[str, str, str], _CachedTable] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, str], _CachedTable] = OrderedDict()
         self._cache_bytes = 0
         self._lock = threading.Lock()
+        with _LIVE_TABLE_QUERY_SERVICES_LOCK:
+            _LIVE_TABLE_QUERY_SERVICES.add(self)
 
-    def _cache_get(self, key: tuple[str, str, str]) -> dict[str, Any] | None:
+    def invalidate_workspace(self, workspace_id: str) -> int:
+        """Evict all cached table entries belonging to ``workspace_id``."""
+        removed = 0
+        with self._lock:
+            keys_to_remove = [key for key in self._cache if key[0] == workspace_id]
+            for key in keys_to_remove:
+                entry = self._cache.pop(key, None)
+                if entry is not None:
+                    self._cache_bytes = max(0, self._cache_bytes - entry.size_bytes)
+                    removed += 1
+            cache_entries = len(self._cache)
+            cache_bytes = self._cache_bytes
+        if removed > 0:
+            logger.debug(
+                "Table cache invalidated %d entries (ws=%s, cache_entries=%d, cache_bytes=%d)",
+                removed,
+                workspace_id,
+                cache_entries,
+                cache_bytes,
+                extra={
+                    "workspace_id": workspace_id,
+                    "evicted_count": removed,
+                    "cache_invalidated": True,
+                    "cache_entries": cache_entries,
+                    "cache_bytes": cache_bytes,
+                },
+            )
+        return removed
+
+    def _cache_get(self, key: tuple[str, str]) -> _CachedTable | None:
         now = time.monotonic()
         with self._lock:
             entry = self._cache.get(key)
@@ -332,9 +387,19 @@ class TableQueryService:
                 )
                 return None
             self._cache.move_to_end(key)
-            return entry.payload
+            return entry
 
-    def _cache_put(self, key: tuple[str, str, str], payload: dict[str, Any], size_bytes: int) -> None:
+    def _cache_put(
+        self,
+        key: tuple[str, str],
+        payload: dict[str, Any],
+        size_bytes: int,
+        *,
+        content_sha256: str,
+        version: int,
+        doc_type: DocType,
+        title: str,
+    ) -> None:
         if size_bytes > self._max_cache_bytes:
             logger.debug(
                 "Table cache skipped oversized payload (ws=%s, doc_id=%s, size_bytes=%d, max_cache_bytes=%d)",
@@ -363,7 +428,15 @@ class TableQueryService:
                 _, evicted = self._cache.popitem(last=False)
                 self._cache_bytes = max(0, self._cache_bytes - evicted.size_bytes)
                 evicted_count += 1
-            self._cache[key] = _CachedTable(payload, size_bytes, now + self._cache_ttl_seconds)
+            self._cache[key] = _CachedTable(
+                payload,
+                size_bytes,
+                now + self._cache_ttl_seconds,
+                content_sha256=content_sha256,
+                version=version,
+                doc_type=doc_type,
+                title=title,
+            )
             self._cache_bytes += size_bytes
             cache_entries = len(self._cache)
             cache_bytes = self._cache_bytes
@@ -400,24 +473,10 @@ class TableQueryService:
         version: int,
         doc_type: DocType,
         content_sha256: str,
+        *,
+        title: str | None = None,
     ) -> tuple[dict[str, Any], bool, bool]:
-        cache_key = (workspace_id, doc_id, content_sha256)
-        cached = self._cache_get(cache_key)
-        if cached is not None:
-            logger.debug(
-                "Table cache hit (ws=%s, doc_id=%s, version=%d)",
-                workspace_id,
-                doc_id,
-                version,
-                extra={
-                    "workspace_id": workspace_id,
-                    "doc_id": doc_id,
-                    "version": version,
-                    "cache_hit": True,
-                },
-            )
-            return cached, True, False
-
+        cache_key = (workspace_id, doc_id)
         logger.debug(
             "Table cache miss (ws=%s, doc_id=%s, version=%d)",
             workspace_id,
@@ -461,7 +520,15 @@ class TableQueryService:
             )
 
         est_bytes = self._estimate_payload_bytes(payload)
-        self._cache_put(cache_key, payload, est_bytes)
+        self._cache_put(
+            cache_key,
+            payload,
+            est_bytes,
+            content_sha256=content_sha256,
+            version=version,
+            doc_type=doc_type,
+            title=title if title is not None else doc_id,
+        )
         return payload, False, legacy_fallback
 
     def _load_tables(
@@ -471,8 +538,17 @@ class TableQueryService:
         version: int,
         doc_type: DocType,
         content_sha256: str,
+        *,
+        title: str | None = None,
     ) -> dict[str, Any]:
-        payload, _, _ = self._load_tables_with_meta(workspace_id, doc_id, version, doc_type, content_sha256)
+        payload, _, _ = self._load_tables_with_meta(
+            workspace_id,
+            doc_id,
+            version,
+            doc_type,
+            content_sha256,
+            title=title,
+        )
         return payload
 
     def query(self, workspace_id: str, params: QueryTableInput) -> TableQueryResult:
@@ -494,29 +570,61 @@ class TableQueryService:
                 norm_doc_id = normalize_doc_id(params.doc_id)
                 span_meta["workspace_id"] = valid_ws
                 span_meta["doc_id"] = norm_doc_id
-                doc_key = self._store.get_doc_key(norm_doc_id)
 
-                manifest = self._store.get_manifest(valid_ws, doc_key)
-                if manifest is None:
-                    raise ValueError(f"Document '{norm_doc_id}' not found in workspace '{valid_ws}'.")
-                if manifest.state != DocumentState.ACTIVE:
-                    raise ValueError(f"Document '{norm_doc_id}' is not active (state={manifest.state.value}).")
-                if manifest.doc_type not in (DocType.CSV, DocType.XLSX):
-                    raise ValueError(
-                        f"Document '{norm_doc_id}' is not a tabular file (doc_type={manifest.doc_type.value}). "
-                        "query_table supports only CSV and XLSX files."
+                cached = self._cache_get((valid_ws, norm_doc_id))
+                if cached is not None:
+                    logger.debug(
+                        "Table cache hit (ws=%s, doc_id=%s, version=%d)",
+                        valid_ws,
+                        norm_doc_id,
+                        cached.version,
+                        extra={
+                            "workspace_id": valid_ws,
+                            "doc_id": norm_doc_id,
+                            "version": cached.version,
+                            "cache_hit": True,
+                        },
                     )
+                    payload = cached.payload
+                    content_sha256 = cached.content_sha256
+                    version = cached.version
+                    doc_type = cached.doc_type
+                    title = cached.title
+                    cache_hit = True
+                    legacy_fallback = False
+                else:
+                    doc_key = self._store.get_doc_key(norm_doc_id)
 
-                version = manifest.active_version
-                meta = self._store.get_version_metadata(valid_ws, doc_key, version)
-                if meta is not None and meta.size_bytes > MAX_TABLE_BYTES:
-                    raise ValueError(
-                        f"Table '{norm_doc_id}' size ({meta.size_bytes} bytes) exceeds limit ({MAX_TABLE_BYTES} bytes)."
+                    manifest = self._store.get_manifest(valid_ws, doc_key)
+                    if manifest is None:
+                        raise ValueError(f"Document '{norm_doc_id}' not found in workspace '{valid_ws}'.")
+                    if manifest.state != DocumentState.ACTIVE:
+                        raise ValueError(f"Document '{norm_doc_id}' is not active (state={manifest.state.value}).")
+                    if manifest.doc_type not in (DocType.CSV, DocType.XLSX):
+                        raise ValueError(
+                            f"Document '{norm_doc_id}' is not a tabular file (doc_type={manifest.doc_type.value}). "
+                            "query_table supports only CSV and XLSX files."
+                        )
+
+                    version = manifest.active_version
+                    meta = self._store.get_version_metadata(valid_ws, doc_key, version)
+                    if meta is not None and meta.size_bytes > MAX_TABLE_BYTES:
+                        raise ValueError(
+                            f"Table '{norm_doc_id}' size ({meta.size_bytes} bytes) "
+                            f"exceeds limit ({MAX_TABLE_BYTES} bytes)."
+                        )
+
+                    content_sha256 = manifest.active_sha256
+                    doc_type = manifest.doc_type
+                    title = meta.title if meta is not None else norm_doc_id
+                    payload, cache_hit, legacy_fallback = self._load_tables_with_meta(
+                        valid_ws,
+                        norm_doc_id,
+                        version,
+                        doc_type,
+                        content_sha256,
+                        title=title,
                     )
-
-                payload, cache_hit, legacy_fallback = self._load_tables_with_meta(
-                    valid_ws, norm_doc_id, version, manifest.doc_type, manifest.active_sha256
-                )
                 sheets = payload.get("sheets") or []
                 if not sheets:
                     raise ValueError(f"Table '{norm_doc_id}' contains no readable sheets or rows.")
@@ -604,11 +712,10 @@ class TableQueryService:
                 ]
 
                 # Enforce MAX_TABLE_OUTPUT_CHARS consistently on shown_rows and returned rows.
-                title = meta.title if meta is not None else norm_doc_id
                 candidate = TableQueryResult(
                     workspace_id=valid_ws,
                     doc_id=norm_doc_id,
-                    content_sha256=manifest.active_sha256,
+                    content_sha256=content_sha256,
                     headers=headers,
                     total_rows=len(raw_rows),
                     matched_rows=len(matched),
@@ -619,7 +726,7 @@ class TableQueryService:
                     sheet_name=str(selected_sheet.get("name", "")) or None,
                     title=title,
                     version=version,
-                    doc_type=manifest.doc_type,
+                    doc_type=doc_type,
                 )
                 _, kept_rows = _fit_rows_to_budget(candidate, group_by=params.group_by)
                 result = candidate.model_copy(update={"rows": kept_rows, "shown_rows": len(kept_rows)})
@@ -712,3 +819,18 @@ class TableQueryService:
                 },
             )
             return result
+
+
+_LIVE_TABLE_QUERY_SERVICES_LOCK = threading.Lock()
+_LIVE_TABLE_QUERY_SERVICES: weakref.WeakSet[TableQueryService] = weakref.WeakSet()
+
+
+def _invalidate_table_caches_for_workspace(workspace_id: str, store: Any | None = None) -> None:
+    """Evict cached tables for a workspace across all live TableQueryService instances."""
+    with _LIVE_TABLE_QUERY_SERVICES_LOCK:
+        services = list(_LIVE_TABLE_QUERY_SERVICES)
+    for svc in services:
+        svc.invalidate_workspace(workspace_id)
+
+
+register_index_invalidation_hook(_invalidate_table_caches_for_workspace)

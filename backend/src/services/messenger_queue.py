@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -57,6 +57,24 @@ class JobType(StrEnum):
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _parse_stream_id(entry_id: str) -> tuple[int, int] | None:
+    ms_part, sep, seq_part = entry_id.partition("-")
+    if not sep:
+        return None
+    try:
+        return int(ms_part), int(seq_part)
+    except ValueError:
+        return None
+
+
+def _next_stream_id(entry_id: str) -> str | None:
+    parsed = _parse_stream_id(entry_id)
+    if parsed is None:
+        return None
+    ms, seq = parsed
+    return f"{ms}-{seq + 1}"
 
 
 def _compute_queue_wait_ms(enqueued_at: str) -> float | None:
@@ -818,22 +836,31 @@ class MessengerJobQueue:
         client = self._command_client
         if client is None:
             return
+        batch_size = max(1, self._worker_concurrency * 2)
+        start_id = "0"
         while not self._stop_event.is_set():
             response = client.xreadgroup(
                 self._group_name,
                 self._consumer_name,
-                {self._stream_key: "0"},
-                count=max(1, self._worker_concurrency * 2),
+                {self._stream_key: start_id},
+                count=batch_size,
             )
-            entries_found = 0
+            batch: list[tuple[str, Any]] = []
             for _stream_name, entries in response or ():
                 for entry_id, raw_fields in entries:
-                    entries_found += 1
-                    decoded_id = _decode_str(entry_id)
-                    delivery_count = self._delivery_count_for(decoded_id)
-                    self._dispatch_valkey_entry(decoded_id, raw_fields, delivery_count=delivery_count)
-            if entries_found == 0:
+                    batch.append((_decode_str(entry_id), raw_fields))
+            if not batch:
                 break
+            delivery_counts = self._delivery_counts_for([entry_id for entry_id, _ in batch])
+            for decoded_id, raw_fields in batch:
+                self._dispatch_valkey_entry(
+                    decoded_id,
+                    raw_fields,
+                    delivery_count=delivery_counts.get(decoded_id, 1),
+                )
+            if len(batch) < batch_size:
+                break
+            start_id = batch[-1][0]
 
     def _reclaim_idle_entries(self) -> None:
         client = self._command_client
@@ -855,10 +882,15 @@ class MessengerJobQueue:
                     break
                 next_id = _decode_str(result[0])
                 claimed = result[1] or []
-                for entry_id, raw_fields in claimed:
-                    decoded_id = _decode_str(entry_id)
-                    delivery_count = self._delivery_count_for(decoded_id)
-                    self._dispatch_valkey_entry(decoded_id, raw_fields, delivery_count=delivery_count)
+                batch = [(_decode_str(entry_id), raw_fields) for entry_id, raw_fields in claimed]
+                if batch:
+                    delivery_counts = self._delivery_counts_for([entry_id for entry_id, _ in batch])
+                    for decoded_id, raw_fields in batch:
+                        self._dispatch_valkey_entry(
+                            decoded_id,
+                            raw_fields,
+                            delivery_count=delivery_counts.get(decoded_id, 1),
+                        )
                 if not claimed or next_id == "0-0":
                     break
                 start_id = next_id
@@ -896,23 +928,69 @@ class MessengerJobQueue:
                         delivery_count=counts.get(decoded_id, 1),
                     )
 
-    def _delivery_count_for(self, entry_id: str) -> int:
+    def _delivery_counts_for(self, entry_ids: Sequence[str]) -> dict[str, int]:
+        targets = list(dict.fromkeys(entry_ids))
+        if not targets:
+            return {}
+        counts: dict[str, int] = dict.fromkeys(targets, 1)
         client = self._command_client
         if client is None or not hasattr(client, "xpending_range"):
-            return 1
+            return counts
+
+        parsed_pairs: list[tuple[tuple[int, int], str]] = []
+        for eid in targets:
+            parsed = _parse_stream_id(eid)
+            if parsed is not None:
+                parsed_pairs.append((parsed, eid))
+
+        if len(parsed_pairs) == len(targets):
+            min_id = min(parsed_pairs, key=lambda pair: pair[0])[1]
+            max_parsed: tuple[int, int] | None
+            max_parsed, max_id = max(parsed_pairs, key=lambda pair: pair[0])
+        else:
+            min_id = min(targets)
+            max_id = max(targets)
+            max_parsed = None
+
+        remaining = set(targets)
+        cursor = min_id
+        page_size = max(len(remaining), 64)
+        max_pages = 32
         try:
-            pending = client.xpending_range(
-                self._stream_key,
-                self._group_name,
-                min=entry_id,
-                max=entry_id,
-                count=1,
-            )
-            if pending:
-                return max(1, int(pending[0].get("times_delivered", 1)))
+            for _ in range(max_pages):
+                pending = client.xpending_range(
+                    self._stream_key,
+                    self._group_name,
+                    min=cursor,
+                    max=max_id,
+                    count=page_size,
+                )
+                if not pending:
+                    break
+                last_seen_id: str | None = None
+                for item in pending:
+                    eid = _decode_str(item["message_id"])
+                    last_seen_id = eid
+                    if eid in remaining:
+                        counts[eid] = max(1, int(item.get("times_delivered", 1)))
+                        remaining.discard(eid)
+                if not remaining or len(pending) < page_size or last_seen_id is None:
+                    break
+                next_cursor = _next_stream_id(last_seen_id)
+                if next_cursor is None or next_cursor == cursor:
+                    break
+                next_parsed = _parse_stream_id(next_cursor)
+                if max_parsed is not None and next_parsed is not None and next_parsed > max_parsed:
+                    break
+                cursor = next_cursor
         except Exception as exc:
-            logger.warning("Failed to inspect Valkey XPENDING for %s: %s", entry_id, exc, exc_info=True)
-        return 1
+            logger.warning(
+                "Failed to inspect Valkey XPENDING for %d entries: %s",
+                len(targets),
+                exc,
+                exc_info=True,
+            )
+        return counts
 
     def _dispatch_valkey_entry(self, entry_id: str, raw_fields: Any, *, delivery_count: int) -> None:
         if not isinstance(raw_fields, dict):

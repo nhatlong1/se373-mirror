@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 from orch_fakes import WS, FakeClassifier, FakeUC03, build, intent, last_ai
@@ -14,7 +15,7 @@ from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc08_reviewer import ReviewerAgent
 from business_api.contract import BusinessMeta
 from memory.manager import ConversationMemoryManager
-from schemas.reply_review import ReplyReview, ReviewFinding
+from schemas.reply_review import ExtractedBrandVoiceRules, ReplyReview, ReviewFinding
 from tools.workspace import WorkspaceUnavailable
 
 
@@ -702,3 +703,201 @@ def test_multi_intent_catalog_fallback_does_not_emit_discarded_uc03_part():
     assert any(p["handler"] == "uc02" and "tulip vàng" in p["text"] for p in emitted_parts)
     assert "Không tìm thấy trong danh mục" not in res.reply
     assert "tulip vàng" in res.reply
+
+
+# ---------------------------------------------------------------------- 16. Reuse approved branch UC-08 reviews
+
+
+def test_multi_intent_sse_reuses_approved_branch_uc08_reviews():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    res = orch.handle(
+        "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+        "mi-reuse-uc08",
+        on_part=emitted_parts.append,
+    )
+
+    # Exactly 2 review_context calls (1 per branch), skipping the redundant 3rd post-merge call
+    assert len(emitted_parts) == 2
+    assert len(reviewed_drafts) == 2
+    assert "tulip vàng" in reviewed_drafts[0] and "MM10002" not in reviewed_drafts[0]
+    assert "MM10002" in reviewed_drafts[1] and "tulip vàng" not in reviewed_drafts[1]
+
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    uc08 = tr["uc08_review"]
+    assert uc08["final_verdict"] == "approve"
+    assert uc08["final_reply"] == res.reply
+    assert uc08["rounds_used"] == 0
+    assert uc08["read_only_enforced"] is True
+    assert uc08["used_fallback"] is False
+    assert uc08["total_reviewer_latency_ms"] >= 0.0
+
+
+def test_multi_intent_without_on_part_still_runs_full_post_merge_uc08_review():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    res = orch.handle(
+        "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+        "mi-no-on-part",
+    )
+
+    # Without on_part, branch partial gates are skipped and full _uc08_review runs once on merged draft
+    assert len(reviewed_drafts) == 1
+    assert "tulip vàng" in reviewed_drafts[0] and "MM10002" in reviewed_drafts[0]
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    assert len(tr["uc08_review"]["rounds"]) == 1
+    assert res.reply
+
+
+def test_multi_intent_sse_falls_back_to_post_merge_uc08_when_branch_fails_partial_gate():
+    reviewed_drafts: list[str] = []
+    call_count = 0
+
+    class FlakyBranchReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            nonlocal call_count
+            call_count += 1
+            reviewed_drafts.append(ctx.draft)
+            if call_count == 1:
+                raise RuntimeError("transient reviewer failure on branch 1")
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+    orch.reviewer = FlakyBranchReviewer(WS)
+
+    orch.handle(
+        "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+        "mi-branch-fail-fallback",
+        on_part=emitted_parts.append,
+    )
+
+    # Branch 1 failed (not emitted), branch 2 approved (emitted), then full post-merge review ran (3rd call)
+    assert len(emitted_parts) == 1
+    assert emitted_parts[0]["handler"] == "uc03"
+    assert len(reviewed_drafts) == 3
+    assert "tulip vàng" in reviewed_drafts[2] and "MM10002" in reviewed_drafts[2]
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    assert len(tr["uc08_review"]["rounds"]) == 1
+
+
+def test_multi_intent_sse_falls_back_to_post_merge_uc08_when_deferred_clarify_appended():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    orch, _, uc03 = build(
+        intent(["order_status", "faq"]),
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    res = orch.handle(
+        "Kiểm tra đơn giúp em và hỏi có tulip vàng không?",
+        "mi-deferred-clarify-fallback",
+        on_part=emitted_parts.append,
+    )
+
+    assert not uc03.calls
+    assert len(emitted_parts) == 1
+    assert emitted_parts[0]["handler"] == "uc02"
+    # 1st call: FAQ branch partial gate; 2nd call: full post-merge review because deferred_clarify appended a question
+    assert len(reviewed_drafts) == 2
+    assert "?" not in reviewed_drafts[0]
+    assert "?" in reviewed_drafts[1] and "tulip vàng" in reviewed_drafts[1]
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    assert len(tr["uc08_review"]["rounds"]) == 1
+    assert "?" in res.reply
+
+
+def test_multi_intent_sse_falls_back_to_post_merge_uc08_when_merged_draft_exceeds_max_chars():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    faq_reply = "Dạ tiệm có hoa tulip vàng tươi mỗi ngày ạ."
+    uc03_reply = "Dạ đơn MM10002 dự kiến giao trong chiều nay ạ."
+    uc03 = RecordingUC03(reply=uc03_reply)
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory(reply=faq_reply, citations=[])),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    # Limit large enough for each branch individually, but smaller than the joined draft
+    tight_limit = max(len(faq_reply), len(uc03_reply)) + 5
+    assert len(faq_reply) <= tight_limit and len(uc03_reply) <= tight_limit
+    assert len(f"{faq_reply}\n\n{uc03_reply}") > tight_limit
+
+    with patch(
+        "agents.orchestrator.graph.extract_brand_voice_rules",
+        return_value=ExtractedBrandVoiceRules(max_chars=tight_limit),
+    ):
+        orch.handle(
+            "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+            "mi-max-chars-fallback",
+            on_part=emitted_parts.append,
+        )
+
+    assert len(emitted_parts) == 2
+    # Both branches approved (2 calls), then merged draft exceeds max_chars -> falls back to run_review_loop (3rd call)
+    assert len(reviewed_drafts) == 3
+    assert faq_reply in reviewed_drafts[2] and uc03_reply in reviewed_drafts[2]
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    assert len(tr["uc08_review"]["rounds"]) == 1

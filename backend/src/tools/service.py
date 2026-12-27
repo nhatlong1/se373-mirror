@@ -18,6 +18,8 @@ Every call has a timeout and bounded retries on 5xx errors / timeouts (api_clien
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -93,6 +95,16 @@ class ToolService:
             return self.gate.answer(ctx, callbacks=callbacks, config=config)
         return self.gate.answer(ctx, callbacks=callbacks)
 
+    async def aanswer_pending(
+        self,
+        ctx: TurnContext,
+        *,
+        callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
+    ) -> ReplyOutcome | None:
+        """Async non-blocking wrapper for answer_pending (offloads SQLite gate operations)."""
+        return await asyncio.to_thread(self.answer_pending, ctx, callbacks=callbacks, config=config)
+
     def run(
         self,
         ctx: TurnContext,
@@ -116,6 +128,30 @@ class ToolService:
             return self._gated_write(ctx, endpoint, args, callbacks=callbacks, config=config)
         return self._read(ctx, endpoint, args)
 
+    async def arun(
+        self,
+        ctx: TurnContext,
+        endpoint: Endpoint,
+        args: BaseModel,
+        *,
+        callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
+    ) -> ToolResult:
+        """Async tool execution using non-blocking BusinessApiClient.apost and offloaded SQLite guards."""
+        self._check_workspace(ctx)
+        spec = ENDPOINTS[endpoint]
+        if spec.identity and await self._aattempts_left(ctx) == 0:
+            logger.warning(
+                "Identity verification already locked: workspace_id=%s conversation_id=%s endpoint=%s",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+            )
+            return self._locked()
+        if spec.write:
+            return await self._agated_write(ctx, endpoint, args, callbacks=callbacks, config=config)
+        return await self._aread(ctx, endpoint, args)
+
     @staticmethod
     def _with_attempts(result: ToolResult, attempts: int) -> ToolResult:
         """Show retries in the trace: attempts is set only when the Business API had to be called again."""
@@ -133,6 +169,17 @@ class ToolService:
         # Lời ghi thật (endpoint ghi, không preview) không bao giờ gửi lại khi có thể đã tới
         # server: tránh ghi trùng. Lời đọc và preview (dry_run=true) thì gửi lại được.
         return self.workspace.api.post(f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write)
+
+    async def _acall(self, endpoint: Endpoint, args: BaseModel, *, preview: bool = False) -> ApiResponse:
+        body = args.model_dump(mode="json", exclude_none=True, exclude={"dry_run"})
+        if preview:
+            body["dry_run"] = True
+        ENDPOINTS[endpoint].request.model_validate(body)
+        idempotent = preview or not ENDPOINTS[endpoint].write
+        apost = getattr(self.workspace.api, "apost", None)
+        if inspect.iscoroutinefunction(apost):
+            return await apost(f"/{endpoint}", body, idempotent=idempotent)
+        return await asyncio.to_thread(self.workspace.api.post, f"/{endpoint}", body, idempotent=idempotent)
 
     def _parse(self, endpoint: Endpoint, resp: ApiResponse):
         """Data returned by the business must follow the standard.
@@ -154,6 +201,31 @@ class ToolService:
                 error_code="CONTRACT_VIOLATION",
             )
 
+    @staticmethod
+    def _format_non_identity_read(endpoint: Endpoint, out: Any, data: dict[str, Any]) -> str:
+        if endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
+            free = sum(slot.available for slot in out.slots)
+            return f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
+        if endpoint == Endpoint.LIST_PRODUCTS:
+            if isinstance(data.get("items"), list):
+                data["items"] = sorted(
+                    data["items"],
+                    key=lambda item: -(item.get("price_vnd") or 0) if isinstance(item, dict) else 0,
+                )
+            return (
+                f"Tìm thấy {out.total} sản phẩm, trả về {len(out.items)}."
+                if out.items
+                else "Không có sản phẩm nào khớp."
+            )
+        # Hide exact internal inventory counts for in_stock branches so the assistant
+        # reports availability status without leaking internal stock levels to customers.
+        for item in data.get("items") or []:
+            if isinstance(item, dict) and isinstance(item.get("stock"), list):
+                for level in item["stock"]:
+                    if isinstance(level, dict) and level.get("status") == "in_stock":
+                        level.pop("quantity", None)
+        return f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
+
     # ------------------------------------------------------------------ tool đọc
     def _read(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
         resp = self._call(endpoint, args)
@@ -172,29 +244,28 @@ class ToolService:
                 return self._with_attempts(self._not_verified(ctx, endpoint, args), attempts)
             self._record(ctx, endpoint, args, verified=True)
             message = f"Đã xác minh: mã {record.code} khớp số điện thoại."
-        elif endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
-            free = sum(slot.available for slot in out.slots)
-            message = f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
-        elif endpoint == Endpoint.LIST_PRODUCTS:
-            if isinstance(data.get("items"), list):
-                data["items"] = sorted(
-                    data["items"],
-                    key=lambda item: -(item.get("price_vnd") or 0) if isinstance(item, dict) else 0,
-                )
-            message = (
-                f"Tìm thấy {out.total} sản phẩm, trả về {len(out.items)}."
-                if out.items
-                else "Không có sản phẩm nào khớp."
-            )
         else:
-            # Hide exact internal inventory counts for in_stock branches so the assistant
-            # reports availability status without leaking internal stock levels to customers.
-            for item in data.get("items") or []:
-                if isinstance(item, dict) and isinstance(item.get("stock"), list):
-                    for level in item["stock"]:
-                        if isinstance(level, dict) and level.get("status") == "in_stock":
-                            level.pop("quantity", None)
-            message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
+            message = self._format_non_identity_read(endpoint, out, data)
+        return self._with_attempts(tool_result("ok", message, data=data), attempts)
+
+    async def _aread(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+        resp = await self._acall(endpoint, args)
+        attempts = getattr(resp, "attempts", 1) or 1
+        if not resp.ok:
+            return self._with_attempts(await self._afrom_error(ctx, endpoint, args, resp), attempts)
+        out, error = self._parse(endpoint, resp)
+        if error:
+            return self._with_attempts(error, attempts)
+        data = out.model_dump(mode="json", exclude_none=True)
+
+        if endpoint in (Endpoint.GET_ORDER, Endpoint.GET_BOOKING):
+            record = out.order if endpoint == Endpoint.GET_ORDER else out.booking
+            if record.customer.phone_masked != mask_phone(getattr(args, "phone", "")):
+                return self._with_attempts(await self._anot_verified(ctx, endpoint, args), attempts)
+            await self._arecord(ctx, endpoint, args, verified=True)
+            message = f"Đã xác minh: mã {record.code} khớp số điện thoại."
+        else:
+            message = self._format_non_identity_read(endpoint, out, data)
         return self._with_attempts(tool_result("ok", message, data=data), attempts)
 
     # ------------------------------------------------------------------ tool ghi
@@ -238,6 +309,52 @@ class ToolService:
             proposed = self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks, config=config)
         else:
             proposed = self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks)
+        return self._with_attempts(
+            self._ask(proposed),
+            attempts,
+        )
+
+    async def _agated_write(
+        self,
+        ctx: TurnContext,
+        endpoint: Endpoint,
+        args: BaseModel,
+        *,
+        callbacks: Any = None,
+        config: RunnableConfig | Mapping[str, Any] | None = None,
+    ) -> ToolResult:
+        """Async write proposal path: non-blocking dry_run preview + offloaded ConfirmationGate checkpointer."""
+        tool = str(endpoint)
+        request = canonical_args(args)
+        done = await asyncio.to_thread(self.gate.finished_this_turn, ctx, tool, request)
+        if done is not None:
+            return done
+        if config is not None and supports_kwarg(self.gate.pending, "config"):
+            pending = await asyncio.to_thread(self.gate.pending, ctx, callbacks=callbacks, config=config)
+        else:
+            pending = await asyncio.to_thread(self.gate.pending, ctx, callbacks=callbacks)
+        if pending is not None and pending.matches(tool, request):
+            return self._ask(pending)
+
+        preview = await self._acall(endpoint, args, preview=True)
+        attempts = getattr(preview, "attempts", 1) or 1
+        if not preview.ok:
+            return self._with_attempts(await self._afrom_error(ctx, endpoint, args, preview), attempts)
+        result, error = self._parse(endpoint, preview)
+        if error:
+            return self._with_attempts(error, attempts)
+        if ENDPOINTS[endpoint].identity:
+            await self._arecord(ctx, endpoint, args, verified=True)
+        summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
+        audit = result.model_dump(mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS)
+        if config is not None and supports_kwarg(self.gate.propose, "config"):
+            proposed = await asyncio.to_thread(
+                self.gate.propose, ctx, tool, request, summary, audit, callbacks=callbacks, config=config
+            )
+        else:
+            proposed = await asyncio.to_thread(
+                self.gate.propose, ctx, tool, request, summary, audit, callbacks=callbacks
+            )
         return self._with_attempts(
             self._ask(proposed),
             attempts,
@@ -387,6 +504,12 @@ class ToolService:
     def _attempts_left(self, ctx: TurnContext) -> int:
         return self.guard.attempts_left(ctx, self.meta.max_failed_verifications)
 
+    async def _aattempts_left(self, ctx: TurnContext) -> int:
+        fn = getattr(self.guard, "aattempts_left", None)
+        if inspect.iscoroutinefunction(fn):
+            return await fn(ctx, self.meta.max_failed_verifications)
+        return await asyncio.to_thread(self.guard.attempts_left, ctx, self.meta.max_failed_verifications)
+
     def _record(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool):
         return self.guard.record(
             ctx,
@@ -394,6 +517,56 @@ class ToolService:
             lookup_code(args),
             verified=verified,
             limit=self.meta.max_failed_verifications,
+        )
+
+    async def _arecord(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool) -> int:
+        fn = getattr(self.guard, "arecord", None)
+        if inspect.iscoroutinefunction(fn):
+            return await fn(
+                ctx,
+                str(endpoint),
+                lookup_code(args),
+                verified=verified,
+                limit=self.meta.max_failed_verifications,
+            )
+        return await asyncio.to_thread(
+            self.guard.record,
+            ctx,
+            str(endpoint),
+            lookup_code(args),
+            verified=verified,
+            limit=self.meta.max_failed_verifications,
+        )
+
+    async def _afrom_error(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, resp: ApiResponse
+    ) -> ToolResult:
+        if not resp.unavailable and resp.error_code == ErrorCode.NOT_FOUND_OR_MISMATCH and ENDPOINTS[endpoint].identity:
+            return await self._anot_verified(ctx, endpoint, args)
+        return self._from_error(ctx, endpoint, args, resp)
+
+    async def _anot_verified(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+        left = await self._arecord(ctx, endpoint, args, verified=False)
+        if left == 0:
+            logger.warning(
+                "Identity verification locked after %d failed attempts: workspace_id=%s conversation_id=%s endpoint=%s",
+                self.meta.max_failed_verifications,
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+            )
+            return self._locked()
+        logger.warning(
+            "Identity verification mismatch: workspace_id=%s conversation_id=%s endpoint=%s attempts_left=%d",
+            ctx.workspace_id,
+            ctx.conversation_id,
+            endpoint,
+            left,
+        )
+        return tool_result(
+            "not_found",
+            NOT_VERIFIED.format(left=left),
+            error_code="IDENTITY_NOT_VERIFIED",
         )
 
     def _not_verified(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:

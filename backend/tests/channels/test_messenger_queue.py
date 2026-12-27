@@ -154,9 +154,14 @@ class FakeValkeyStreams:
                             }
                             delivered.append((eid, dict(fields)))
                         group["next_idx"] = idx
-                    elif start_id == "0":
-                        for eid, meta in list(group["pel"].items()):
-                            if meta["consumer"] == consumername and len(delivered) < limit:
+                    else:
+                        min_key = (0, 0) if start_id == "0" else self._stream_id_key(start_id)
+                        for eid, meta in sorted(group["pel"].items(), key=lambda pair: self._stream_id_key(pair[0])):
+                            if (
+                                meta["consumer"] == consumername
+                                and self._stream_id_key(eid) > min_key
+                                and len(delivered) < limit
+                            ):
                                 delivered.append((eid, dict(meta["fields"])))
                     if delivered:
                         results.append((stream_name, delivered))
@@ -205,6 +210,13 @@ class FakeValkeyStreams:
                     claimed.append((eid, dict(meta["fields"])))
             return ["0-0", claimed, []]
 
+    @staticmethod
+    def _stream_id_key(entry_id: str) -> tuple[int, int]:
+        ms_part, sep, seq_part = entry_id.partition("-")
+        if sep and ms_part.isdigit() and seq_part.isdigit():
+            return int(ms_part), int(seq_part)
+        return (0, 0)
+
     def xpending_range(
         self,
         name: str,
@@ -218,11 +230,14 @@ class FakeValkeyStreams:
             if group is None:
                 return []
             now_ms = int(time.monotonic() * 1000)
+            min_key = None if min == "-" else self._stream_id_key(min)
+            max_key = None if max == "+" else self._stream_id_key(max)
             out: list[dict[str, Any]] = []
-            for eid, meta in group["pel"].items():
-                if min != "-" and eid < min:
+            for eid, meta in sorted(group["pel"].items(), key=lambda pair: self._stream_id_key(pair[0])):
+                eid_key = self._stream_id_key(eid)
+                if min_key is not None and eid_key < min_key:
                     continue
-                if max != "+" and eid > max:
+                if max_key is not None and eid_key > max_key:
                     continue
                 out.append(
                     {
@@ -1073,3 +1088,154 @@ def test_in_process_and_valkey_unhandled_failures_increment_failed_counter():
         assert vstats.dead_lettered == 1
     finally:
         valkey_queue.stop_sync()
+
+
+def test_recovery_and_xautoclaim_batch_xpending_range_and_preserve_dlq_routing():
+    # Part A: _recover_own_pending() issues 1 xpending_range RPC for a 5-entry batch.
+    fake_valkey = FakeValkeyStreams()
+    fake_valkey.xgroup_create("messenger:jobs", "messenger-workers", id="0", mkstream=True)
+    xpending_calls = {"n": 0}
+    real_xpending = fake_valkey.xpending_range
+
+    def counted_xpending(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        xpending_calls["n"] += 1
+        return real_xpending(*args, **kwargs)
+
+    fake_valkey.xpending_range = counted_xpending  # type: ignore[method-assign]
+
+    entry_ids: list[str] = []
+    for i in range(5):
+        job = MessengerJob.for_webhook_event(
+            MM,
+            InboundEvent(MM_PAGE, f"psid-own-{i}", EventKind.TEXT, f"own-{i}", f"mid-own-{i}"),
+        )
+        entry_ids.append(fake_valkey.xadd("messenger:jobs", job.to_stream_fields()))
+    fake_valkey.xreadgroup("messenger-workers", "worker-own", {"messenger:jobs": ">"}, count=5)
+    pel = fake_valkey._groups[("messenger:jobs", "messenger-workers")]["pel"]
+    pel[entry_ids[1]]["times_delivered"] = 3
+    pel[entry_ids[3]]["times_delivered"] = 3
+
+    succeeded: list[str] = []
+    lock = threading.Lock()
+
+    def selective_handler(_ws: str, event: InboundEvent, _orch_for: Any) -> None:
+        if event.mid in {"mid-own-1", "mid-own-3"}:
+            raise RuntimeError("poison recovered entry")
+        with lock:
+            succeeded.append(event.mid)
+
+    own_queue = MessengerJobQueue(
+        command_client=fake_valkey,
+        consumer_name="worker-own",
+        worker_concurrency=4,
+        max_retries=3,
+        claim_idle_ms=60_000,
+        block_ms=40,
+        webhook_handler=selective_handler,
+    )
+    own_queue.start_sync()
+    try:
+        deadline = time.monotonic() + 3.0
+        while (len(succeeded) < 3 or len(fake_valkey.xrange(own_queue.dlq_stream_key)) < 2) and (
+            time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        assert own_queue.wait_idle(timeout=2.0)
+        assert sorted(succeeded) == ["mid-own-0", "mid-own-2", "mid-own-4"]
+        dlq_entries = fake_valkey.xrange(own_queue.dlq_stream_key)
+        assert len(dlq_entries) == 2
+        assert all(fields["attempts"] == "3" for _, fields in dlq_entries)
+        assert fake_valkey.pending_count(own_queue.stream_key, own_queue.group_name) == 0
+        # 5 recovered entries must trigger 1 batched xpending_range call, not 5.
+        assert xpending_calls["n"] == 1
+    finally:
+        own_queue.stop_sync()
+
+    # Part B: _reclaim_idle_entries() xautoclaim branch issues 1 xpending_range RPC for a 5-entry batch.
+    fake_valkey_b = FakeValkeyStreams()
+    fake_valkey_b.xgroup_create("messenger:jobs", "messenger-workers", id="0", mkstream=True)
+    xpending_calls_b = {"n": 0}
+    real_xpending_b = fake_valkey_b.xpending_range
+
+    def counted_xpending_b(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        xpending_calls_b["n"] += 1
+        return real_xpending_b(*args, **kwargs)
+
+    fake_valkey_b.xpending_range = counted_xpending_b  # type: ignore[method-assign]
+
+    reclaim_ids: list[str] = []
+    for i in range(5):
+        job = MessengerJob.for_webhook_event(
+            MM,
+            InboundEvent(MM_PAGE, f"psid-dead-{i}", EventKind.TEXT, f"dead-{i}", f"mid-dead-{i}"),
+        )
+        reclaim_ids.append(fake_valkey_b.xadd("messenger:jobs", job.to_stream_fields()))
+    fake_valkey_b.xreadgroup("messenger-workers", "dead-worker", {"messenger:jobs": ">"}, count=5)
+    pel_b = fake_valkey_b._groups[("messenger:jobs", "messenger-workers")]["pel"]
+    for eid in reclaim_ids:
+        pel_b[eid]["times_delivered"] = 2  # xautoclaim increments to 3 == max_retries
+
+    time.sleep(0.07)
+
+    def always_fail(_ws: str, _event: InboundEvent, _orch_for: Any) -> None:
+        raise RuntimeError("reclaimed failure")
+
+    reclaim_queue = MessengerJobQueue(
+        command_client=fake_valkey_b,
+        consumer_name="worker-reclaim",
+        worker_concurrency=4,
+        max_retries=3,
+        claim_idle_ms=50,
+        block_ms=40,
+        webhook_handler=always_fail,
+    )
+    reclaim_queue.start_sync()
+    try:
+        deadline = time.monotonic() + 3.0
+        while len(fake_valkey_b.xrange(reclaim_queue.dlq_stream_key)) < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert reclaim_queue.wait_idle(timeout=2.0)
+        dlq_b = fake_valkey_b.xrange(reclaim_queue.dlq_stream_key)
+        assert len(dlq_b) == 5
+        assert all(fields["attempts"] == "3" for _, fields in dlq_b)
+        assert fake_valkey_b.pending_count(reclaim_queue.stream_key, reclaim_queue.group_name) == 0
+        # 5 reclaimed entries must trigger 1 batched xpending_range call, not 5.
+        assert xpending_calls_b["n"] == 1
+    finally:
+        reclaim_queue.stop_sync()
+
+    # Part C: Interleaved entries from another consumer paginate cleanly across >64 PEL items.
+    fake_valkey_c = FakeValkeyStreams()
+    fake_valkey_c.xgroup_create("messenger:jobs", "messenger-workers", id="0", mkstream=True)
+    xpending_calls_c = {"n": 0}
+    real_xpending_c = fake_valkey_c.xpending_range
+
+    def counted_xpending_c(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        xpending_calls_c["n"] += 1
+        return real_xpending_c(*args, **kwargs)
+
+    fake_valkey_c.xpending_range = counted_xpending_c  # type: ignore[method-assign]
+
+    all_ids: list[str] = []
+    for i in range(72):
+        job = MessengerJob.for_webhook_event(
+            MM,
+            InboundEvent(MM_PAGE, f"psid-p-{i}", EventKind.TEXT, f"p-{i}", f"mid-p-{i}"),
+        )
+        all_ids.append(fake_valkey_c.xadd("messenger:jobs", job.to_stream_fields()))
+    fake_valkey_c.xreadgroup("messenger-workers", "worker-target", {"messenger:jobs": ">"}, count=1)
+    fake_valkey_c.xreadgroup("messenger-workers", "other-consumer", {"messenger:jobs": ">"}, count=70)
+    fake_valkey_c.xreadgroup("messenger-workers", "worker-target", {"messenger:jobs": ">"}, count=1)
+    pel_c = fake_valkey_c._groups[("messenger:jobs", "messenger-workers")]["pel"]
+    pel_c[all_ids[0]]["times_delivered"] = 4
+    pel_c[all_ids[-1]]["times_delivered"] = 5
+
+    paginated_queue = MessengerJobQueue(
+        command_client=fake_valkey_c,
+        consumer_name="worker-target",
+        worker_concurrency=2,
+    )
+    paginated_queue._command_client = fake_valkey_c
+    counts = paginated_queue._delivery_counts_for([all_ids[-1], all_ids[0]])
+    assert counts == {all_ids[-1]: 5, all_ids[0]: 4}
+    assert xpending_calls_c["n"] == 2

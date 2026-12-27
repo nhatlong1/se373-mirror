@@ -34,7 +34,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextvars import ContextVar
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -239,6 +240,69 @@ _turn_credentials_var: ContextVar[tuple[str, str | None, str | None] | None] = C
     "messenger_turn_credentials",
     default=None,
 )
+_PRE_REPLY_WORKERS = 8
+_pre_reply_executor = ThreadPoolExecutor(
+    max_workers=_PRE_REPLY_WORKERS,
+    thread_name_prefix="messenger-prereply",
+)
+
+
+def _submit_pre_reply[T](fn: Callable[..., T], *args: Any) -> Future[T]:
+    """Run a pre-reply Graph API call off the critical path while preserving turn contextvars."""
+    ctx = copy_context()
+    return _pre_reply_executor.submit(lambda: ctx.run(fn, *args))
+
+
+def _run_typing_on(workspace_id: str, psid: str) -> None:
+    try:
+        typing_on(workspace_id, psid)
+    except Exception as exc:
+        logger.warning(
+            "Messenger typing_on failed for …%s in %s: %s",
+            psid[-4:],
+            workspace_id,
+            exc,
+            exc_info=True,
+        )
+
+
+def _send_turn_text(
+    workspace_id: str,
+    psid: str,
+    text: str,
+    *,
+    kind: SendKind,
+    run_id: str | None = None,
+    last_inbound: datetime | None = None,
+) -> SendOutcome:
+    if last_inbound is not None and supports_kwarg(send_text, "last_inbound"):
+        return send_text(
+            workspace_id,
+            psid,
+            text,
+            kind=kind,
+            run_id=run_id,
+            last_inbound=last_inbound,
+        )
+    if run_id is not None:
+        return send_text(workspace_id, psid, text, kind=kind, run_id=run_id)
+    return send_text(workspace_id, psid, text, kind=kind)
+
+
+def _run_greeting_and_typing(
+    workspace_id: str,
+    psid: str,
+    last_inbound: datetime | None,
+) -> SendOutcome:
+    outcome = _send_turn_text(
+        workspace_id,
+        psid,
+        greeting_text(workspace_id),
+        kind=SendKind.GREETING,
+        last_inbound=last_inbound,
+    )
+    _run_typing_on(workspace_id, psid)
+    return outcome
 
 
 def _credentials_for(workspace_id: str) -> tuple[str | None, str | None]:
@@ -322,18 +386,38 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
     creds_token = _turn_credentials_var.set((workspace_id, page_id, token))
     try:
         previous = _last_inbound(workspace_id, conversation_id)
-        default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
-        if not messenger_window_open(previous, datetime.now(UTC)):
-            # New conversation, or the first message after the window closed.
-            send_text(
+        raw_recorded_at = default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
+        recorded_at = raw_recorded_at if isinstance(raw_recorded_at, datetime) else None
+        needs_greeting = not messenger_window_open(previous, recorded_at or datetime.now(UTC))
+        if event.kind == EventKind.UNSUPPORTED:
+            if needs_greeting:
+                # New conversation, or the first message after the window closed.
+                _send_turn_text(
+                    workspace_id,
+                    event.psid,
+                    greeting_text(workspace_id),
+                    kind=SendKind.GREETING,
+                    last_inbound=recorded_at,
+                )
+            return _send_turn_text(
                 workspace_id,
                 event.psid,
-                greeting_text(workspace_id),
-                kind=SendKind.GREETING,
+                UNSUPPORTED_REPLY,
+                kind=SendKind.NOTICE,
+                last_inbound=recorded_at,
             )
-        if event.kind == EventKind.UNSUPPORTED:
-            return send_text(workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE)
-        typing_on(workspace_id, event.psid)
+
+        greeting_future: Future[SendOutcome] | None = None
+        if needs_greeting:
+            greeting_future = _submit_pre_reply(
+                _run_greeting_and_typing,
+                workspace_id,
+                event.psid,
+                recorded_at,
+            )
+        else:
+            _submit_pre_reply(_run_typing_on, workspace_id, event.psid)
+
         try:
             orchestrator = orchestrator_for(workspace_id)
             if supports_kwarg(orchestrator.handle, "run_id"):
@@ -342,14 +426,25 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
                 result = orchestrator.handle(message=event.text, session_id=conversation_id)
         except Exception:  # the customer still gets an answer
             logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
-            return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
+            if greeting_future is not None:
+                greeting_future.result()
+            return _send_turn_text(
+                workspace_id,
+                event.psid,
+                ERROR_REPLY,
+                kind=SendKind.NOTICE,
+                last_inbound=recorded_at,
+            )
+        if greeting_future is not None:
+            greeting_future.result()
         # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
-        return send_text(
+        return _send_turn_text(
             workspace_id,
             event.psid,
             result.reply or EMPTY_REPLY,
             kind=SendKind.REPLY,
             run_id=result.run_id,
+            last_inbound=recorded_at,
         )
     finally:
         _turn_credentials_var.reset(creds_token)

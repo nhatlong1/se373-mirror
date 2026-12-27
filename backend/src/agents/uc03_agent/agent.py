@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import logging
@@ -9,7 +10,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from typing import Any
 
@@ -27,6 +28,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_context, build_uc03_system_prompt
 from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
+from core.async_utils import acall_maybe_async, ainvoke_runnable, run_coro_sync
 from core.config import (
     AgentConfig,
     configured_workspaces,
@@ -96,6 +98,18 @@ FAST_PATH_MIN_CONFIDENCE = 0.75
 
 
 _TICKET_TOOL_NAMES: frozenset[str] = frozenset({"create_ticket", "get_ticket", "list_tickets", "update_ticket"})
+_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_order",
+        "get_booking",
+        "list_available_slots",
+        "list_products",
+        "check_stock",
+        "get_ticket",
+        "list_tickets",
+    }
+)
+DEFAULT_MAX_TOOL_CONCURRENCY = 5
 
 # Guarded tool-pruning subsets for high-confidence single-intent turns (keeps prompt tokens lean).
 _INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
@@ -208,12 +222,14 @@ class UC03Agent:
         compaction_threshold: int | None = None,
         profile_store: CustomerProfileStore | None = None,
         config: AgentConfig | None = None,
+        max_tool_concurrency: int = DEFAULT_MAX_TOOL_CONCURRENCY,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
         # Limits, model and staff hours come from .env + the workspace's agent.yaml (core/config.py).
         self.config = config or load_agent_config(workspace_id)
         self.max_tool_calls = self.config.max_tool_calls if max_tool_calls is None else max_tool_calls
+        self.max_tool_concurrency = max(1, int(max_tool_concurrency))
         self.compaction_threshold = compaction_threshold
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
@@ -260,6 +276,13 @@ class UC03Agent:
         store = getattr(gate, "store", None)
         if store is not None and hasattr(store, "close"):
             store.close()
+
+    async def aclose(self) -> None:
+        """Close async HTTP resources and SQLite handles owned by this agent."""
+        service = getattr(self, "service", None)
+        if service is not None and hasattr(service, "aclose"):
+            await service.aclose()
+        self.close()
 
     @property
     def llm(self) -> BaseChatModel:
@@ -418,6 +441,145 @@ class UC03Agent:
             return None
         return tool_name, args
 
+    @staticmethod
+    def _update_primary_intent(state: ConversationState, tool_name: str) -> None:
+        if tool_name in ("get_order", "check_stock"):
+            state.primary_intent = "order_status"
+        elif tool_name in (
+            "get_booking",
+            "list_available_slots",
+            "create_booking",
+            "reschedule_booking",
+            "cancel_booking",
+        ):
+            state.primary_intent = "booking_management"
+
+    @staticmethod
+    def _partition_tool_calls(
+        tool_calls: Sequence[Mapping[str, Any]],
+        tool_map: dict[str, Any],
+    ) -> list[tuple[bool, list[dict[str, Any]]]]:
+        """Group tool calls into contiguous read-only segments and sequential write/barrier calls."""
+        segments: list[tuple[bool, list[dict[str, Any]]]] = []
+        for raw_call in tool_calls:
+            tool_call = dict(raw_call)
+            name = str(tool_call.get("name") or "")
+            is_read_only = name in _READ_ONLY_TOOLS or name not in tool_map
+            if is_read_only and segments and segments[-1][0]:
+                segments[-1][1].append(tool_call)
+            else:
+                segments.append((is_read_only, [tool_call]))
+        return segments
+
+    async def _aexecute_read_segment(
+        self,
+        segment: list[dict[str, Any]],
+        *,
+        tool_map: dict[str, Any],
+        state: ConversationState,
+        messages: list[BaseMessage],
+        tool_outputs: list[dict[str, Any]],
+        tool_calls_count: int,
+        paused_question: str | None,
+        tracer: HelpdeskTraceCallbackHandler,
+        invoke_config: RunnableConfig,
+        run_id: str,
+    ) -> tuple[int, str | None]:
+        """Run a contiguous read-only tool segment concurrently and commit outputs in exact call order."""
+        if paused_question is not None:
+            for tool_call in segment:
+                tool_name = tool_call["name"]
+                tool_id = tool_call.get("id", str(uuid.uuid4()))
+                logger.warning("Skipped %s in run %s: %s", tool_name, run_id, SKIPPED_WHILE_PAUSED)
+                messages.append(
+                    ToolMessage(
+                        content=json.dumps({"status": "skipped", "message": SKIPPED_WHILE_PAUSED}, ensure_ascii=False),
+                        tool_call_id=tool_id,
+                    )
+                )
+            return tool_calls_count, paused_question
+
+        remaining = max(0, self.max_tool_calls - tool_calls_count)
+        admitted = segment[:remaining]
+        overflow = segment[remaining:]
+
+        semaphore = asyncio.Semaphore(self.max_tool_concurrency)
+        prepared: list[tuple[dict[str, Any], str, dict[str, Any], Any]] = []
+        for tool_call in admitted:
+            tool_name = tool_call["name"]
+            tool_args = tool_call["args"]
+            tool_id = tool_call.get("id", str(uuid.uuid4()))
+            tool_fn = tool_map.get(tool_name)
+            hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
+            prepared.append((tool_call, tool_id, hydrated_args, tool_fn))
+
+        async def _run_one(
+            tool_name: str,
+            hydrated_args: dict[str, Any],
+            tool_fn: Any,
+        ) -> tuple[str, Any]:
+            if tool_fn is None:
+                return ("missing", None)
+            async with semaphore:
+                res = await ainvoke_runnable(tool_fn, hydrated_args, config=invoke_config)
+                return ("ok", res)
+
+        outcomes = await asyncio.gather(
+            *(_run_one(tc["name"], h_args, t_fn) for tc, _, h_args, t_fn in prepared),
+            return_exceptions=True,
+        )
+
+        for (tool_call, tool_id, hydrated_args, _tool_fn), outcome in zip(prepared, outcomes, strict=True):
+            tool_name = tool_call["name"]
+            self._update_primary_intent(state, tool_name)
+            if isinstance(outcome, BaseException):
+                if not isinstance(outcome, Exception):
+                    raise outcome
+                logger.error(
+                    "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                    tool_name,
+                    run_id,
+                    type(outcome).__name__,
+                    exc_info=(type(outcome), outcome, outcome.__traceback__),
+                )
+                res_str = json.dumps({"status": "error", "message": str(outcome)}, ensure_ascii=False)
+            else:
+                kind, res = outcome
+                if kind == "missing":
+                    res_str = json.dumps(
+                        {"status": "invalid_args", "message": f"Tool '{tool_name}' not available."},
+                        ensure_ascii=False,
+                    )
+                else:
+                    res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
+                    if isinstance(res, dict):
+                        tool_outputs.append(res)
+                        if res.get("status") == "confirmation_required" and paused_question is None:
+                            tracer.record_confirmation("proposed", res["confirmation"])
+                            paused_question = confirmation_question(res["message"])
+                    self._remember_verified(state, hydrated_args, res)
+
+            messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
+            tool_calls_count += 1
+
+        for tool_call in overflow:
+            tool_name = tool_call["name"]
+            tool_id = tool_call.get("id", str(uuid.uuid4()))
+            skipped = (
+                SKIPPED_WHILE_PAUSED
+                if paused_question is not None
+                else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
+            )
+            logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
+            messages.append(
+                ToolMessage(
+                    content=json.dumps({"status": "skipped", "message": skipped}, ensure_ascii=False),
+                    tool_call_id=tool_id,
+                )
+            )
+
+        return tool_calls_count, paused_question
+
     def run(
         self,
         message: str,
@@ -439,6 +601,33 @@ class UC03Agent:
         read lookup with both the code and phone number, the first read-only tool call is made by
         code instead of the LLM. Everything after that (final reply, reviewer, grounding) is unchanged.
         """
+        return run_coro_sync(
+            self.arun(
+                message=message,
+                session_id=session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                today=today,
+                intent_hint=intent_hint,
+                intent_result=intent_result,
+                defer_confirmation_reminder=defer_confirmation_reminder,
+                config=config,
+            )
+        )
+
+    async def arun(
+        self,
+        message: str,
+        session_id: str = "default_session",
+        turn_id: int = 1,
+        run_id: str | None = None,
+        today: str | None = None,
+        intent_hint: str | None = None,
+        intent_result: dict[str, Any] | None = None,
+        defer_confirmation_reminder: bool = False,
+        config: RunnableConfig | None = None,
+    ) -> dict[str, Any]:
+        """Async conversation turn executing contiguous read-only tool batches concurrently."""
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         session_id = session_id or "default_session"
         config_meta = config.get("metadata") if isinstance(config, Mapping) else None
@@ -457,7 +646,7 @@ class UC03Agent:
         lf_trace_token = langfuse_trace_id_var.set(lf_trace_id)
         try:
             with self._memory.session_scope(session_id):
-                return self._run_turn(
+                return await self._arun_turn(
                     message=message,
                     session_id=session_id,
                     turn_id=turn_id,
@@ -486,14 +675,41 @@ class UC03Agent:
         defer_confirmation_reminder: bool,
         config: RunnableConfig | None,
     ) -> dict[str, Any]:
+        return run_coro_sync(
+            self._arun_turn(
+                message=message,
+                session_id=session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                today=today,
+                intent_hint=intent_hint,
+                intent_result=intent_result,
+                defer_confirmation_reminder=defer_confirmation_reminder,
+                config=config,
+            )
+        )
+
+    async def _arun_turn(
+        self,
+        *,
+        message: str,
+        session_id: str,
+        turn_id: int,
+        run_id: str,
+        today: str | None,
+        intent_hint: str | None,
+        intent_result: dict[str, Any] | None,
+        defer_confirmation_reminder: bool,
+        config: RunnableConfig | None,
+    ) -> dict[str, Any]:
 
         # A portal change (new URL/key, synced /meta) applies to this turn, no restart needed.
-        self._refresh_workspace()
+        await asyncio.to_thread(self._refresh_workspace)
 
         # 1. Load prior state from LangGraph checkpointer
-        conversation_state = self._memory.load_state(session_id)
+        conversation_state = await asyncio.to_thread(self._memory.load_state, session_id)
         state = conversation_state
-        is_resumed = self._memory.has_state(session_id)
+        is_resumed = await asyncio.to_thread(self._memory.has_state, session_id)
         actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
 
         # Observability tracer: reuse the parent config's HelpdeskTraceCallbackHandler when propagated
@@ -580,7 +796,7 @@ class UC03Agent:
             )
 
         with root_obs_cm as root_obs:
-            return self._execute_turn(
+            return await self._aexecute_turn(
                 message=message,
                 session_id=session_id,
                 actual_turn_id=actual_turn_id,
@@ -598,7 +814,7 @@ class UC03Agent:
                 root_obs=root_obs,
             )
 
-    def _execute_turn(
+    async def _aexecute_turn(
         self,
         *,
         message: str,
@@ -632,7 +848,8 @@ class UC03Agent:
                     phone_num = m_digits.group(0)
 
             if phone_num:
-                self._profile_store.delete_profile(
+                await asyncio.to_thread(
+                    self._profile_store.delete_profile,
                     workspace_id=self.workspace_id,
                     customer_id=phone_num,
                     reason="customer_request",
@@ -644,7 +861,7 @@ class UC03Agent:
             state.summary = None
             state.metadata.clear()
             state.primary_intent = None
-            self._memory.clear_state(session_id)
+            await asyncio.to_thread(self._memory.clear_state, session_id)
 
             erasure_reply = (
                 "Dạ, em đã thực hiện xóa toàn bộ thông tin cá nhân và hồ sơ của anh/chị trên hệ thống theo yêu cầu ạ. "
@@ -656,7 +873,7 @@ class UC03Agent:
                     output={"outcome": "data_erasure", "tool_calls_count": 0},
                 )
                 try:
-                    tracer._finalize_and_save(status="success")
+                    await asyncio.to_thread(tracer._finalize_and_save, status="success")
                 except Exception as e:
                     logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
@@ -684,7 +901,7 @@ class UC03Agent:
         )
         state.metadata = updated_meta
 
-        prior_messages = self._memory.load_messages(session_id)
+        prior_messages = await asyncio.to_thread(self._memory.load_messages, session_id)
         conversation_history: list[BaseMessage] = [m for m in prior_messages if not isinstance(m, SystemMessage)]
 
         if consent_reply is not None:
@@ -695,7 +912,8 @@ class UC03Agent:
                 AIMessage(content=consent_reply),
             ]
             state.turn_count = actual_turn_id
-            self._memory.save_state(
+            await asyncio.to_thread(
+                self._memory.save_state,
                 conversation_id=session_id,
                 state=state,
                 messages=final_messages,
@@ -707,7 +925,7 @@ class UC03Agent:
                     output={"outcome": "health_consent", "tool_calls_count": 0},
                 )
                 try:
-                    tracer._finalize_and_save(status="success")
+                    await asyncio.to_thread(tracer._finalize_and_save, status="success")
                 except Exception as e:
                     logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 
@@ -731,15 +949,28 @@ class UC03Agent:
             run_id=run_id,
         )
         # The customer just wrote: Messenger may answer (and notify ticket updates) for 24 hours.
-        self.tickets.record_inbound(self.workspace_id, session_id)
+        await asyncio.to_thread(self.tickets.record_inbound, self.workspace_id, session_id)
 
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
         write_started = time.perf_counter()
-        if supports_kwarg(self.service.answer_pending, "config"):
-            write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks, config=invoke_config)
+        aanswer_pending = getattr(self.service, "aanswer_pending", None)
+        pending_target = aanswer_pending if aanswer_pending is not None else self.service.answer_pending
+        if supports_kwarg(pending_target, "config"):
+            write_reply = await acall_maybe_async(
+                aanswer_pending,
+                self.service.answer_pending,
+                ctx,
+                callbacks=gate_callbacks,
+                config=invoke_config,
+            )
         else:
-            write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks)
+            write_reply = await acall_maybe_async(
+                aanswer_pending,
+                self.service.answer_pending,
+                ctx,
+                callbacks=gate_callbacks,
+            )
         write_latency_ms = (time.perf_counter() - write_started) * 1000
         write_messages: list[BaseMessage] = []
         tool_calls_count = 0
@@ -801,7 +1032,8 @@ class UC03Agent:
         checked_profile_phone: str | None = None
         if active_phone:
             checked_profile_phone = active_phone.strip()
-            customer_profile = self._profile_store.get_profile(
+            customer_profile = await asyncio.to_thread(
+                self._profile_store.get_profile,
                 workspace_id=self.workspace_id,
                 customer_id=active_phone,
                 check_retention=True,
@@ -850,11 +1082,12 @@ class UC03Agent:
         # extracted a lookup code + phone. Read-only tools only; everything else falls back.
         prefetched_ai_msg: AIMessage | None = None
         if intent_result and write_reply is None:
-            pending_check = (
-                self.service.gate.pending(ctx, callbacks=gate_callbacks, config=invoke_config)
-                if supports_kwarg(self.service.gate.pending, "config")
-                else self.service.gate.pending(ctx, callbacks=gate_callbacks)
-            )
+            if supports_kwarg(self.service.gate.pending, "config"):
+                pending_check = await asyncio.to_thread(
+                    self.service.gate.pending, ctx, callbacks=gate_callbacks, config=invoke_config
+                )
+            else:
+                pending_check = await asyncio.to_thread(self.service.gate.pending, ctx, callbacks=gate_callbacks)
         else:
             pending_check = None
         if intent_result and write_reply is None and pending_check is None:
@@ -905,84 +1138,92 @@ class UC03Agent:
                     ai_msg = prefetched_ai_msg
                     prefetched_ai_msg = None
                 else:
-                    ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config=invoke_config))
+                    ai_msg = _recover_leaked_dsml_tool_calls(
+                        await ainvoke_runnable(bound_llm, messages, config=invoke_config)
+                    )
                 messages.append(ai_msg)
 
                 if not ai_msg.tool_calls:
                     break
 
-                for tool_call in ai_msg.tool_calls:
-                    tool_name = tool_call["name"]
-                    tool_args = tool_call["args"]
-                    tool_id = tool_call.get("id", str(uuid.uuid4()))
-
-                    # Every tool call must get an answer, or the next LLM request is rejected.
-                    if paused_question is not None or tool_calls_count >= self.max_tool_calls:
-                        skipped = (
-                            SKIPPED_WHILE_PAUSED
-                            if paused_question is not None
-                            else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
-                        )
-                        logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
-                        messages.append(
-                            ToolMessage(
-                                content=json.dumps(
-                                    {"status": "skipped", "message": skipped},
-                                    ensure_ascii=False,
-                                ),
-                                tool_call_id=tool_id,
-                            )
+                for is_read_only, segment in self._partition_tool_calls(ai_msg.tool_calls, tool_map):
+                    if is_read_only:
+                        tool_calls_count, paused_question = await self._aexecute_read_segment(
+                            segment,
+                            tool_map=tool_map,
+                            state=state,
+                            messages=messages,
+                            tool_outputs=tool_outputs,
+                            tool_calls_count=tool_calls_count,
+                            paused_question=paused_question,
+                            tracer=tracer,
+                            invoke_config=invoke_config,
+                            run_id=run_id,
                         )
                         continue
 
-                    # Update primary intent based on tool invoked
-                    if tool_name in ("get_order", "check_stock"):
-                        state.primary_intent = "order_status"
-                    elif tool_name in (
-                        "get_booking",
-                        "list_available_slots",
-                        "create_booking",
-                        "reschedule_booking",
-                        "cancel_booking",
-                    ):
-                        state.primary_intent = "booking_management"
+                    for tool_call in segment:
+                        tool_name = tool_call["name"]
+                        tool_args = tool_call["args"]
+                        tool_id = tool_call.get("id", str(uuid.uuid4()))
 
-                    tool_fn = tool_map.get(tool_name)
-                    if tool_fn is not None:
-                        try:
-                            hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
-                            res = tool_fn.invoke(hydrated_args, config=invoke_config)
-                            res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
-                            if isinstance(res, dict):
-                                tool_outputs.append(res)
-                                if res.get("status") == "confirmation_required":
-                                    # The gate's graph is now paused: the turn ends with the question,
-                                    # written by code from the business's own preview text.
-                                    tracer.record_confirmation("proposed", res["confirmation"])
-                                    paused_question = confirmation_question(res["message"])
-                            self._remember_verified(state, hydrated_args, res)
-                        except Exception as err:
-                            logger.exception(
-                                "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
-                                tool_name,
-                                run_id,
-                                type(err).__name__,
+                        # Every tool call must get an answer, or the next LLM request is rejected.
+                        if paused_question is not None or tool_calls_count >= self.max_tool_calls:
+                            skipped = (
+                                SKIPPED_WHILE_PAUSED
+                                if paused_question is not None
+                                else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
                             )
+                            logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
+                            messages.append(
+                                ToolMessage(
+                                    content=json.dumps(
+                                        {"status": "skipped", "message": skipped},
+                                        ensure_ascii=False,
+                                    ),
+                                    tool_call_id=tool_id,
+                                )
+                            )
+                            continue
+
+                        self._update_primary_intent(state, tool_name)
+
+                        tool_fn = tool_map.get(tool_name)
+                        if tool_fn is not None:
+                            try:
+                                hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
+                                res = await ainvoke_runnable(tool_fn, hydrated_args, config=invoke_config)
+                                res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
+                                if isinstance(res, dict):
+                                    tool_outputs.append(res)
+                                    if res.get("status") == "confirmation_required":
+                                        # The gate's graph is now paused: the turn ends with the question,
+                                        # written by code from the business's own preview text.
+                                        tracer.record_confirmation("proposed", res["confirmation"])
+                                        paused_question = confirmation_question(res["message"])
+                                self._remember_verified(state, hydrated_args, res)
+                            except Exception as err:
+                                logger.exception(
+                                    "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                                    tool_name,
+                                    run_id,
+                                    type(err).__name__,
+                                )
+                                res_str = json.dumps(
+                                    {"status": "error", "message": str(err)},
+                                    ensure_ascii=False,
+                                )
+                        else:
                             res_str = json.dumps(
-                                {"status": "error", "message": str(err)},
+                                {
+                                    "status": "invalid_args",
+                                    "message": f"Tool '{tool_name}' not available.",
+                                },
                                 ensure_ascii=False,
                             )
-                    else:
-                        res_str = json.dumps(
-                            {
-                                "status": "invalid_args",
-                                "message": f"Tool '{tool_name}' not available.",
-                            },
-                            ensure_ascii=False,
-                        )
 
-                    messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
-                    tool_calls_count += 1
+                        messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
+                        tool_calls_count += 1
 
                 if paused_question is not None:
                     messages.append(AIMessage(content=paused_question))
@@ -990,7 +1231,9 @@ class UC03Agent:
 
             final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
             if not final_reply and messages:
-                final_ai = _recover_leaked_dsml_tool_calls(self.llm.invoke(messages, config=invoke_config))
+                final_ai = _recover_leaked_dsml_tool_calls(
+                    await ainvoke_runnable(self.llm, messages, config=invoke_config)
+                )
                 final_reply = final_ai.content
                 messages.append(AIMessage(content=str(final_reply)))
         except Exception as exc:
@@ -1012,7 +1255,8 @@ class UC03Agent:
         finally:
             if run_error is not None and owns_tracer and not tracer.has_finished:
                 try:
-                    tracer._finalize_and_save(
+                    await asyncio.to_thread(
+                        tracer._finalize_and_save,
                         status="error",
                         error_message=f"{type(run_error).__name__}: {run_error}",
                     )
@@ -1052,11 +1296,12 @@ class UC03Agent:
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
         # answering this question and not whatever the LLM just said.
         pending_confirmation_reminder = False
-        still_paused = (
-            self.service.gate.pending(ctx, callbacks=gate_callbacks, config=invoke_config)
-            if supports_kwarg(self.service.gate.pending, "config")
-            else self.service.gate.pending(ctx, callbacks=gate_callbacks)
-        )
+        if supports_kwarg(self.service.gate.pending, "config"):
+            still_paused = await asyncio.to_thread(
+                self.service.gate.pending, ctx, callbacks=gate_callbacks, config=invoke_config
+            )
+        else:
+            still_paused = await asyncio.to_thread(self.service.gate.pending, ctx, callbacks=gate_callbacks)
         if (
             write_reply is not None
             and write_reply.verdict == "unclear"
@@ -1082,7 +1327,8 @@ class UC03Agent:
             message_count=len(history_msgs),
             custom_threshold=self.compaction_threshold,
         ):
-            compaction_res = compact_conversation(
+            compaction_res = await asyncio.to_thread(
+                compact_conversation,
                 messages=history_msgs,
                 verified_info=state.verified_info,
                 llm=self.llm,
@@ -1126,7 +1372,8 @@ class UC03Agent:
 
         # 7. Save state & message history back to SQLite checkpointer
         state.turn_count = actual_turn_id
-        saved_state = self._memory.save_state(
+        saved_state = await asyncio.to_thread(
+            self._memory.save_state,
             conversation_id=session_id,
             state=state,
             messages=messages_to_save,
@@ -1147,7 +1394,9 @@ class UC03Agent:
                         full_name=saved_state.verified_info.get("customer_name"),
                     )
                 else:
-                    prof = self._profile_store.get_profile(self.workspace_id, verified_phone, check_retention=False)
+                    prof = await asyncio.to_thread(
+                        self._profile_store.get_profile, self.workspace_id, verified_phone, check_retention=False
+                    )
                     if not prof:
                         prof = CustomerProfile(
                             workspace_id=self.workspace_id,
@@ -1169,12 +1418,12 @@ class UC03Agent:
                     if t_id and t_id not in prof.ticket_history:
                         prof.ticket_history.append(t_id)
 
-                self._profile_store.save_profile(prof)
+                await asyncio.to_thread(self._profile_store.save_profile, prof)
             except Exception as prof_err:
                 logger.warning("Failed to auto-update customer profile: %s", prof_err, exc_info=True)
         elif customer_profile is not None:
             try:
-                self._profile_store.save_profile(customer_profile)
+                await asyncio.to_thread(self._profile_store.save_profile, customer_profile)
             except Exception as prof_err:
                 logger.warning("Failed to persist refreshed customer profile: %s", prof_err, exc_info=True)
 
@@ -1196,7 +1445,7 @@ class UC03Agent:
                 },
             )
             try:
-                tracer._finalize_and_save(status=status)
+                await asyncio.to_thread(tracer._finalize_and_save, status=status)
             except Exception as e:
                 logger.warning("Failed to finalize trace: %s", e, exc_info=True)
 

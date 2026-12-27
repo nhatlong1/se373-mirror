@@ -701,6 +701,7 @@ def test_query_method_sparse_with_positive_threshold_calls_sparse_query_and_gate
         workspace_id="ws-test",
         sparse_vector=SparseVector(indices=[10], values=[2.0]),
         limit=25,
+        with_vectors=["dense"],
     )
     mock_vs.hybrid_query.assert_not_called()
     mock_vs.dense_query.assert_not_called()
@@ -713,16 +714,17 @@ def test_query_method_sparse_with_positive_threshold_calls_sparse_query_and_gate
 
 
 def test_query_method_sparse_with_zero_threshold_skips_dense_embedding():
-    """method='sparse' with threshold=0.0 executes pure CPU sparse search without embed_query."""
+    """method='sparse' with threshold=0.0 executes pure CPU sparse search without embed_query or dense vectors."""
     mock_vs = MagicMock()
     mock_emb = MagicMock()
 
     mock_emb.embed_sparse_query.return_value = SparseVector(indices=[42], values=[3.5])
 
-    p_with_dense = _make_point("doc-1", [0.1] * 768, score=9.4, chunk_index=2)
+    p_no_vec = _make_point("doc-1", [0.1] * 768, score=9.4, chunk_index=2)
+    p_no_vec.vector = None
     p_sparse_only = _make_point("doc-2", [0.1] * 768, score=4.2, chunk_index=0)
     p_sparse_only.vector = {}
-    mock_vs.sparse_query.return_value = [p_with_dense, p_sparse_only]
+    mock_vs.sparse_query.return_value = [p_no_vec, p_sparse_only]
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
     result = retriever.query(
@@ -741,6 +743,7 @@ def test_query_method_sparse_with_zero_threshold_skips_dense_embedding():
         workspace_id="ws-test",
         sparse_vector=SparseVector(indices=[42], values=[3.5]),
         limit=15,
+        with_vectors=False,
     )
     mock_vs.hybrid_query.assert_not_called()
     mock_vs.dense_query.assert_not_called()
@@ -753,15 +756,17 @@ def test_query_method_sparse_with_zero_threshold_skips_dense_embedding():
 
 
 def test_query_method_dense_calls_dense_query_without_sparse_embedding():
-    """method='dense' calls vector_store.dense_query without calling embed_sparse_query."""
+    """method='dense' calls vector_store.dense_query with with_vectors=False and reuses Cosine point.score."""
     mock_vs = MagicMock()
     mock_emb = MagicMock()
 
     query_vec = [1.0, 0.0] + [0.0] * 766
     mock_emb.embed_query.return_value = query_vec
 
-    p_keep = _make_point("doc-keep", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766)
-    p_drop = _make_point("doc-drop", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766)
+    p_keep = _make_point("doc-keep", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766, score=0.9)
+    p_keep.vector = None
+    p_drop = _make_point("doc-drop", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766, score=0.2)
+    p_drop.vector = None
     mock_vs.dense_query.return_value = [p_keep, p_drop]
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
@@ -782,6 +787,7 @@ def test_query_method_dense_calls_dense_query_without_sparse_embedding():
         workspace_id="ws-test",
         dense_vector=query_vec,
         limit=20,
+        with_vectors=False,
     )
     mock_vs.hybrid_query.assert_not_called()
     mock_vs.sparse_query.assert_not_called()
@@ -789,6 +795,128 @@ def test_query_method_dense_calls_dense_query_without_sparse_embedding():
     assert result.status == QueryStatus.RETRIEVED
     assert len(result.chunks) == 1
     assert result.chunks[0].chunk_metadata.doc_id == "doc-keep"
+    assert result.chunks[0].similarity == pytest.approx(0.9, abs=1e-6)
+
+
+def test_query_method_dense_clamps_scores_and_skips_malformed_scores(caplog):
+    """method='dense' clamps scores to [-1.0, 1.0] and skips missing, bool, non-numeric, or non-finite scores."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+    mock_emb.embed_query.return_value = [1.0] + [0.0] * 767
+
+    p_high_clamp = _make_point("doc-clamp-hi", [], score=1.0000002)
+    p_high_clamp.vector = None
+
+    p_low_clamp = _make_point("doc-clamp-lo", [], score=-1.0000002)
+    p_low_clamp.vector = None
+
+    malformed_scores = [None, True, False, "0.95", float("nan"), float("inf"), float("-inf")]
+    bad_points = []
+    for idx, bad_score in enumerate(malformed_scores):
+        pt = _make_point(f"doc-bad-{idx}", [], score=0.9)
+        pt.id = f"bad-score-{idx}"
+        pt.score = bad_score
+        pt.vector = None
+        bad_points.append(pt)
+
+    mock_vs.dense_query.return_value = [p_high_clamp, p_low_clamp, *bad_points]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    with caplog.at_level(logging.WARNING):
+        result = retriever.query(
+            workspace_id="ws-test",
+            query_text="score edge cases",
+            top_k=10,
+            relevance_threshold=0.0,
+            method="dense",
+            coalesce=False,
+        )
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in result.chunks] == ["doc-clamp-hi"]
+    assert result.chunks[0].similarity == 1.0
+
+    warning_msgs = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    for idx in range(len(malformed_scores)):
+        assert any(f"bad-score-{idx}" in msg for msg in warning_msgs)
+
+
+def test_hybrid_vectorized_cosine_parity_and_malformed_dense_vector_rejection(caplog):
+    """Hybrid vectorized cosine matches compute_cosine_similarity and skips bool/non-finite/wrong-shape vectors."""
+    import numpy as np
+
+    from services.knowledge.retriever import compute_cosine_similarity
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    rng = np.random.default_rng(42)
+    query_vec = rng.normal(size=768).tolist()
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    v_ident = list(query_vec)
+    v_general = rng.normal(size=768).tolist()
+    if compute_cosine_similarity(query_vec, v_general) < 0.0:
+        v_general = [-x for x in v_general]
+    v_np_f32 = np.asarray(v_general, dtype=np.float32)
+
+    p_ident = _make_point("doc-ident", v_ident)
+    p_general = _make_point("doc-general", v_general)
+    p_np = _make_point("doc-np-f32", v_general)
+    p_np.vector = {"dense": v_np_f32}
+
+    p_bool_list = _make_point("doc-bool-list", [0.0] * 768)
+    p_bool_list.id = "p-bool-list"
+    p_bool_list.vector = {"dense": [True] + [0.0] * 767}
+    p_bool_np = _make_point("doc-bool-np", [0.0] * 768)
+    p_bool_np.id = "p-bool-np"
+    p_bool_np.vector = {"dense": np.array([True] * 768, dtype=np.bool_)}
+    p_nan = _make_point("doc-nan", [float("nan")] + [0.0] * 767)
+    p_nan.id = "p-nan"
+    p_inf = _make_point("doc-inf", [float("inf")] + [0.0] * 767)
+    p_inf.id = "p-inf"
+    p_2d = _make_point("doc-2d", [0.0] * 768)
+    p_2d.id = "p-2d"
+    p_2d.vector = {"dense": np.ones((768, 1), dtype=np.float64)}
+    p_str = _make_point("doc-str", [0.0] * 768)
+    p_str.id = "p-str"
+    p_str.vector = {"dense": ["1.0"] + [0.0] * 767}
+
+    mock_vs.hybrid_query.return_value = [
+        p_ident,
+        p_general,
+        p_np,
+        p_bool_list,
+        p_bool_np,
+        p_nan,
+        p_inf,
+        p_2d,
+        p_str,
+    ]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    with caplog.at_level(logging.WARNING):
+        result = retriever.query(
+            workspace_id="ws-parity",
+            query_text="parity check",
+            top_k=10,
+            relevance_threshold=0.0,
+            method="hybrid",
+            coalesce=False,
+        )
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in result.chunks] == ["doc-ident", "doc-general", "doc-np-f32"]
+    assert result.chunks[0].similarity == compute_cosine_similarity(query_vec, v_ident)
+    assert result.chunks[1].similarity == pytest.approx(compute_cosine_similarity(query_vec, v_general), abs=1e-12)
+    assert result.chunks[2].similarity == pytest.approx(
+        compute_cosine_similarity(query_vec, v_np_f32.tolist()), abs=1e-12
+    )
+
+    warning_msgs = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    for bad_id in ("p-bool-list", "p-bool-np", "p-nan", "p-inf", "p-2d", "p-str"):
+        assert any(bad_id in msg for msg in warning_msgs)
 
 
 def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_empty():
@@ -1137,8 +1265,14 @@ def test_query_with_doc_ids_scopes_candidates_and_keeps_relevance_gating(method)
     p_allowed_ok = _make_point("doc-a.csv", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766, score=0.9)
     p_allowed_low = _make_point("doc-c.md", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766, score=0.95)
     p_leaked = _make_point("doc-other.md", query_vec, score=1.0)
+    p_dense_ok = _make_point("doc-a.csv", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766, score=0.9)
+    p_dense_ok.vector = None
+    p_dense_low = _make_point("doc-c.md", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766, score=0.2)
+    p_dense_low.vector = None
+    p_dense_leaked = _make_point("doc-other.md", query_vec, score=1.0)
+    p_dense_leaked.vector = None
     mock_vs.hybrid_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
-    mock_vs.dense_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
+    mock_vs.dense_query.return_value = [p_dense_leaked, p_dense_ok, p_dense_low]
     mock_vs.sparse_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
