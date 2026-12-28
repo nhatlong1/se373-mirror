@@ -37,7 +37,7 @@ cd backend
 uv run ty check --baseline ty-baseline.json --output-format github
 uv run python scripts/check_ty_baseline.py
 export OPENAI_API_KEY="mock-key-for-tests"  # pragma: allowlist secret
-uv run pytest -m "not external_service and not slow"
+uv run pytest -n auto --dist loadscope -m "not external_service and not slow"
 ```
 
 When you fix a baselined type error and `scripts/check_ty_baseline.py` reports stale entries, prune `backend/ty-baseline.json` from `backend/` with:

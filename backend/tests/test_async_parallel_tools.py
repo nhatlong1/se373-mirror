@@ -514,7 +514,8 @@ def _build_uc03_agent(
     max_tool_calls: int = 8,
     max_tool_concurrency: int = 5,
 ) -> UC03Agent:
-    conn = sqlite3.connect(str(tmp_path / "checkpoints.db"), check_same_thread=False)
+    # Use in-memory SQLite to avoid cross-worker disk fsync contention under pytest-xdist.
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
     saver = RedactingSqliteSaver(conn, workspace_id="ws-async")
     saver.setup()
     memory = ConversationMemoryManager(workspace_id="ws-async", checkpointer=saver)
