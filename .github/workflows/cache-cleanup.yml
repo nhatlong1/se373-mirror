@@ -3,12 +3,20 @@ name: Cache Cleanup
 on:
   pull_request:
     types: [closed]
+  schedule:
+    - cron: "15 3 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview candidate cache deletions without deleting entries"
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
@@ -19,13 +27,14 @@ jobs:
       actions: write
       pull-requests: read
     steps:
-      - name: Delete closed pull request caches
+      - name: Clean up pull request and branch caches
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
         run: |
           set -euo pipefail
 
@@ -34,18 +43,47 @@ jobs:
             [[ "$msg" == *"HTTP 403"* || "$msg" == *"403"* || "$msg" == *"Resource not accessible by integration"* ]]
           }
 
-          deleted_count=0
-          skipped_open=0
-          failed_count=0
+          dry_run="false"
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            dry_run="true"
+          fi
+          run_mode="live"
+          if [[ "$dry_run" == "true" ]]; then
+            run_mode="dry-run"
+          fi
 
+          pr_deleted=0
+          pr_kept=0
+          pr_skipped=0
+          pr_failed=0
+
+          branch_deleted=0
+          branch_kept=0
+          branch_skipped=0
+          branch_failed=0
+
+          unrecognized_max_age_days="${UNRECOGNIZED_MAX_AGE_DAYS:-7}"
+
+          # Deletes (or logs in dry-run mode) a single cache entry.
+          # Return codes:
+          #   0  = deleted (or logged as candidate in dry-run mode)
+          #   4  = already removed (HTTP 404, benign)
+          #   43 = insufficient permissions (HTTP 403)
+          #   1  = unexpected failure
           delete_cache() {
             local cache_id="$1"
             local cache_ref="$2"
+            local cache_key="$3"
+            local reason="$4"
             local output=""
 
+            if [[ "$dry_run" == "true" ]]; then
+              echo "[dry-run] Would delete cache ${cache_id} (${cache_ref}, key=${cache_key}, reason=${reason})"
+              return 0
+            fi
+
             if output="$(gh api -X DELETE "repos/${GH_REPO}/actions/caches/${cache_id}" 2>&1)"; then
-              echo "Deleted cache ${cache_id} (${cache_ref})"
-              deleted_count=$((deleted_count + 1))
+              echo "Deleted cache ${cache_id} (${cache_ref}, key=${cache_key}, reason=${reason})"
               return 0
             fi
 
@@ -56,12 +94,35 @@ jobs:
 
             if [[ "$output" == *"HTTP 404"* || "$output" == *"404"* ]]; then
               echo "Cache ${cache_id} (${cache_ref}) already removed (HTTP 404); continuing."
-              return 0
+              return 4
             fi
 
-            echo "::error::Failed to delete cache ${cache_id} (${cache_ref}): ${output}"
-            failed_count=$((failed_count + 1))
+            echo "::error::Failed to delete cache ${cache_id} (${cache_ref}, key=${cache_key}): ${output}"
             return 1
+          }
+
+          print_summary() {
+            local summary_text=""
+            summary_text="$(cat <<EOF
+          Cache Cleanup Summary (event=${EVENT_NAME}, mode=${run_mode})
+          - Pull request phase: deleted=${pr_deleted}, kept=${pr_kept}, skipped=${pr_skipped}, failed=${pr_failed}
+          - Branch phase:       deleted=${branch_deleted}, kept=${branch_kept}, skipped=${branch_skipped}, failed=${branch_failed}
+          EOF
+          )"
+            echo "$summary_text"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Cache Cleanup Summary"
+                echo ""
+                echo "- **Event**: \`${EVENT_NAME}\`"
+                echo "- **Mode**: \`${run_mode}\`"
+                echo ""
+                echo "| Phase | Deleted | Kept | Skipped | Failed |"
+                echo "| --- | ---: | ---: | ---: | ---: |"
+                echo "| Pull requests | ${pr_deleted} | ${pr_kept} | ${pr_skipped} | ${pr_failed} |"
+                echo "| Branches | ${branch_deleted} | ${branch_kept} | ${branch_skipped} | ${branch_failed} |"
+              } >>"$GITHUB_STEP_SUMMARY"
+            fi
           }
 
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -77,9 +138,10 @@ jobs:
             if ! caches="$(gh api --paginate -X GET "repos/${GH_REPO}/actions/caches" \
               -f ref="${target_ref}" \
               -F per_page=100 \
-              --jq '.actions_caches[] | "\(.id)\t\(.ref)"' 2>&1)"; then
+              --jq '.actions_caches[] | "\(.id)\t\(.ref)\t\((.key // "") | gsub("[\t\r\n]+"; " "))"' 2>&1)"; then
               if is_http_403 "$caches"; then
                 echo "::notice::Skipping cache cleanup for ${target_ref}: insufficient permissions (HTTP 403, e.g., fork pull request)."
+                print_summary
                 exit 0
               fi
               echo "::error::Failed to list caches for ${target_ref}: ${caches}"
@@ -88,26 +150,41 @@ jobs:
 
             if [[ -z "$caches" ]]; then
               echo "No caches found for ${target_ref}."
+              print_summary
               exit 0
             fi
 
-            while IFS=$'\t' read -r cache_id cache_ref; do
+            while IFS=$'\t' read -r cache_id cache_ref cache_key; do
               [[ -z "$cache_id" ]] && continue
               rc=0
-              delete_cache "$cache_id" "$cache_ref" || rc=$?
-              if [[ "$rc" -eq 43 ]]; then
-                exit 0
-              fi
+              delete_cache "$cache_id" "$cache_ref" "$cache_key" "closed-pr" || rc=$?
+              case "$rc" in
+                0) pr_deleted=$((pr_deleted + 1)) ;;
+                4) pr_skipped=$((pr_skipped + 1)) ;;
+                43)
+                  pr_skipped=$((pr_skipped + 1))
+                  print_summary
+                  exit 0
+                  ;;
+                *) pr_failed=$((pr_failed + 1)) ;;
+              esac
             done <<< "$caches"
 
-            echo "Cleanup complete for ${target_ref}: deleted=${deleted_count}, failed=${failed_count}."
-            if [[ "$failed_count" -gt 0 ]]; then
+            print_summary
+            if [[ "$pr_failed" -gt 0 ]]; then
               exit 1
             fi
             exit 0
           fi
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            cache_ndjson_file="$(mktemp)"
+            cache_json_file="$(mktemp)"
+            err_file="$(mktemp)"
+            trap 'rm -f "$cache_ndjson_file" "$cache_json_file" "$err_file"' EXIT
+
+            echo "Starting cache sweep (event=${EVENT_NAME}, mode=${run_mode})..."
+
             echo "Fetching open pull requests to preserve active PR caches..."
             open_prs=""
             if ! open_prs="$(gh api --paginate -X GET "repos/${GH_REPO}/pulls" \
@@ -116,6 +193,7 @@ jobs:
               --jq '.[].number' 2>&1)"; then
               if is_http_403 "$open_prs"; then
                 echo "::notice::Skipping cache sweep: insufficient permissions to list open pull requests (HTTP 403)."
+                print_summary
                 exit 0
               fi
               echo "::error::Failed to list open pull requests: ${open_prs}"
@@ -127,43 +205,148 @@ jobs:
               [[ -n "$pr_num" ]] && open_pr_map["$pr_num"]=1
             done <<< "$open_prs"
 
-            echo "Listing pull request caches across ${GH_REPO}..."
-            pr_caches=""
-            if ! pr_caches="$(gh api --paginate -X GET "repos/${GH_REPO}/actions/caches" \
+            echo "Listing all repository caches across ${GH_REPO}..."
+            if ! gh api --paginate -X GET "repos/${GH_REPO}/actions/caches" \
               -F per_page=100 \
-              --jq '.actions_caches[] | select((.ref // "") | test("^refs/pull/[0-9]+/merge$")) | "\(.id)\t\(.ref)"' 2>&1)"; then
-              if is_http_403 "$pr_caches"; then
+              --jq '.actions_caches[]' >"$cache_ndjson_file" 2>"$err_file"; then
+              err_output="$(cat "$err_file")"
+              if is_http_403 "$err_output"; then
                 echo "::notice::Skipping cache sweep: insufficient permissions to list caches (HTTP 403)."
+                print_summary
                 exit 0
               fi
-              echo "::error::Failed to list repository caches: ${pr_caches}"
+              echo "::error::Failed to list repository caches: ${err_output}"
               exit 1
             fi
 
+            jq -s '.' "$cache_ndjson_file" >"$cache_json_file"
+
+            echo "--- Phase 1: Closed pull request cache sweep ---"
+            pr_caches="$(jq -r '
+              .[]
+              | select((.ref // "") | test("^refs/pull/[0-9]+/merge$"))
+              | "\(.id)\t\(.ref)\t\((.key // "") | gsub("[\t\r\n]+"; " "))"
+            ' "$cache_json_file")"
+
             if [[ -z "$pr_caches" ]]; then
               echo "No pull request caches found."
-              exit 0
+            else
+              while IFS=$'\t' read -r cache_id cache_ref cache_key; do
+                [[ -z "$cache_id" ]] && continue
+                pr_num="${cache_ref#refs/pull/}"
+                pr_num="${pr_num%/merge}"
+
+                if [[ -n "${open_pr_map[$pr_num]:-}" ]]; then
+                  pr_kept=$((pr_kept + 1))
+                  continue
+                fi
+
+                rc=0
+                delete_cache "$cache_id" "$cache_ref" "$cache_key" "closed-pr" || rc=$?
+                case "$rc" in
+                  0) pr_deleted=$((pr_deleted + 1)) ;;
+                  4) pr_skipped=$((pr_skipped + 1)) ;;
+                  43)
+                    pr_skipped=$((pr_skipped + 1))
+                    print_summary
+                    exit 0
+                    ;;
+                  *) pr_failed=$((pr_failed + 1)) ;;
+                esac
+              done <<< "$pr_caches"
             fi
 
-            while IFS=$'\t' read -r cache_id cache_ref; do
-              [[ -z "$cache_id" ]] && continue
-              pr_num="${cache_ref#refs/pull/}"
-              pr_num="${pr_num%/merge}"
+            echo "--- Phase 2: Prefix-aware branch cache pruning ---"
+            now_epoch="${NOW_EPOCH:-$(date -u +%s)}"
+            branch_plan="$(jq -r \
+              --argjson now "$now_epoch" \
+              --argjson max_age_days "$unrecognized_max_age_days" '
+              def parse_ts:
+                if . == null or . == "" then 0
+                else (sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0)
+                end;
 
-              if [[ -n "${open_pr_map[$pr_num]:-}" ]]; then
-                skipped_open=$((skipped_open + 1))
-                continue
-              fi
+              def classify_prefix:
+                if startswith("setup-uv-") then { prefix: "setup-uv-", keep: 1, mode: "known" }
+                elif startswith("node-cache-") then { prefix: "node-cache-", keep: 1, mode: "known" }
+                elif startswith("Linux-nextjs-v2-") then { prefix: "Linux-nextjs-v2-", keep: 1, mode: "known" }
+                elif startswith("setup-python-") then { prefix: "setup-python-", keep: 2, mode: "known" }
+                elif startswith("Linux-nextjs-") then { prefix: "Linux-nextjs-v1", keep: 0, mode: "obsolete" }
+                else { prefix: "unrecognized", keep: -1, mode: "unrecognized" }
+                end;
 
-              rc=0
-              delete_cache "$cache_id" "$cache_ref" || rc=$?
-              if [[ "$rc" -eq 43 ]]; then
-                exit 0
-              fi
-            done <<< "$pr_caches"
+              [ .[]
+                | select((.ref // "") | startswith("refs/heads/"))
+                | . as $c
+                | (($c.key // "") | classify_prefix) as $cls
+                | {
+                    id: $c.id,
+                    ref: $c.ref,
+                    key: (($c.key // "") | gsub("[\t\r\n]+"; " ")),
+                    prefix: $cls.prefix,
+                    keep: $cls.keep,
+                    mode: $cls.mode,
+                    ts: (($c.last_accessed_at // $c.created_at) | parse_ts),
+                    created_ts: ($c.created_at | parse_ts)
+                  }
+              ]
+              | group_by([.ref, .prefix])
+              | map(
+                  sort_by([-.ts, -.created_ts, -(.id // 0)])
+                  | to_entries
+                  | map(
+                      .key as $idx
+                      | .value as $item
+                      | if $item.mode == "known" then
+                          if $idx < $item.keep then
+                            { action: "keep", item: $item, reason: "active (\($item.prefix), rank=\($idx + 1)/\($item.keep))" }
+                          else
+                            { action: "delete", item: $item, reason: "superseded (\($item.prefix), keep=\($item.keep))" }
+                          end
+                        elif $item.mode == "obsolete" then
+                          { action: "delete", item: $item, reason: "obsolete-prefix (\($item.prefix))" }
+                        else
+                          if $item.ts > 0 and (($now - $item.ts) > ($max_age_days * 86400)) then
+                            { action: "delete", item: $item, reason: "stale-unrecognized (>\($max_age_days)d inactive)" }
+                          else
+                            { action: "keep", item: $item, reason: "protected-unrecognized (<=\($max_age_days)d)" }
+                          end
+                        end
+                    )
+                )
+              | flatten
+              | .[]
+              | "\(.action)\t\(.item.id)\t\(.item.ref)\t\(.item.key)\t\(.reason)"
+            ' "$cache_json_file")"
 
-            echo "Sweep complete: deleted=${deleted_count}, skipped_open_pr=${skipped_open}, failed=${failed_count}."
-            if [[ "$failed_count" -gt 0 ]]; then
+            if [[ -z "$branch_plan" ]]; then
+              echo "No branch caches found."
+            else
+              while IFS=$'\t' read -r action cache_id cache_ref cache_key reason; do
+                [[ -z "$cache_id" ]] && continue
+                if [[ "$action" == "keep" ]]; then
+                  echo "Keeping cache ${cache_id} (${cache_ref}, key=${cache_key}, reason=${reason})"
+                  branch_kept=$((branch_kept + 1))
+                  continue
+                fi
+
+                rc=0
+                delete_cache "$cache_id" "$cache_ref" "$cache_key" "$reason" || rc=$?
+                case "$rc" in
+                  0) branch_deleted=$((branch_deleted + 1)) ;;
+                  4) branch_skipped=$((branch_skipped + 1)) ;;
+                  43)
+                    branch_skipped=$((branch_skipped + 1))
+                    print_summary
+                    exit 0
+                    ;;
+                  *) branch_failed=$((branch_failed + 1)) ;;
+                esac
+              done <<< "$branch_plan"
+            fi
+
+            print_summary
+            if [[ $((pr_failed + branch_failed)) -gt 0 ]]; then
               exit 1
             fi
             exit 0
