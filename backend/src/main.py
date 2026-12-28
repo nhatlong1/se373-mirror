@@ -109,6 +109,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.messenger_queue = await start_messenger_queue()
     sse_delivery_worker = get_sse_delivery_worker()
     sse_delivery_worker.start()
+    app.state.shutting_down = False
     app.state.workers_started = True
     if getattr(app.state, "readiness_registry", None) is None:
         app.state.readiness_registry = build_default_readiness_registry(
@@ -142,6 +143,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
+        app.state.shutting_down = True
         app.state.workers_started = False
         langfuse_recovery_stop.set()
         langfuse_recovery_task.cancel()

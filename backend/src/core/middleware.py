@@ -101,7 +101,9 @@ class AccessLogMiddleware:
                 log_extra["workspace_id"] = ws_id
 
             log_level = (
-                logging.DEBUG if method == "GET" and sanitized_path == "/health" and status_code < 400 else logging.INFO
+                logging.DEBUG
+                if method == "GET" and sanitized_path.rstrip("/") in ("/health", "/health/ready") and status_code < 400
+                else logging.INFO
             )
 
             logger.log(
