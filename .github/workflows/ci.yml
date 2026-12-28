@@ -198,7 +198,7 @@ jobs:
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          uv run pytest -m "not external_service and not slow"
+          uv run pytest -n auto --dist loadscope -m "not external_service and not slow"
 
   backend-slow-tests:
     runs-on: ubuntu-latest
