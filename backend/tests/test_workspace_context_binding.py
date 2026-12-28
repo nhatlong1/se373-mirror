@@ -243,3 +243,110 @@ def test_messenger_webhook_single_and_multi_tenant_workspace_binding(capture_jso
     summary_logs = [r for r in multi_webhook_logs if "tenants=2" in r["message"]]
     assert len(summary_logs) == 1
     assert summary_logs[0].get("tenant_counts") == {"ws-tenant-a": 1, "ws-tenant-b": 1}
+
+
+def test_register_and_create_workspace_bind_workspace_context_on_success_and_rollback(
+    capture_json_logs: io.StringIO,
+) -> None:
+    """POST /auth/register and POST /workspaces bind workspace_id_var and request.state.workspace_id."""
+    from schemas.auth import WorkspaceInfo
+
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+    register_exception_handlers(app)
+    app.include_router(auth_ep.router, prefix="/api/v1/auth")
+    app.include_router(auth_ep.workspaces_router, prefix="/api/v1/workspaces")
+
+    owner = User(
+        user_id="usr_owner_bind",
+        username="ownerbind",
+        email="ownerbind@example.com",
+        role=UserRole.OWNER,
+        full_name="Owner Bind",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    created_ws = WorkspaceInfo(
+        workspace_id="ws-reg-bind",
+        name="Reg Bind Shop",
+        owner_id=owner.user_id,
+        greeting="Hello",
+        hotline="0900000000",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    created_ws_2 = WorkspaceInfo(
+        workspace_id="ws-create-bind",
+        name="Create Bind Shop",
+        owner_id=owner.user_id,
+        greeting="Hello",
+        hotline="0900000001",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+
+    observed_ws_during_provision: list[str | None] = []
+    observed_ws_during_rollback: list[str | None] = []
+
+    fake_auth_service = MagicMock()
+    fake_auth_service.register_user_with_workspace.return_value = ("tok-1", owner, [created_ws], created_ws)
+    fake_auth_service.create_workspace.return_value = created_ws_2
+
+    def _rollback_reg(_uid: str, _ws_id: str) -> None:
+        observed_ws_during_rollback.append(workspace_id_var.get())
+
+    def _delete_ws(_ws_id: str) -> None:
+        observed_ws_during_rollback.append(workspace_id_var.get())
+
+    fake_auth_service.rollback_registration.side_effect = _rollback_reg
+    fake_auth_service.delete_workspace.side_effect = _delete_ws
+    app.dependency_overrides[get_current_user] = lambda: owner
+    app.dependency_overrides[get_auth_service_dep] = lambda: fake_auth_service
+
+    client = TestClient(app, raise_server_exceptions=False)
+
+    # 1. register success
+    async def _provision_ok(**_kwargs: Any) -> None:
+        observed_ws_during_provision.append(workspace_id_var.get())
+
+    fake_prov_ok = MagicMock()
+    fake_prov_ok.provision = AsyncMock(side_effect=_provision_ok)
+    with patch.object(auth_ep, "WorkspaceProvisioner", return_value=fake_prov_ok):
+        resp_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "ownerbind",
+                "email": "ownerbind@example.com",
+                "password": "Str0ngPassword!123",  # pragma: allowlist secret
+                "role": "owner",
+                "initial_workspace_id": "ws-reg-bind",
+                "initial_workspace_name": "Reg Bind Shop",
+            },
+        )
+    assert resp_reg.status_code == 201
+    assert workspace_id_var.get() is None
+    assert observed_ws_during_provision == ["ws-reg-bind"]
+
+    # 2. create_workspace failure + rollback
+    async def _provision_fail(**_kwargs: Any) -> None:
+        observed_ws_during_provision.append(workspace_id_var.get())
+        raise RuntimeError("disk full")
+
+    fake_prov_fail = MagicMock()
+    fake_prov_fail.provision = AsyncMock(side_effect=_provision_fail)
+    with patch.object(auth_ep, "WorkspaceProvisioner", return_value=fake_prov_fail):
+        resp_create = client.post(
+            "/api/v1/workspaces",
+            json={"workspace_id": "ws-create-bind", "name": "Create Bind Shop"},
+        )
+    assert resp_create.status_code == 500
+    assert workspace_id_var.get() is None
+    assert observed_ws_during_provision == ["ws-reg-bind", "ws-create-bind"]
+    assert observed_ws_during_rollback == ["ws-create-bind"]
+
+    records = _parse_json_lines(capture_json_logs)
+    access_logs = [r for r in records if r["logger"] == "core.middleware"]
+    auth_logs = [r for r in records if r["logger"] == "api.v1.endpoints.auth"]
+    assert any(r["workspace_id"] == "ws-reg-bind" and "/auth/register" in r["message"] for r in access_logs)
+    assert any(r["workspace_id"] == "ws-create-bind" and "/workspaces" in r["message"] for r in access_logs)
+    assert any(
+        r["workspace_id"] == "ws-create-bind" and "Workspace provisioning failed" in r["message"] for r in auth_logs
+    )

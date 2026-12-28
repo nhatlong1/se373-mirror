@@ -6,6 +6,7 @@ import shutil
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Self, TypeVar
@@ -13,7 +14,7 @@ from typing import Any, Literal, Self, TypeVar
 from qdrant_client import QdrantClient
 
 from core.config import get_settings
-from core.logging import with_current_context
+from core.logging import bind_workspace_context, with_current_context
 from observability.langfuse_client import (
     langfuse_observation,
     run_with_otel_context,
@@ -310,6 +311,46 @@ class KnowledgeService:
     # Mutating Lifecycle Operations
     # -------------------------------------------------------------------------
 
+    def _ensure_terminal(
+        self,
+        op_id: str,
+        status: OperationStatus,
+        *,
+        error_message: str | None = None,
+    ) -> None:
+        """Record a fallback terminal event if the operation has not already reached a terminal state."""
+        if self._operations.is_terminal(op_id):
+            return
+        current = self._operations.get(op_id)
+        if current is None:
+            return
+        failed_stage = current.stage if status == OperationStatus.FAILED else None
+        error = (
+            ErrorInfo(
+                code=OperationErrorCode.INTERNAL,
+                message=error_message or "Operation failed unexpectedly.",
+            )
+            if status == OperationStatus.FAILED
+            else None
+        )
+        self._operations.record(
+            OperationEvent(
+                op_id=current.op_id,
+                parent_id=current.parent_id,
+                kind=current.kind,
+                workspace_id=current.workspace_id,
+                doc_id=current.doc_id,
+                seq=current.seq + 1,
+                at=datetime.now(UTC),
+                status=status,
+                stage=current.stage,
+                stage_index=current.stage_index,
+                stage_count=current.stage_count,
+                failed_stage=failed_stage,
+                error=error,
+            )
+        )
+
     def _schedule_document_operation(
         self,
         *,
@@ -366,13 +407,31 @@ class KnowledgeService:
                     )
             except asyncio.CancelledError:
                 logger.info("%s %s cancelled", operation_label, handle.op_id)
-            except Exception:
+                self._ensure_terminal(handle.op_id, OperationStatus.CANCELLED)
+            except Exception as exc:
                 logger.exception("%s %s failed", operation_label, handle.op_id)
+                self._ensure_terminal(
+                    handle.op_id,
+                    OperationStatus.FAILED,
+                    error_message=f"{operation_label} failed unexpectedly ({type(exc).__name__}).",
+                )
             finally:
                 if on_finally is not None:
                     await on_finally()
 
         task = asyncio.create_task(_run())
+
+        def _on_done(done_task: asyncio.Task[None]) -> None:
+            if done_task.cancelled():
+                self._ensure_terminal(handle.op_id, OperationStatus.CANCELLED)
+            elif (exc := done_task.exception()) is not None:
+                self._ensure_terminal(
+                    handle.op_id,
+                    OperationStatus.FAILED,
+                    error_message=f"{operation_label} failed unexpectedly ({type(exc).__name__}).",
+                )
+
+        task.add_done_callback(_on_done)
         self._track_task(task)
         return handle
 
@@ -558,29 +617,40 @@ class KnowledgeService:
                                     doc_id=c_id,
                                     parent_id=parent_handle.op_id,
                                 )
-                                async with session.admit_child(c_id):
-                                    c_reporter = ThreadSafeReporter(
-                                        op_id=c_handle.op_id,
-                                        kind=OperationKind.INGEST,
-                                        workspace_id=workspace_id,
-                                        doc_id=c_id,
-                                        loop=loop,
-                                        on_event=self._operations.record,
-                                        parent_id=parent_handle.op_id,
+                                try:
+                                    async with session.admit_child(c_id):
+                                        c_reporter = ThreadSafeReporter(
+                                            op_id=c_handle.op_id,
+                                            kind=OperationKind.INGEST,
+                                            workspace_id=workspace_id,
+                                            doc_id=c_id,
+                                            loop=loop,
+                                            on_event=self._operations.record,
+                                            parent_id=parent_handle.op_id,
+                                        )
+                                        await self._run_in_executor(
+                                            self._executor,
+                                            partial(
+                                                self._pipeline.ingest,
+                                                f,
+                                                workspace_id,
+                                                actor,
+                                                path,
+                                                c_reporter,
+                                                update_index=False,
+                                                index_entry_collector=_collect_index_entry,
+                                            ),
+                                        )
+                                except asyncio.CancelledError:
+                                    self._ensure_terminal(c_handle.op_id, OperationStatus.CANCELLED)
+                                    raise
+                                except Exception as exc:  # logging-guardrail: ignore[broad-except]: re-raised to parent
+                                    self._ensure_terminal(
+                                        c_handle.op_id,
+                                        OperationStatus.FAILED,
+                                        error_message=f"Child ingestion failed unexpectedly ({type(exc).__name__}).",
                                     )
-                                    await self._run_in_executor(
-                                        self._executor,
-                                        partial(
-                                            self._pipeline.ingest,
-                                            f,
-                                            workspace_id,
-                                            actor,
-                                            path,
-                                            c_reporter,
-                                            update_index=False,
-                                            index_entry_collector=_collect_index_entry,
-                                        ),
-                                    )
+                                    raise
 
                             child_tasks.append((child_doc_id, asyncio.create_task(_process_child())))
 
@@ -621,10 +691,28 @@ class KnowledgeService:
                         )
             except asyncio.CancelledError:
                 logger.info("Directory ingest %s cancelled", parent_handle.op_id)
-            except Exception:
+                self._ensure_terminal(parent_handle.op_id, OperationStatus.CANCELLED)
+            except Exception as exc:
                 logger.exception("Directory ingest %s failed", parent_handle.op_id)
+                self._ensure_terminal(
+                    parent_handle.op_id,
+                    OperationStatus.FAILED,
+                    error_message=f"Directory ingest failed unexpectedly ({type(exc).__name__}).",
+                )
 
         task = asyncio.create_task(_run_dir())
+
+        def _on_dir_done(done_task: asyncio.Task[None]) -> None:
+            if done_task.cancelled():
+                self._ensure_terminal(parent_handle.op_id, OperationStatus.CANCELLED)
+            elif (exc := done_task.exception()) is not None:
+                self._ensure_terminal(
+                    parent_handle.op_id,
+                    OperationStatus.FAILED,
+                    error_message=f"Directory ingest failed unexpectedly ({type(exc).__name__}).",
+                )
+
+        task.add_done_callback(_on_dir_done)
         self._track_task(task)
         return parent_handle
 
@@ -1169,152 +1257,153 @@ class KnowledgeService:
         purged_retracted = 0
 
         for ws in workspaces:
-            manifests_by_key: dict[str, DocumentManifest] = {}
-            idx = await self._run_in_executor(
-                self._executor,
-                partial(
-                    self.document_store.rebuild_index,
-                    ws,
-                    max_workers=reconcile_concurrency,
-                    manifests_out=manifests_by_key,
-                ),
-            )
-            if not idx.documents:
-                continue
-
-            collection_exists = bool(
-                await self._run_in_executor(
+            with bind_workspace_context(ws):
+                manifests_by_key: dict[str, DocumentManifest] = {}
+                idx = await self._run_in_executor(
                     self._executor,
-                    self.vector_store.collection_exists,
-                    ws,
+                    partial(
+                        self.document_store.rebuild_index,
+                        ws,
+                        max_workers=reconcile_concurrency,
+                        manifests_out=manifests_by_key,
+                    ),
                 )
-            )
-            semaphore = asyncio.Semaphore(reconcile_concurrency)
+                if not idx.documents:
+                    continue
 
-            async def _reconcile_entry(
-                entry_doc_key: str,
-                *,
-                ws_id: str = ws,
-                cached_manifests: dict[str, DocumentManifest] = manifests_by_key,
-                has_collection: bool = collection_exists,
-                sem: asyncio.Semaphore = semaphore,
-            ) -> tuple[int, int, int, int]:
-                manifest = cached_manifests.get(entry_doc_key)
-                if manifest is None:
-                    async with sem:
-                        manifest = await self._run_in_executor(
-                            self._executor,
-                            self.document_store.get_manifest,
-                            ws_id,
-                            entry_doc_key,
-                        )
-                if manifest is None:
-                    return (0, 0, 0, 0)
+                collection_exists = bool(
+                    await self._run_in_executor(
+                        self._executor,
+                        self.vector_store.collection_exists,
+                        ws,
+                    )
+                )
+                semaphore = asyncio.Semaphore(reconcile_concurrency)
 
-                # In-flight guard: skip documents currently undergoing active processing
-                if self._gate.is_active(ws_id, manifest.doc_id):
-                    return (0, 0, 1, 0)
-
-                if manifest.state == DocumentState.STORED:
-                    async with self._gate.admit(ws_id, manifest.doc_id):
-                        await self._run_in_executor(
-                            self._executor,
-                            partial(
-                                self._pipeline.reindex,
-                                ws_id,
-                                manifest.doc_id,
-                                actor=actor,
-                            ),
-                        )
-                    return (1, 0, 0, 0)
-
-                if manifest.state == DocumentState.ACTIVE:
-                    if manifest.active_version is not None:
-                        needs_repair = False
+                async def _reconcile_entry(
+                    entry_doc_key: str,
+                    *,
+                    ws_id: str = ws,
+                    cached_manifests: dict[str, DocumentManifest] = manifests_by_key,
+                    has_collection: bool = collection_exists,
+                    sem: asyncio.Semaphore = semaphore,
+                ) -> tuple[int, int, int, int]:
+                    manifest = cached_manifests.get(entry_doc_key)
+                    if manifest is None:
                         async with sem:
-                            meta = await self._run_in_executor(
+                            manifest = await self._run_in_executor(
                                 self._executor,
-                                self.document_store.get_version_metadata,
+                                self.document_store.get_manifest,
                                 ws_id,
                                 entry_doc_key,
-                                manifest.active_version,
                             )
-                            if meta is not None and meta.chunk_count is not None:
-                                if not has_collection:
-                                    pt_count = 0
-                                else:
-                                    pt_count = await self._run_in_executor(
-                                        self._executor,
-                                        partial(
-                                            self.vector_store.count_points,
-                                            ws_id,
-                                            doc_id=manifest.doc_id,
-                                            content_sha256=manifest.active_sha256,
-                                        ),
-                                    )
-                                if pt_count != meta.chunk_count:
-                                    needs_repair = True
-                                elif has_collection and manifest.active_sha256 is not None:
-                                    total_pt_count = await self._run_in_executor(
-                                        self._executor,
-                                        partial(
-                                            self.vector_store.count_points,
-                                            ws_id,
-                                            doc_id=manifest.doc_id,
-                                            include_staging=True,
-                                        ),
-                                    )
-                                    if total_pt_count > pt_count:
-                                        await self._run_in_executor(
-                                            self._executor,
-                                            self.vector_store.delete_stale_chunks,
-                                            ws_id,
-                                            manifest.doc_id,
-                                            manifest.active_sha256,
-                                        )
-                        if needs_repair:
-                            async with self._gate.admit(ws_id, manifest.doc_id):
-                                await self._run_in_executor(
-                                    self._executor,
-                                    partial(
-                                        self._pipeline.reindex,
-                                        ws_id,
-                                        manifest.doc_id,
-                                        actor=actor,
-                                    ),
-                                )
-                            return (0, 1, 0, 0)
-                    return (0, 0, 0, 0)
+                    if manifest is None:
+                        return (0, 0, 0, 0)
 
-                if manifest.state == DocumentState.RETRACTED and has_collection:
-                    async with sem:
-                        pt_count = await self._run_in_executor(
-                            self._executor,
-                            partial(
-                                self.vector_store.count_points,
-                                ws_id,
-                                doc_id=manifest.doc_id,
-                                include_staging=True,
-                            ),
-                        )
-                        if pt_count > 0:
+                    # In-flight guard: skip documents currently undergoing active processing
+                    if self._gate.is_active(ws_id, manifest.doc_id):
+                        return (0, 0, 1, 0)
+
+                    if manifest.state == DocumentState.STORED:
+                        async with self._gate.admit(ws_id, manifest.doc_id):
                             await self._run_in_executor(
                                 self._executor,
-                                self.vector_store.delete_document_chunks,
-                                ws_id,
-                                manifest.doc_id,
+                                partial(
+                                    self._pipeline.reindex,
+                                    ws_id,
+                                    manifest.doc_id,
+                                    actor=actor,
+                                ),
                             )
-                            return (0, 0, 0, 1)
+                        return (1, 0, 0, 0)
 
-                return (0, 0, 0, 0)
+                    if manifest.state == DocumentState.ACTIVE:
+                        if manifest.active_version is not None:
+                            needs_repair = False
+                            async with sem:
+                                meta = await self._run_in_executor(
+                                    self._executor,
+                                    self.document_store.get_version_metadata,
+                                    ws_id,
+                                    entry_doc_key,
+                                    manifest.active_version,
+                                )
+                                if meta is not None and meta.chunk_count is not None:
+                                    if not has_collection:
+                                        pt_count = 0
+                                    else:
+                                        pt_count = await self._run_in_executor(
+                                            self._executor,
+                                            partial(
+                                                self.vector_store.count_points,
+                                                ws_id,
+                                                doc_id=manifest.doc_id,
+                                                content_sha256=manifest.active_sha256,
+                                            ),
+                                        )
+                                    if pt_count != meta.chunk_count:
+                                        needs_repair = True
+                                    elif has_collection and manifest.active_sha256 is not None:
+                                        total_pt_count = await self._run_in_executor(
+                                            self._executor,
+                                            partial(
+                                                self.vector_store.count_points,
+                                                ws_id,
+                                                doc_id=manifest.doc_id,
+                                                include_staging=True,
+                                            ),
+                                        )
+                                        if total_pt_count > pt_count:
+                                            await self._run_in_executor(
+                                                self._executor,
+                                                self.vector_store.delete_stale_chunks,
+                                                ws_id,
+                                                manifest.doc_id,
+                                                manifest.active_sha256,
+                                            )
+                            if needs_repair:
+                                async with self._gate.admit(ws_id, manifest.doc_id):
+                                    await self._run_in_executor(
+                                        self._executor,
+                                        partial(
+                                            self._pipeline.reindex,
+                                            ws_id,
+                                            manifest.doc_id,
+                                            actor=actor,
+                                        ),
+                                    )
+                                return (0, 1, 0, 0)
+                        return (0, 0, 0, 0)
 
-            documents_checked += len(idx.documents)
-            results = await asyncio.gather(*(_reconcile_entry(entry.doc_key) for entry in idx.documents))
-            for resumed, repaired, skipped, purged in results:
-                resumed_stored += resumed
-                repaired_active += repaired
-                skipped_in_flight += skipped
-                purged_retracted += purged
+                    if manifest.state == DocumentState.RETRACTED and has_collection:
+                        async with sem:
+                            pt_count = await self._run_in_executor(
+                                self._executor,
+                                partial(
+                                    self.vector_store.count_points,
+                                    ws_id,
+                                    doc_id=manifest.doc_id,
+                                    include_staging=True,
+                                ),
+                            )
+                            if pt_count > 0:
+                                await self._run_in_executor(
+                                    self._executor,
+                                    self.vector_store.delete_document_chunks,
+                                    ws_id,
+                                    manifest.doc_id,
+                                )
+                                return (0, 0, 0, 1)
+
+                    return (0, 0, 0, 0)
+
+                documents_checked += len(idx.documents)
+                results = await asyncio.gather(*(_reconcile_entry(entry.doc_key) for entry in idx.documents))
+                for resumed, repaired, skipped, purged in results:
+                    resumed_stored += resumed
+                    repaired_active += repaired
+                    skipped_in_flight += skipped
+                    purged_retracted += purged
 
         summary = {
             "workspaces": workspaces,

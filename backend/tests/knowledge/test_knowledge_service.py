@@ -1240,3 +1240,134 @@ async def test_default_knowledge_service_uses_shared_index_cache_and_invalidates
     finally:
         reset_shared_index_cache()
         reset_shared_document_store()
+
+
+@pytest.mark.asyncio
+async def test_schedule_document_operation_emits_terminal_and_unblocks_sse_on_failure_and_cancel() -> None:
+    """Failing or cancelling _schedule_document_operation records a terminal event and unblocks SSE."""
+    import json
+    from typing import Any
+
+    from services.knowledge.operations import stream_operation_events
+
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    service = KnowledgeService(pipeline=mock_pipeline, max_workers=2)
+    try:
+        # 1. Worker raises unexpectedly without calling report_terminal
+        def failing_worker(_doc_id: str, _reporter: Any) -> None:
+            raise RuntimeError("unexpected worker crash")
+
+        fail_handle = service._schedule_document_operation(
+            kind=OperationKind.INDEX,
+            workspace_id="ws-term",
+            doc_id="fail.md",
+            operation_label="Index operation",
+            worker=failing_worker,
+        )
+
+        fail_chunks: list[str] = []
+
+        async def _consume(op_id: str, out: list[str]) -> None:
+            async for chunk in stream_operation_events(service.operations, op_id):
+                out.append(chunk)
+
+        await asyncio.wait_for(_consume(fail_handle.op_id, fail_chunks), timeout=2.0)
+        fail_events = [json.loads(c.removeprefix("data: ").strip()) for c in fail_chunks if c.startswith("data: ")]
+        assert fail_events[-1]["status"] == OperationStatus.FAILED.value
+        assert fail_events[-1]["error"]["code"] == "INTERNAL"
+        assert service.operations.is_terminal(fail_handle.op_id)
+
+        # 2. Operation cancelled while waiting on admission gate
+        gate_entered = asyncio.Event()
+        release_gate = asyncio.Event()
+
+        async def _hold_doc() -> None:
+            async with service._gate.admit("ws-term", "cancel.md"):
+                gate_entered.set()
+                await release_gate.wait()
+
+        holder = asyncio.create_task(_hold_doc())
+        await asyncio.wait_for(gate_entered.wait(), timeout=2.0)
+
+        cancel_handle = service._schedule_document_operation(
+            kind=OperationKind.INDEX,
+            workspace_id="ws-term",
+            doc_id="cancel.md",
+            operation_label="Index operation",
+            worker=lambda _d, _r: None,
+        )
+        # Cancel the scheduled background task while blocked in gate.admit
+        bg_tasks = list(service._background_tasks)
+        for t in bg_tasks:
+            t.cancel()
+
+        cancel_chunks: list[str] = []
+        await asyncio.wait_for(_consume(cancel_handle.op_id, cancel_chunks), timeout=2.0)
+        cancel_events = [json.loads(c.removeprefix("data: ").strip()) for c in cancel_chunks if c.startswith("data: ")]
+        assert cancel_events[-1]["status"] == OperationStatus.CANCELLED.value
+        assert service.operations.is_terminal(cancel_handle.op_id)
+
+        release_gate.set()
+        await holder
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_ingest_directory_and_child_emit_terminal_on_failure_and_cancel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Directory ingestion and child tasks emit terminal events on failure and cancellation."""
+    import json
+
+    from services.knowledge.operations import stream_operation_events
+
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_dir = tmp_path / "ws-dir-term" / "docs"
+    ws_dir.mkdir(parents=True)
+    (ws_dir / "a.md").write_text("# A", encoding="utf-8")
+
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+    mock_pipeline.ingest.side_effect = RuntimeError("child crash without report_terminal")
+
+    service = KnowledgeService(pipeline=mock_pipeline, max_workers=2)
+    try:
+        parent_handle = await service.ingest_directory("ws-dir-term", ws_dir)
+        chunks: list[str] = []
+
+        async def _consume(op_id: str, out: list[str]) -> None:
+            async for chunk in stream_operation_events(service.operations, op_id):
+                out.append(chunk)
+
+        await asyncio.wait_for(_consume(parent_handle.op_id, chunks), timeout=2.0)
+        events = [json.loads(c.removeprefix("data: ").strip()) for c in chunks if c.startswith("data: ")]
+        assert events[-1]["status"] == OperationStatus.FAILED.value
+
+        # Verify child operation also reached terminal FAILED state
+        child_ops = [ev for ev in service.operations._operations.values() if ev.parent_id == parent_handle.op_id]
+        assert len(child_ops) == 1
+        assert child_ops[0].status == OperationStatus.FAILED
+
+        # Verify parent admission failure emits FAILED and unblocks SSE
+        monkeypatch.setattr(
+            service._gate,
+            "admit_directory",
+            MagicMock(side_effect=RuntimeError("admission boom")),
+        )
+        fail_parent = await service.ingest_directory("ws-dir-term", ws_dir)
+        fail_chunks: list[str] = []
+        await asyncio.wait_for(_consume(fail_parent.op_id, fail_chunks), timeout=2.0)
+        fail_events = [json.loads(c.removeprefix("data: ").strip()) for c in fail_chunks if c.startswith("data: ")]
+        assert fail_events[-1]["status"] == OperationStatus.FAILED.value
+    finally:
+        await service.close()
