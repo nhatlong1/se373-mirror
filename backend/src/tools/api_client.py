@@ -375,8 +375,9 @@ class BusinessApiClient:
         ) -> tuple[ApiResponse, dict[str, Any]]:
             result = _finalize(_failure(error_code, message, exc, attempt), obs)
             log_extra = {
+                "workspace_id": resolved_workspace_id,
                 "http_method": method_upper,
-                "http_path": path,
+                "http_path": clean_path,
                 "error_code": result.error_code,
                 "attempts": attempt,
                 "latency_ms": result.latency_ms,
@@ -407,7 +408,7 @@ class BusinessApiClient:
                         logger.warning(
                             "Business API request blocked by URL guard: method=%s path=%s error=%s latency_ms=%.1f",
                             method_upper,
-                            path,
+                            clean_path,
                             type(exc).__name__,
                             result.latency_ms,
                             extra=log_extra,
@@ -422,8 +423,17 @@ class BusinessApiClient:
                                 attempt,
                                 self.max_retries + 1,
                                 method_upper,
-                                path,
+                                clean_path,
                                 type(exc).__name__,
+                                extra={
+                                    "workspace_id": resolved_workspace_id,
+                                    "http_method": method_upper,
+                                    "http_path": clean_path,
+                                    "attempt": attempt,
+                                    "max_attempts": self.max_retries + 1,
+                                    "error_type": type(exc).__name__,
+                                    "retry_reason": spec.retry_label,
+                                },
                             )
                             self._wait(attempt)
                             continue
@@ -439,7 +449,7 @@ class BusinessApiClient:
                             spec.terminal_label,
                             attempt,
                             method_upper,
-                            path,
+                            clean_path,
                             result.latency_ms,
                             type(exc).__name__,
                             extra=log_extra,
@@ -453,15 +463,34 @@ class BusinessApiClient:
                             attempt,
                             self.max_retries + 1,
                             method_upper,
-                            path,
+                            clean_path,
+                            extra={
+                                "workspace_id": resolved_workspace_id,
+                                "http_method": method_upper,
+                                "http_path": clean_path,
+                                "status_code": resp.status_code,
+                                "attempt": attempt,
+                                "max_attempts": self.max_retries + 1,
+                                "retry_reason": "retryable_http_status",
+                            },
                         )
                         self._wait(attempt)
                         continue
 
-                    result = _finalize(_parse(resp, attempt), obs)
+                    result = _finalize(
+                        _parse(
+                            resp,
+                            attempt,
+                            method=method_upper,
+                            clean_path=clean_path,
+                            workspace_id=resolved_workspace_id,
+                        ),
+                        obs,
+                    )
                     log_extra = {
+                        "workspace_id": resolved_workspace_id,
                         "http_method": method_upper,
-                        "http_path": path,
+                        "http_path": clean_path,
                         "status_code": resp.status_code,
                         "error_code": result.error_code,
                         "attempts": attempt,
@@ -471,7 +500,7 @@ class BusinessApiClient:
                         logger.info(
                             "Business API %s %s -> HTTP %d (attempts=%d latency_ms=%.1f)",
                             method_upper,
-                            path,
+                            clean_path,
                             resp.status_code,
                             attempt,
                             result.latency_ms,
@@ -483,7 +512,7 @@ class BusinessApiClient:
                             resp.status_code,
                             attempt,
                             method_upper,
-                            path,
+                            clean_path,
                             result.latency_ms,
                             extra=log_extra,
                         )
@@ -491,7 +520,7 @@ class BusinessApiClient:
                         logger.warning(
                             "Business API %s %s -> HTTP %d error_code=%s (attempts=%d latency_ms=%.1f)",
                             method_upper,
-                            path,
+                            clean_path,
                             resp.status_code,
                             result.error_code,
                             attempt,
@@ -594,8 +623,9 @@ class BusinessApiClient:
         ) -> tuple[ApiResponse, dict[str, Any]]:
             result = _finalize(_failure(error_code, message, exc, attempt), obs)
             log_extra = {
+                "workspace_id": resolved_workspace_id,
                 "http_method": method_upper,
-                "http_path": path,
+                "http_path": clean_path,
                 "error_code": result.error_code,
                 "attempts": attempt,
                 "latency_ms": result.latency_ms,
@@ -626,7 +656,7 @@ class BusinessApiClient:
                         logger.warning(
                             "Business API request blocked by URL guard: method=%s path=%s error=%s latency_ms=%.1f",
                             method_upper,
-                            path,
+                            clean_path,
                             type(exc).__name__,
                             result.latency_ms,
                             extra=log_extra,
@@ -641,8 +671,17 @@ class BusinessApiClient:
                                 attempt,
                                 self.max_retries + 1,
                                 method_upper,
-                                path,
+                                clean_path,
                                 type(exc).__name__,
+                                extra={
+                                    "workspace_id": resolved_workspace_id,
+                                    "http_method": method_upper,
+                                    "http_path": clean_path,
+                                    "attempt": attempt,
+                                    "max_attempts": self.max_retries + 1,
+                                    "error_type": type(exc).__name__,
+                                    "retry_reason": spec.retry_label,
+                                },
                             )
                             await self._await_backoff(attempt)
                             continue
@@ -658,7 +697,7 @@ class BusinessApiClient:
                             spec.terminal_label,
                             attempt,
                             method_upper,
-                            path,
+                            clean_path,
                             result.latency_ms,
                             type(exc).__name__,
                             extra=log_extra,
@@ -672,15 +711,34 @@ class BusinessApiClient:
                             attempt,
                             self.max_retries + 1,
                             method_upper,
-                            path,
+                            clean_path,
+                            extra={
+                                "workspace_id": resolved_workspace_id,
+                                "http_method": method_upper,
+                                "http_path": clean_path,
+                                "status_code": resp.status_code,
+                                "attempt": attempt,
+                                "max_attempts": self.max_retries + 1,
+                                "retry_reason": "retryable_http_status",
+                            },
                         )
                         await self._await_backoff(attempt)
                         continue
 
-                    result = _finalize(_parse(resp, attempt), obs)
+                    result = _finalize(
+                        _parse(
+                            resp,
+                            attempt,
+                            method=method_upper,
+                            clean_path=clean_path,
+                            workspace_id=resolved_workspace_id,
+                        ),
+                        obs,
+                    )
                     log_extra = {
+                        "workspace_id": resolved_workspace_id,
                         "http_method": method_upper,
-                        "http_path": path,
+                        "http_path": clean_path,
                         "status_code": resp.status_code,
                         "error_code": result.error_code,
                         "attempts": attempt,
@@ -690,7 +748,7 @@ class BusinessApiClient:
                         logger.info(
                             "Business API %s %s -> HTTP %d (attempts=%d latency_ms=%.1f)",
                             method_upper,
-                            path,
+                            clean_path,
                             resp.status_code,
                             attempt,
                             result.latency_ms,
@@ -702,7 +760,7 @@ class BusinessApiClient:
                             resp.status_code,
                             attempt,
                             method_upper,
-                            path,
+                            clean_path,
                             result.latency_ms,
                             extra=log_extra,
                         )
@@ -710,7 +768,7 @@ class BusinessApiClient:
                         logger.warning(
                             "Business API %s %s -> HTTP %d error_code=%s (attempts=%d latency_ms=%.1f)",
                             method_upper,
-                            path,
+                            clean_path,
                             resp.status_code,
                             result.error_code,
                             attempt,
@@ -766,11 +824,43 @@ def _failure(code: str, message: str, exc: Exception, attempts: int) -> ApiRespo
     )
 
 
-def _parse(resp: httpx.Response, attempts: int) -> ApiResponse:
+def _parse(
+    resp: httpx.Response,
+    attempts: int,
+    *,
+    method: str | None = None,
+    clean_path: str | None = None,
+    workspace_id: str | None = None,
+) -> ApiResponse:
     try:
         body = resp.json()
     except ValueError:
         body = None
+        if resp.is_success and not (resp.status_code == 204 and not resp.content):
+            req = getattr(resp, "_request", None)
+            resolved_ws = workspace_id or workspace_id_var.get()
+            resolved_method = method or (req.method if req is not None else None)
+            resolved_path = clean_path or (req.url.path if req is not None else None)
+            content_type = resp.headers.get("content-type")
+            body_length = len(resp.content)
+            logger.warning(
+                "Business API returned non-JSON 2xx response: "
+                "method=%s path=%s status=%d content_type=%s body_length=%d",
+                resolved_method or "-",
+                resolved_path or "-",
+                resp.status_code,
+                content_type or "-",
+                body_length,
+                extra={
+                    "workspace_id": resolved_ws,
+                    "http_method": resolved_method,
+                    "http_path": resolved_path,
+                    "status_code": resp.status_code,
+                    "attempts": attempts,
+                    "content_type": content_type,
+                    "body_length": body_length,
+                },
+            )
     if resp.is_success:
         return ApiResponse(ok=True, status_code=resp.status_code, data=body, attempts=attempts)
     code, message, details = _error_fields(resp.status_code, body)

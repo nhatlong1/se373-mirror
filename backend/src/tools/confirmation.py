@@ -46,6 +46,7 @@ from memory.sanitizer import sanitize_text
 from memory.thread import build_write_gate_thread_id
 from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import propagate_config
+from observability.storage_telemetry import sqlite_operation_span
 from security.sealed import SealBroken, seal, unseal
 from tools.result import ToolResult, ToolStatus, tool_result
 from utils.pii_mask import mask_args, mask_text
@@ -346,42 +347,71 @@ class PendingActionStore:
             self._db.close()
 
     def save(self, action: PendingAction) -> None:
-        with self._lock, self._db:
-            self._db.execute(
-                "INSERT OR REPLACE INTO pending_actions VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    action.action_id,
-                    action.workspace_id,
-                    action.conversation_id,
-                    action.proposed_at.isoformat(),
-                    action.status,
-                    action.model_dump_json(),
-                ),
-            )
+        with sqlite_operation_span(
+            "pending_actions",
+            "save",
+            workspace_id=action.workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            with self._lock, self._db:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO pending_actions VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        action.action_id,
+                        action.workspace_id,
+                        action.conversation_id,
+                        action.proposed_at.isoformat(),
+                        action.status,
+                        action.model_dump_json(),
+                    ),
+                )
+            telemetry.set_output(action_id=action.action_id, status=action.status)
 
     def transition(self, action: PendingAction, expected: ActionStatus) -> bool:
         """Save only if the current status is `expected`. Returns True for exactly ONE caller.
 
         This is an atomic SQLite operation, so it holds even when two processes race.
         """
-        with self._lock, self._db:
-            changed = self._db.execute(
-                "UPDATE pending_actions SET status = ?, body = ? WHERE action_id = ? AND status = ?",
-                (
-                    action.status,
-                    action.model_dump_json(),
-                    action.action_id,
-                    expected,
-                ),
-            ).rowcount
-        return changed == 1
+        with sqlite_operation_span(
+            "pending_actions",
+            "transition",
+            workspace_id=action.workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            with self._lock, self._db:
+                changed = self._db.execute(
+                    "UPDATE pending_actions SET status = ?, body = ? WHERE action_id = ? AND status = ?",
+                    (
+                        action.status,
+                        action.model_dump_json(),
+                        action.action_id,
+                        expected,
+                    ),
+                ).rowcount
+            transitioned = changed == 1
+            telemetry.set_output(
+                action_id=action.action_id,
+                expected_status=expected,
+                target_status=action.status,
+                transitioned=transitioned,
+            )
+            return transitioned
 
     def get(self, action_id: str) -> PendingAction | None:
-        with self._lock:
-            row = self._db.execute("SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)).fetchone()
-        return PendingAction.model_validate_json(row[0]) if row else None
+        with sqlite_operation_span(
+            "pending_actions",
+            "get",
+            op_logger=logger,
+        ) as telemetry:
+            with self._lock:
+                row = self._db.execute("SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)).fetchone()
+            action = PendingAction.model_validate_json(row[0]) if row else None
+            if action is not None and not telemetry.workspace_id:
+                telemetry.workspace_id = action.workspace_id
+            telemetry.set_output(action_id=action_id, found=action is not None)
+            return action
 
-    def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
+    def _fetch_history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
         with self._lock:
             rows = self._db.execute(
                 "SELECT body FROM pending_actions WHERE workspace_id = ? AND conversation_id = ?"
@@ -390,9 +420,28 @@ class PendingActionStore:
             ).fetchall()
         return [PendingAction.model_validate_json(body) for (body,) in rows]
 
+    def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
+        with sqlite_operation_span(
+            "pending_actions",
+            "history",
+            workspace_id=workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            actions = self._fetch_history(workspace_id, conversation_id)
+            telemetry.set_output(count=len(actions))
+            return actions
+
     def latest(self, workspace_id: str, conversation_id: str) -> PendingAction | None:
-        actions = self.history(workspace_id, conversation_id)
-        return actions[-1] if actions else None
+        with sqlite_operation_span(
+            "pending_actions",
+            "latest",
+            workspace_id=workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            actions = self._fetch_history(workspace_id, conversation_id)
+            latest_action = actions[-1] if actions else None
+            telemetry.set_output(found=latest_action is not None, count=len(actions))
+            return latest_action
 
 
 def new_action_id() -> str:

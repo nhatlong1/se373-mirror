@@ -40,6 +40,12 @@ from observability.storage import (
     prune_workspace_traces,
     save_run_trace,
 )
+from observability.storage_telemetry import (
+    SqliteOperationTelemetry,
+    is_sqlite_lock_error,
+    log_sqlite_retry,
+    sqlite_operation_span,
+)
 from observability.trace_writer import (
     flush_trace_writer,
     shutdown_trace_writer,
@@ -58,6 +64,7 @@ __all__ = [
     "HelpdeskTraceCallbackHandler",
     "ProbeResult",
     "ReadinessProbeRegistry",
+    "SqliteOperationTelemetry",
     "TraceStatus",
     "build_default_readiness_registry",
     "calculate_cost",
@@ -73,8 +80,10 @@ __all__ = [
     "get_trace_handler",
     "get_workspace_traces",
     "is_langfuse_configured",
+    "is_sqlite_lock_error",
     "iter_workspace_traces_jsonl",
     "load_pricing_overrides",
+    "log_sqlite_retry",
     "make_external_trace_masker",
     "mask_sensitive_data",
     "needs_langfuse_recovery",
@@ -89,6 +98,7 @@ __all__ = [
     "save_run_trace",
     "set_langfuse_auth_verified",
     "shutdown_trace_writer",
+    "sqlite_operation_span",
     "submit_trace_task",
     "sync_trace_writes",
     "verify_langfuse_auth",

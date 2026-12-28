@@ -32,6 +32,7 @@ from typing import Any
 
 from core.config import load_agent_config
 from memory.config import get_checkpoint_base_dir
+from observability.storage_telemetry import is_sqlite_lock_error, sqlite_operation_span
 from schemas.customer_profile import (
     DEFAULT_PROFILE_RETENTION_DAYS,
     FORBIDDEN_SENSITIVE_KEYS,
@@ -184,37 +185,61 @@ class CustomerProfileStore:
                 conn.execute("PRAGMA synchronous=NORMAL;")
             conn.executescript(CUSTOMER_PROFILES_SCHEMA)
 
-        self._execute_with_retry(_init)
+        self._execute_with_retry(_init, op_name="ensure_schema", emit_span=False)
 
-    def _execute_with_retry(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
+    def _execute_with_retry(
+        self,
+        operation: Callable[[sqlite3.Connection], Any],
+        *,
+        op_name: str | None = None,
+        workspace_id: str | None = None,
+        emit_span: bool = True,
+    ) -> Any:
+        resolved_op = op_name or getattr(operation, "__name__", "execute")
         attempts = 0
         last_error: Exception | None = None
 
-        while attempts <= self.max_retries:
-            try:
-                if self._in_memory:
-                    with self._lock:
+        with sqlite_operation_span(
+            "customer_profile",
+            resolved_op,
+            workspace_id=workspace_id,
+            metadata={"max_retries": self.max_retries},
+            op_logger=logger,
+            emit_span=emit_span,
+        ) as telemetry:
+            while attempts <= self.max_retries:
+                telemetry.attempts = attempts + 1
+                try:
+                    if self._in_memory:
+                        with self._lock:
+                            conn = self._get_connection()
+                            with conn:
+                                return operation(conn)
+                    else:
                         conn = self._get_connection()
                         with conn:
                             return operation(conn)
-                else:
-                    conn = self._get_connection()
-                    with conn:
-                        return operation(conn)
-            except sqlite3.OperationalError as exc:
-                last_error = exc
-                msg = str(exc).lower()
-                if "locked" in msg or "busy" in msg:
-                    attempts += 1
-                    if attempts <= self.max_retries:
-                        self._sleep(self.backoff_seconds * (2 ** (attempts - 1)))
-                        continue
-                    break
-                raise
+                except sqlite3.OperationalError as exc:
+                    last_error = exc
+                    if is_sqlite_lock_error(exc):
+                        attempts += 1
+                        if attempts <= self.max_retries:
+                            backoff = self.backoff_seconds * (2 ** (attempts - 1))
+                            telemetry.record_retry(
+                                attempt=attempts,
+                                max_retries=self.max_retries,
+                                backoff_seconds=backoff,
+                                exc=exc,
+                                op_logger=logger,
+                            )
+                            self._sleep(backoff)
+                            continue
+                        break
+                    raise
 
-        raise CustomerProfileStoreUnavailable(
-            f"Customer profiles database unavailable after {self.max_retries} retries"
-        ) from last_error
+            raise CustomerProfileStoreUnavailable(
+                f"Customer profiles database unavailable after {self.max_retries} retries"
+            ) from last_error
 
     def get_profile(
         self,
@@ -243,7 +268,7 @@ class CustomerProfileStore:
             )
             return cursor.fetchone()
 
-        row = self._execute_with_retry(_fetch)
+        row = self._execute_with_retry(_fetch, op_name="get_profile", workspace_id=clean_ws)
         if not row:
             return None
 
@@ -326,7 +351,7 @@ class CustomerProfileStore:
                 ),
             )
 
-        self._execute_with_retry(_upsert)
+        self._execute_with_retry(_upsert, op_name="save_profile", workspace_id=workspace_id)
 
         log_profile_audit_event(
             workspace_id=workspace_id,
@@ -378,7 +403,7 @@ class CustomerProfileStore:
             )
             return cursor.rowcount
 
-        rowcount = self._execute_with_retry(_delete)
+        rowcount = self._execute_with_retry(_delete, op_name="delete_profile", workspace_id=clean_ws)
         deleted = rowcount > 0
 
         # Always log audit event for requested or automated deletions (BizCare §3.7.a, §3.7.b gạch 5)
@@ -420,7 +445,11 @@ class CustomerProfileStore:
                 )
             return cursor.fetchall()
 
-        expired_rows = self._execute_with_retry(_find_expired)
+        expired_rows = self._execute_with_retry(
+            _find_expired,
+            op_name="cleanup_expired_profiles",
+            workspace_id=workspace_id.strip() if workspace_id else None,
+        )
         purged: list[str] = []
 
         for row in expired_rows:
