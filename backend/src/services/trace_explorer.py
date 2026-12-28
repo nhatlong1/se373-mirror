@@ -97,6 +97,17 @@ def _load_langfuse_config(workspace_id: str | None = None) -> AgentConfig | None
             return None
 
 
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def is_valid_langfuse_trace_id(value: Any) -> bool:
+    """Return True when ``value`` is a valid 32-character hexadecimal Langfuse trace ID."""
+    if not isinstance(value, str):
+        return False
+    candidate = value.strip()
+    return len(candidate) == 32 and all(ch in _HEX_CHARS for ch in candidate)
+
+
 def build_langfuse_trace_url(
     langfuse_trace_id: str | None,
     *,
@@ -107,7 +118,7 @@ def build_langfuse_trace_url(
     if not isinstance(langfuse_trace_id, str):
         return None
     trace_id = langfuse_trace_id.strip()
-    if not trace_id:
+    if not is_valid_langfuse_trace_id(trace_id):
         return None
     cfg = config if config is not None else _load_langfuse_config(workspace_id)
     if cfg is None or not cfg.langfuse_enabled:

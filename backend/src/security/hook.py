@@ -16,6 +16,7 @@ from security.constants import (
     REDACTED_CARD,
     REDACTED_CCCD,
     REDACTED_SECRET,
+    STRUCTURED_ID_ALLOWLIST_KEYS,
 )
 from security.pii_mask import (
     _apply_special_patterns,
@@ -29,31 +30,7 @@ PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile", "
 
 # Structured trace identifiers that must never be corrupted into [TÀI KHOẢN]/[CCCD]
 # when sanitizing trace payloads for persistence.
-TRACE_STRUCTURED_ALLOWLIST_KEYS: frozenset[str] = frozenset(
-    {
-        "review_id",
-        "run_id",
-        "workspace_id",
-        "conversation_id",
-        "order_id",
-        "order_code",
-        "booking_id",
-        "booking_code",
-        "ticket_id",
-        "action_id",
-        "tool_call_id",
-        "proposed_run_id",
-        "decided_run_id",
-        "doc_id",
-        "slot_id",
-        "branch_id",
-        "location_id",
-        "service_id",
-        "zone_id",
-        "product_code",
-        "sku",
-    }
-)
+TRACE_STRUCTURED_ALLOWLIST_KEYS: frozenset[str] = STRUCTURED_ID_ALLOWLIST_KEYS
 
 _logger = logging.getLogger(__name__)
 

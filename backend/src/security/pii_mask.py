@@ -35,6 +35,7 @@ from security.constants import (
     REDACTED_SECRET,
     SENSITIVE_DICT_KEYS,
     STRICT_AUDIT_PATTERNS,
+    STRUCTURED_ID_ALLOWLIST_KEYS,
 )
 from utils.pii_mask import (
     _API_KEY_EXPLICIT_RE,
@@ -70,37 +71,16 @@ _LEGACY_PLACEHOLDER_MAP: tuple[tuple[str, str], ...] = (
 
 # Structured business / workflow / observability keys that carry machine metadata, KB identifiers,
 # slot timestamps, branch codes, or prices rather than customer PII.
-_STRUCTURED_ALLOWLIST_KEYS = frozenset(
+_STRUCTURED_ALLOWLIST_KEYS: frozenset[str] = STRUCTURED_ID_ALLOWLIST_KEYS | frozenset(
     {
         # Verified business entities & identifiers
         "customer_name",
         "customer",
-        "order_id",
-        "order_code",
-        "booking_id",
-        "booking_code",
-        "ticket_id",
         "id",
-        "tool_call_id",
-        "run_id",
-        "conversation_id",
-        "workspace_id",
-        "action_id",
-        "review_id",
-        "proposed_run_id",
-        "decided_run_id",
-        "location_id",
-        "branch_id",
         "branch",
-        "service_id",
         "service_label",
-        "slot_id",
-        "zone_id",
         "code",
-        "sku",
-        "product_code",
         # KB / RAG metadata (doc_id, source_url, section must never be scanned by PII-Tracer)
-        "doc_id",
         "source_url",
         "section",
         "version",
@@ -613,13 +593,18 @@ def mask_sensitive_payload(
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            # Structured trace identifiers (review_id, run_id, workspace_id, order codes, etc.)
+            # Secret keys always take precedence over any structured allowlist.
+            if key_lower in SENSITIVE_DICT_KEYS:
+                redacted = _mask_dict_value_by_key(key_lower, v)
+                if redacted is not None:
+                    cleaned[k] = redacted
+                    continue
+            # Structured trace identifiers (langfuse_trace_id, review_id, run_id, workspace_id, order codes, etc.)
             # must stay intact without CCCD/card digit heuristics corrupting them into [TÀI KHOẢN].
             if (
-                preserve_structured_keys
-                and key_lower in preserve_structured_keys
-                and not isinstance(v, dict | list | tuple | set | BaseMessage)
-            ):
+                key_lower in STRUCTURED_ID_ALLOWLIST_KEYS
+                or (preserve_structured_keys and key_lower in preserve_structured_keys)
+            ) and not isinstance(v, dict | list | tuple | set | BaseMessage):
                 if isinstance(v, str):
                     sanitized_id = _apply_special_patterns(v)
                     cleaned[k] = normalize_legacy_placeholders(sanitized_id) if normalize_placeholders else sanitized_id
@@ -650,13 +635,17 @@ def mask_sensitive_payload(
                 cleaned_vi = {}
                 for vi_k, vi_v in v.items():
                     vi_k_lower = str(vi_k).lower().strip()
+                    if vi_k_lower in SENSITIVE_DICT_KEYS:
+                        redacted_vi = _mask_dict_value_by_key(vi_k_lower, vi_v)
+                        if redacted_vi is not None:
+                            cleaned_vi[vi_k] = redacted_vi
+                            continue
                     if "phone" in vi_k_lower and vi_k_lower != "phone_masked":
                         cleaned_vi[vi_k] = str(vi_v) if preserve_verified_phone else REDACTED_PHONE
                     elif (
-                        preserve_structured_keys
-                        and vi_k_lower in preserve_structured_keys
-                        and not isinstance(vi_v, dict | list | tuple | set | BaseMessage)
-                    ):
+                        vi_k_lower in STRUCTURED_ID_ALLOWLIST_KEYS
+                        or (preserve_structured_keys and vi_k_lower in preserve_structured_keys)
+                    ) and not isinstance(vi_v, dict | list | tuple | set | BaseMessage):
                         if isinstance(vi_v, str):
                             sanitized_id = _apply_special_patterns(vi_v)
                             cleaned_vi[vi_k] = (
