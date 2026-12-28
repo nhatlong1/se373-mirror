@@ -32,7 +32,7 @@ from enum import StrEnum
 from typing import Any
 
 from core.config import get_settings
-from core.logging import request_id_var, trace_id_var, with_current_context, workspace_id_var
+from core.logging import CorrelationEnvelope, with_current_context
 from security.hook import mask_for_dlq
 from services import messenger
 from services.messenger import EventKind, InboundEvent, OrchestratorFor
@@ -116,12 +116,25 @@ class MessengerJob:
     enqueued_at: str = ""
     request_id: str = ""
     trace_id: str = ""
+    langfuse_trace_id: str = ""
 
     @property
     def partition_key(self) -> str:
         return f"{self.workspace_id}/{self.conversation_id}"
 
+    @property
+    def correlation(self) -> CorrelationEnvelope:
+        return CorrelationEnvelope.from_dict(
+            {
+                "request_id": self.request_id,
+                "workspace_id": self.workspace_id,
+                "trace_id": self.trace_id,
+                "langfuse_trace_id": self.langfuse_trace_id,
+            }
+        )
+
     def to_stream_fields(self) -> dict[str, str]:
+        envelope = self.correlation.to_dict()
         return {
             "job_type": str(self.job_type),
             "workspace_id": self.workspace_id,
@@ -134,8 +147,9 @@ class MessengerJob:
             "review_id": self.review_id,
             "attempt": str(max(1, self.attempt)),
             "enqueued_at": self.enqueued_at or _now_iso(),
-            "request_id": self.request_id,
-            "trace_id": self.trace_id,
+            "request_id": envelope["request_id"],
+            "trace_id": envelope["trace_id"],
+            "langfuse_trace_id": envelope["langfuse_trace_id"],
         }
 
     @classmethod
@@ -149,6 +163,7 @@ class MessengerJob:
             raise ValueError("MessengerJob requires non-empty workspace_id and conversation_id")
         raw_attempt = fields.get("attempt", "1").strip()
         attempt = max(1, int(raw_attempt)) if raw_attempt else 1
+        envelope = CorrelationEnvelope.from_dict(fields)
         return cls(
             job_type=job_type,
             workspace_id=workspace_id,
@@ -161,8 +176,9 @@ class MessengerJob:
             review_id=fields.get("review_id", ""),
             attempt=attempt,
             enqueued_at=fields.get("enqueued_at", ""),
-            request_id=fields.get("request_id", "").strip(),
-            trace_id=fields.get("trace_id", "").strip(),
+            request_id=envelope.request_id or "",
+            trace_id=envelope.trace_id or "",
+            langfuse_trace_id=envelope.langfuse_trace_id or "",
         )
 
     @classmethod
@@ -173,9 +189,14 @@ class MessengerJob:
         *,
         request_id: str | None = None,
         trace_id: str | None = None,
+        langfuse_trace_id: str | None = None,
     ) -> MessengerJob:
-        resolved_request_id = (request_id if request_id is not None else request_id_var.get()) or ""
-        resolved_trace_id = (trace_id if trace_id is not None else trace_id_var.get()) or ""
+        envelope = CorrelationEnvelope.capture(
+            request_id=request_id,
+            workspace_id=workspace_id,
+            trace_id=trace_id,
+            langfuse_trace_id=langfuse_trace_id,
+        )
         return cls(
             job_type=JobType.WEBHOOK_EVENT,
             workspace_id=workspace_id,
@@ -186,8 +207,9 @@ class MessengerJob:
             text=event.text,
             mid=event.mid,
             enqueued_at=_now_iso(),
-            request_id=resolved_request_id,
-            trace_id=resolved_trace_id,
+            request_id=envelope.request_id or "",
+            trace_id=envelope.trace_id or "",
+            langfuse_trace_id=envelope.langfuse_trace_id or "",
         )
 
     @classmethod
@@ -199,17 +221,23 @@ class MessengerJob:
         *,
         request_id: str | None = None,
         trace_id: str | None = None,
+        langfuse_trace_id: str | None = None,
     ) -> MessengerJob:
-        resolved_request_id = (request_id if request_id is not None else request_id_var.get()) or ""
-        resolved_trace_id = (trace_id if trace_id is not None else trace_id_var.get()) or ""
+        envelope = CorrelationEnvelope.capture(
+            request_id=request_id,
+            workspace_id=workspace_id,
+            trace_id=trace_id,
+            langfuse_trace_id=langfuse_trace_id,
+        )
         return cls(
             job_type=JobType.REVIEW_DELIVERY,
             workspace_id=workspace_id,
             conversation_id=session_id,
             review_id=review_id,
             enqueued_at=_now_iso(),
-            request_id=resolved_request_id,
-            trace_id=resolved_trace_id,
+            request_id=envelope.request_id or "",
+            trace_id=envelope.trace_id or "",
+            langfuse_trace_id=envelope.langfuse_trace_id or "",
         )
 
 
@@ -551,6 +579,7 @@ class MessengerJobQueue:
         orchestrator_for: OrchestratorFor | None = None,
         request_id: str | None = None,
         trace_id: str | None = None,
+        langfuse_trace_id: str | None = None,
     ) -> int:
         """Enqueue a batch of accepted Messenger webhook events. Returns count enqueued."""
         if not items:
@@ -561,6 +590,7 @@ class MessengerJobQueue:
                 event,
                 request_id=request_id,
                 trace_id=trace_id,
+                langfuse_trace_id=langfuse_trace_id,
             )
             for workspace_id, event in items
         ]
@@ -575,6 +605,7 @@ class MessengerJobQueue:
         orchestrator_for: OrchestratorFor | None = None,
         request_id: str | None = None,
         trace_id: str | None = None,
+        langfuse_trace_id: str | None = None,
     ) -> bool:
         """Enqueue an async Messenger staff review delivery job."""
         job = MessengerJob.for_review_delivery(
@@ -583,6 +614,7 @@ class MessengerJobQueue:
             review_id=review_id,
             request_id=request_id,
             trace_id=trace_id,
+            langfuse_trace_id=langfuse_trace_id,
         )
         return self._enqueue_jobs([job], orchestrator_for=orchestrator_for) == 1
 
@@ -698,10 +730,7 @@ class MessengerJobQueue:
         queue_wait_ms = _compute_queue_wait_ms(job.enqueued_at)
         started = time.perf_counter()
 
-        req_token = request_id_var.set(job.request_id or None)
-        ws_token = workspace_id_var.set(job.workspace_id or None)
-        trace_token = trace_id_var.set(job.trace_id or None)
-        try:
+        with job.correlation.bind():
             try:
                 if job.job_type == JobType.WEBHOOK_EVENT:
                     event = InboundEvent(
@@ -766,10 +795,6 @@ class MessengerJobQueue:
                     "exec_duration_ms": exec_duration_ms,
                 },
             )
-        finally:
-            trace_id_var.reset(trace_token)
-            workspace_id_var.reset(ws_token)
-            request_id_var.reset(req_token)
 
     # ------------------------------------------------------------------ Valkey consumer loop & recovery
     def _consume_loop(self) -> None:

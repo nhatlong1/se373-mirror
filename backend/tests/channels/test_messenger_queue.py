@@ -1247,3 +1247,65 @@ def test_recovery_and_xautoclaim_batch_xpending_range_and_preserve_dlq_routing()
     counts = paginated_queue._delivery_counts_for([all_ids[-1], all_ids[0]])
     assert counts == {all_ids[-1]: 5, all_ids[0]: 4}
     assert xpending_calls_c["n"] == 2
+
+
+def test_messenger_job_correlation_envelope_roundtrip_legacy_compat_and_execute_work() -> None:
+    """MessengerJob round-trips all four IDs, tolerates legacy entries, and binds vars in _execute_work."""
+    from core.logging import langfuse_trace_id_var, request_id_var, trace_id_var, workspace_id_var
+    from services.messenger_queue import _QueuedWork
+
+    t_req = request_id_var.set("req-mq-1")
+    t_ws = workspace_id_var.set(MM)
+    t_trace = trace_id_var.set("trace-mq-1")
+    t_lf = langfuse_trace_id_var.set("lf-mq-1")
+    try:
+        job = MessengerJob.for_review_delivery(MM, "fb:page:psid", review_id="rev-mq-1")
+    finally:
+        langfuse_trace_id_var.reset(t_lf)
+        trace_id_var.reset(t_trace)
+        workspace_id_var.reset(t_ws)
+        request_id_var.reset(t_req)
+
+    fields = job.to_stream_fields()
+    assert fields["request_id"] == "req-mq-1"
+    assert fields["workspace_id"] == MM
+    assert fields["trace_id"] == "trace-mq-1"
+    assert fields["langfuse_trace_id"] == "lf-mq-1"
+
+    restored = MessengerJob.from_stream_fields(fields)
+    assert restored.request_id == "req-mq-1"
+    assert restored.workspace_id == MM
+    assert restored.trace_id == "trace-mq-1"
+    assert restored.langfuse_trace_id == "lf-mq-1"
+
+    # Backward compatibility with older Valkey Stream entries lacking langfuse_trace_id
+    legacy_fields = dict(fields)
+    legacy_fields.pop("langfuse_trace_id")
+    legacy_job = MessengerJob.from_stream_fields(legacy_fields)
+    assert legacy_job.langfuse_trace_id == ""
+    assert legacy_job.correlation.langfuse_trace_id is None
+
+    # _execute_work binds all four ContextVars and resets cleanly
+    observed: list[tuple[str | None, str | None, str | None, str | None]] = []
+
+    def _capture_review_handler(_ws: str, _conv: str, _orch: Any) -> None:
+        observed.append(
+            (
+                request_id_var.get(),
+                workspace_id_var.get(),
+                trace_id_var.get(),
+                langfuse_trace_id_var.get(),
+            )
+        )
+
+    queue = MessengerJobQueue(
+        orchestrator_for=lambda _ws: object(),
+        review_handler=_capture_review_handler,
+    )
+    queue._execute_work(_QueuedWork(job=restored))
+
+    assert observed == [("req-mq-1", MM, "trace-mq-1", "lf-mq-1")]
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None

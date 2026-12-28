@@ -220,8 +220,23 @@ class ThreadSafeReporter:
         Args:
             event: Event to deliver through the loop callback bridge.
         """
-        if not self.loop.is_closed():
+        if self.loop.is_closed():
+            logger.debug(
+                "Dropped operation event for op %s (status=%s, stage=%s): event loop is closed",
+                event.op_id,
+                event.status,
+                event.stage,
+            )
+            return
+        try:
             self.loop.call_soon_threadsafe(self._safe_dispatch, event)
+        except RuntimeError:
+            logger.debug(
+                "Dropped operation event for op %s (status=%s, stage=%s): event loop closed concurrently",
+                event.op_id,
+                event.status,
+                event.stage,
+            )
 
     def report(
         self,

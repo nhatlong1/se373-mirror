@@ -683,3 +683,268 @@ def test_sse_delivery_worker_commit_batch_binds_workspace_id_and_resets(capture_
     assert alpha_log["workspace_id"] == "ws-alpha"
     assert beta_log["workspace_id"] == "ws-beta"
     assert err_log["workspace_id"] == "ws-err"
+
+
+# ---------------------------------------------------------------------------
+# 9. CorrelationEnvelope, SseDeliveryWorker full envelope, approve_review, reconcile
+# ---------------------------------------------------------------------------
+
+
+def test_correlation_envelope_capture_roundtrip_and_bind() -> None:
+    from core.logging import CorrelationEnvelope, langfuse_trace_id_var
+
+    t_req = request_id_var.set("req-env-1")
+    t_ws = workspace_id_var.set("ws-env-1")
+    t_trace = trace_id_var.set("trace-env-1")
+    t_lf = langfuse_trace_id_var.set("lf-env-1")
+    try:
+        captured = CorrelationEnvelope.capture()
+    finally:
+        langfuse_trace_id_var.reset(t_lf)
+        trace_id_var.reset(t_trace)
+        workspace_id_var.reset(t_ws)
+        request_id_var.reset(t_req)
+
+    assert captured == CorrelationEnvelope(
+        request_id="req-env-1",
+        workspace_id="ws-env-1",
+        trace_id="trace-env-1",
+        langfuse_trace_id="lf-env-1",
+    )
+    serialized = captured.to_dict()
+    assert serialized == {
+        "request_id": "req-env-1",
+        "workspace_id": "ws-env-1",
+        "trace_id": "trace-env-1",
+        "langfuse_trace_id": "lf-env-1",
+    }
+    assert CorrelationEnvelope.from_dict(serialized) == captured
+    assert CorrelationEnvelope.from_dict({"request_id": "  ", "workspace_id": "ws-only"}) == CorrelationEnvelope(
+        request_id=None,
+        workspace_id="ws-only",
+        trace_id=None,
+        langfuse_trace_id=None,
+    )
+
+    with captured.bind():
+        assert request_id_var.get() == "req-env-1"
+        assert workspace_id_var.get() == "ws-env-1"
+        assert trace_id_var.get() == "trace-env-1"
+        assert langfuse_trace_id_var.get() == "lf-env-1"
+
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None
+
+
+def test_sse_delivery_worker_commit_batch_binds_full_correlation_envelope(capture_json_logs: io.StringIO) -> None:
+    from core.logging import CorrelationEnvelope, langfuse_trace_id_var
+    from services.sse_delivery_worker import SseDeliveryWorker
+
+    test_logger = logging.getLogger("bizcare.test.sse_envelope")
+    seen_notif: list[tuple[str | None, str | None, str | None, str | None]] = []
+    seen_review: list[tuple[str | None, str | None, str | None, str | None]] = []
+
+    def _flush_notifs(ws: str, items: list[tuple[str, str]]) -> None:
+        seen_notif.append(
+            (request_id_var.get(), workspace_id_var.get(), trace_id_var.get(), langfuse_trace_id_var.get())
+        )
+        test_logger.info("flushing notif batch ws=%s count=%d", ws, len(items))
+        if ws == "ws-fail":
+            raise RuntimeError("sqlite busy")
+
+    def _flush_reviews(ws: str, review_ids: list[str]) -> None:
+        seen_review.append(
+            (request_id_var.get(), workspace_id_var.get(), trace_id_var.get(), langfuse_trace_id_var.get())
+        )
+        test_logger.info("flushing review batch ws=%s count=%d", ws, len(review_ids))
+
+    worker = SseDeliveryWorker(
+        auto_start=False,
+        flush_notifications_fn=_flush_notifs,
+        flush_reviews_fn=_flush_reviews,
+    )
+    env_ok = CorrelationEnvelope(
+        request_id="req-sse-1",
+        workspace_id="ws-ok",
+        trace_id="trace-sse-1",
+        langfuse_trace_id="lf-sse-1",
+    )
+    env_fail = CorrelationEnvelope(
+        request_id="req-sse-err",
+        workspace_id="ws-fail",
+        trace_id="trace-sse-err",
+        langfuse_trace_id="lf-sse-err",
+    )
+    with env_ok.bind():
+        worker.enqueue_notification("ws-ok", "s1", "n1")
+        worker.enqueue_review("ws-ok", "r1")
+    with env_fail.bind():
+        worker.enqueue_notification("ws-fail", "s2", "n2")
+
+    assert worker.flush(timeout=2.0) is True
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None
+
+    assert seen_notif == [
+        ("req-sse-1", "ws-ok", "trace-sse-1", "lf-sse-1"),
+        ("req-sse-err", "ws-fail", "trace-sse-err", "lf-sse-err"),
+    ]
+    assert seen_review == [("req-sse-1", "ws-ok", "trace-sse-1", "lf-sse-1")]
+
+    records = _parse_json_lines(capture_json_logs)
+    err_log = next(r for r in records if "Failed to flush 1 notification delivery update(s)" in r["message"])
+    assert err_log["request_id"] == "req-sse-err"
+    assert err_log["workspace_id"] == "ws-fail"
+    assert err_log["trace_id"] == "trace-sse-err"
+    assert err_log["langfuse_trace_id"] == "lf-sse-err"
+
+
+def test_approve_review_enqueues_messenger_delivery_with_review_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.deps import require_staff
+    from api.v1.endpoints import staff_reviews as sr_ep
+    from schemas.auth import User, UserRole
+
+    app = FastAPI()
+    app.include_router(sr_ep.router, prefix="/api/v1")
+
+    staff_user = User(
+        user_id="usr_staff_1",
+        username="staff1",
+        email="staff1@example.com",
+        role=UserRole.STAFF,
+        full_name="Staff One",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    app.dependency_overrides[sr_ep.get_current_workspace_id] = lambda: "ws-rev"
+    app.dependency_overrides[require_staff] = lambda: staff_user
+
+    from agents.orchestrator.review_store import Review
+
+    fake_review = Review(
+        review_id="rev-101",
+        workspace_id="ws-rev",
+        session_id=messenger.conversation_id_for("psid1"),
+        run_id="run-orig-999",
+        customer_message="Giá bao nhiêu?",
+        draft_reply="Giá 100k.",
+        reason="price_check",
+        status="approved",
+        final_reply="Giá 100k ạ.",
+        staff_note="ok",
+        created_at="2026-01-01T00:00:00+00:00",
+        decided_at="2026-01-01T00:01:00+00:00",
+        delivered=False,
+    )
+    fake_orch = MagicMock()
+    fake_orch.decide.return_value = fake_review
+
+    fake_queue = MagicMock()
+    fake_queue.is_running = True
+
+    monkeypatch.setattr(sr_ep.chat, "get_orchestrator", lambda _ws: fake_orch)
+    monkeypatch.setattr(sr_ep, "get_messenger_queue", lambda: fake_queue)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/staff/reviews/rev-101/decision",
+        json={"decision": "approve", "reply": "Giá 100k ạ.", "note": "ok"},
+    )
+    assert resp.status_code == 200
+    fake_queue.enqueue_review_delivery.assert_called_once()
+    call_kwargs = fake_queue.enqueue_review_delivery.call_args.kwargs
+    assert call_kwargs["trace_id"] == "run-orig-999"
+
+
+@pytest.mark.asyncio
+async def test_knowledge_reconcile_binds_workspace_context_across_operations(capture_json_logs: io.StringIO) -> None:
+    from services.knowledge.schemas import DirectoryIndex, IndexDocumentEntry
+
+    rec_logger = logging.getLogger("bizcare.test.reconcile")
+    seen_ws: list[tuple[str, str | None]] = []
+
+    mock_doc_store = MagicMock(spec=DocumentStore)
+    mock_vec_store = MagicMock()
+    mock_embedder = MagicMock()
+    mock_pipeline = MagicMock()
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = mock_doc_store
+    mock_pipeline.vector_store = mock_vec_store
+    mock_pipeline.embedder = mock_embedder
+
+    mock_doc_store.list_workspaces.return_value = ["ws-rec-a", "ws-rec-b"]
+
+    def _rebuild_index(ws: str, *, max_workers: int, manifests_out: dict[str, DocumentManifest]) -> DirectoryIndex:
+        seen_ws.append(("rebuild", workspace_id_var.get()))
+        rec_logger.info("rebuilding index for %s", ws)
+        if ws == "ws-rec-a":
+            manifest = DocumentManifest(
+                workspace_id=ws,
+                doc_id="stored.md",
+                doc_key="key-a",
+                doc_type=DocType.MARKDOWN,
+                state=DocumentState.STORED,
+                latest_version=1,
+                latest_sha256="a" * 64,
+                active_version=0,
+                active_sha256="",
+                created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            )
+            manifests_out["key-a"] = manifest
+            entry = IndexDocumentEntry.from_manifest(manifest)
+        else:
+            manifest = DocumentManifest(
+                workspace_id=ws,
+                doc_id="retracted.md",
+                doc_key="key-b",
+                doc_type=DocType.MARKDOWN,
+                state=DocumentState.RETRACTED,
+                latest_version=1,
+                latest_sha256="b" * 64,
+                active_version=0,
+                active_sha256="",
+                created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            )
+            manifests_out["key-b"] = manifest
+            entry = IndexDocumentEntry.from_manifest(manifest)
+        return DirectoryIndex(workspace_id=ws, updated_at="2026-01-01T00:00:00Z", documents=[entry])
+
+    def _reindex(ws: str, doc_id: str, *, actor: str) -> None:
+        seen_ws.append(("reindex", workspace_id_var.get()))
+        rec_logger.info("reindexing %s/%s by %s", ws, doc_id, actor)
+
+    def _delete_chunks(ws: str, doc_id: str) -> None:
+        seen_ws.append(("purge", workspace_id_var.get()))
+        rec_logger.info("purging %s/%s", ws, doc_id)
+
+    mock_doc_store.rebuild_index.side_effect = _rebuild_index
+    mock_vec_store.collection_exists.return_value = True
+    mock_vec_store.count_points.return_value = 3
+    mock_vec_store.delete_document_chunks.side_effect = _delete_chunks
+    mock_pipeline.reindex.side_effect = _reindex
+
+    service = KnowledgeService(pipeline=mock_pipeline, max_workers=2)
+    try:
+        summary = await service.reconcile()
+    finally:
+        await service.close()
+
+    assert summary["resumed_stored"] == 1
+    assert summary["purged_retracted"] == 1
+    assert workspace_id_var.get() is None
+    assert ("rebuild", "ws-rec-a") in seen_ws
+    assert ("reindex", "ws-rec-a") in seen_ws
+    assert ("rebuild", "ws-rec-b") in seen_ws
+    assert ("purge", "ws-rec-b") in seen_ws
+
+    records = _parse_json_lines(capture_json_logs)
+    rec_logs = [r for r in records if r["logger"] == "bizcare.test.reconcile"]
+    assert any("rebuilding index for ws-rec-a" in r["message"] and r["workspace_id"] == "ws-rec-a" for r in rec_logs)
+    assert any("reindexing ws-rec-a/stored.md" in r["message"] and r["workspace_id"] == "ws-rec-a" for r in rec_logs)
+    assert any("rebuilding index for ws-rec-b" in r["message"] and r["workspace_id"] == "ws-rec-b" for r in rec_logs)
+    assert any("purging ws-rec-b/retracted.md" in r["message"] and r["workspace_id"] == "ws-rec-b" for r in rec_logs)

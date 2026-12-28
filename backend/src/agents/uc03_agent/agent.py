@@ -796,23 +796,51 @@ class UC03Agent:
             )
 
         with root_obs_cm as root_obs:
-            return await self._aexecute_turn(
-                message=message,
-                session_id=session_id,
-                actual_turn_id=actual_turn_id,
-                run_id=run_id,
-                today=today,
-                intent_hint=intent_hint,
-                intent_result=intent_result,
-                defer_confirmation_reminder=defer_confirmation_reminder,
-                state=state,
-                is_resumed=is_resumed,
-                tracer=tracer,
-                owns_tracer=owns_tracer,
-                invoke_config=invoke_config,
-                gate_callbacks=gate_callbacks,
-                root_obs=root_obs,
-            )
+            run_error: Exception | None = None
+            try:
+                return await self._aexecute_turn(
+                    message=message,
+                    session_id=session_id,
+                    actual_turn_id=actual_turn_id,
+                    run_id=run_id,
+                    today=today,
+                    intent_hint=intent_hint,
+                    intent_result=intent_result,
+                    defer_confirmation_reminder=defer_confirmation_reminder,
+                    state=state,
+                    is_resumed=is_resumed,
+                    tracer=tracer,
+                    owns_tracer=owns_tracer,
+                    invoke_config=invoke_config,
+                    gate_callbacks=gate_callbacks,
+                    root_obs=root_obs,
+                )
+            except Exception as exc:
+                run_error = exc
+                update_langfuse_observation(
+                    root_obs,
+                    level="ERROR",
+                    status_message=type(exc).__name__,
+                )
+                logger.error(
+                    "UC03Agent.run failed: workspace_id=%s session_id=%s run_id=%s error_type=%s",
+                    self.workspace_id,
+                    session_id,
+                    run_id,
+                    type(exc).__name__,
+                    exc_info=True,
+                )
+                raise
+            finally:
+                if run_error is not None and owns_tracer and not tracer.has_finished:
+                    try:
+                        await asyncio.to_thread(
+                            tracer._finalize_and_save,
+                            status="error",
+                            error_message=f"{type(run_error).__name__}: {run_error}",
+                        )
+                    except Exception as finalize_err:
+                        logger.warning("Failed to finalize error trace: %s", finalize_err, exc_info=True)
 
     async def _aexecute_turn(
         self,
@@ -1130,138 +1158,108 @@ class UC03Agent:
                 ) as fast_obs:
                     update_langfuse_observation(fast_obs, output=fast_path_info)
 
-        run_error: Exception | None = None
         paused_question: str | None = None
-        try:
-            while tool_calls_count < self.max_tool_calls:
-                if prefetched_ai_msg is not None:
-                    ai_msg = prefetched_ai_msg
-                    prefetched_ai_msg = None
-                else:
-                    ai_msg = _recover_leaked_dsml_tool_calls(
-                        await ainvoke_runnable(bound_llm, messages, config=invoke_config)
+        while tool_calls_count < self.max_tool_calls:
+            if prefetched_ai_msg is not None:
+                ai_msg = prefetched_ai_msg
+                prefetched_ai_msg = None
+            else:
+                ai_msg = _recover_leaked_dsml_tool_calls(
+                    await ainvoke_runnable(bound_llm, messages, config=invoke_config)
+                )
+            messages.append(ai_msg)
+
+            if not ai_msg.tool_calls:
+                break
+
+            for is_read_only, segment in self._partition_tool_calls(ai_msg.tool_calls, tool_map):
+                if is_read_only:
+                    tool_calls_count, paused_question = await self._aexecute_read_segment(
+                        segment,
+                        tool_map=tool_map,
+                        state=state,
+                        messages=messages,
+                        tool_outputs=tool_outputs,
+                        tool_calls_count=tool_calls_count,
+                        paused_question=paused_question,
+                        tracer=tracer,
+                        invoke_config=invoke_config,
+                        run_id=run_id,
                     )
-                messages.append(ai_msg)
+                    continue
 
-                if not ai_msg.tool_calls:
-                    break
+                for tool_call in segment:
+                    tool_name = tool_call["name"]
+                    tool_args = tool_call["args"]
+                    tool_id = tool_call.get("id", str(uuid.uuid4()))
 
-                for is_read_only, segment in self._partition_tool_calls(ai_msg.tool_calls, tool_map):
-                    if is_read_only:
-                        tool_calls_count, paused_question = await self._aexecute_read_segment(
-                            segment,
-                            tool_map=tool_map,
-                            state=state,
-                            messages=messages,
-                            tool_outputs=tool_outputs,
-                            tool_calls_count=tool_calls_count,
-                            paused_question=paused_question,
-                            tracer=tracer,
-                            invoke_config=invoke_config,
-                            run_id=run_id,
+                    # Every tool call must get an answer, or the next LLM request is rejected.
+                    if paused_question is not None or tool_calls_count >= self.max_tool_calls:
+                        skipped = (
+                            SKIPPED_WHILE_PAUSED
+                            if paused_question is not None
+                            else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
+                        )
+                        logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
+                        messages.append(
+                            ToolMessage(
+                                content=json.dumps(
+                                    {"status": "skipped", "message": skipped},
+                                    ensure_ascii=False,
+                                ),
+                                tool_call_id=tool_id,
+                            )
                         )
                         continue
 
-                    for tool_call in segment:
-                        tool_name = tool_call["name"]
-                        tool_args = tool_call["args"]
-                        tool_id = tool_call.get("id", str(uuid.uuid4()))
+                    self._update_primary_intent(state, tool_name)
 
-                        # Every tool call must get an answer, or the next LLM request is rejected.
-                        if paused_question is not None or tool_calls_count >= self.max_tool_calls:
-                            skipped = (
-                                SKIPPED_WHILE_PAUSED
-                                if paused_question is not None
-                                else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
+                    tool_fn = tool_map.get(tool_name)
+                    if tool_fn is not None:
+                        try:
+                            hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
+                            res = await ainvoke_runnable(tool_fn, hydrated_args, config=invoke_config)
+                            res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
+                            if isinstance(res, dict):
+                                tool_outputs.append(res)
+                                if res.get("status") == "confirmation_required":
+                                    # The gate's graph is now paused: the turn ends with the question,
+                                    # written by code from the business's own preview text.
+                                    tracer.record_confirmation("proposed", res["confirmation"])
+                                    paused_question = confirmation_question(res["message"])
+                            self._remember_verified(state, hydrated_args, res)
+                        except Exception as err:
+                            logger.exception(
+                                "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                                tool_name,
+                                run_id,
+                                type(err).__name__,
                             )
-                            logger.warning("Skipped %s in run %s: %s", tool_name, run_id, skipped)
-                            messages.append(
-                                ToolMessage(
-                                    content=json.dumps(
-                                        {"status": "skipped", "message": skipped},
-                                        ensure_ascii=False,
-                                    ),
-                                    tool_call_id=tool_id,
-                                )
-                            )
-                            continue
-
-                        self._update_primary_intent(state, tool_name)
-
-                        tool_fn = tool_map.get(tool_name)
-                        if tool_fn is not None:
-                            try:
-                                hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
-                                res = await ainvoke_runnable(tool_fn, hydrated_args, config=invoke_config)
-                                res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
-                                if isinstance(res, dict):
-                                    tool_outputs.append(res)
-                                    if res.get("status") == "confirmation_required":
-                                        # The gate's graph is now paused: the turn ends with the question,
-                                        # written by code from the business's own preview text.
-                                        tracer.record_confirmation("proposed", res["confirmation"])
-                                        paused_question = confirmation_question(res["message"])
-                                self._remember_verified(state, hydrated_args, res)
-                            except Exception as err:
-                                logger.exception(
-                                    "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
-                                    tool_name,
-                                    run_id,
-                                    type(err).__name__,
-                                )
-                                res_str = json.dumps(
-                                    {"status": "error", "message": str(err)},
-                                    ensure_ascii=False,
-                                )
-                        else:
                             res_str = json.dumps(
-                                {
-                                    "status": "invalid_args",
-                                    "message": f"Tool '{tool_name}' not available.",
-                                },
+                                {"status": "error", "message": str(err)},
                                 ensure_ascii=False,
                             )
+                    else:
+                        res_str = json.dumps(
+                            {
+                                "status": "invalid_args",
+                                "message": f"Tool '{tool_name}' not available.",
+                            },
+                            ensure_ascii=False,
+                        )
 
-                        messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
-                        tool_calls_count += 1
+                    messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
+                    tool_calls_count += 1
 
-                if paused_question is not None:
-                    messages.append(AIMessage(content=paused_question))
-                    break
+            if paused_question is not None:
+                messages.append(AIMessage(content=paused_question))
+                break
 
-            final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
-            if not final_reply and messages:
-                final_ai = _recover_leaked_dsml_tool_calls(
-                    await ainvoke_runnable(self.llm, messages, config=invoke_config)
-                )
-                final_reply = final_ai.content
-                messages.append(AIMessage(content=str(final_reply)))
-        except Exception as exc:
-            run_error = exc
-            update_langfuse_observation(
-                root_obs,
-                level="ERROR",
-                status_message=type(exc).__name__,
-            )
-            logger.error(
-                "UC03Agent.run failed during LLM/tool loop: workspace_id=%s session_id=%s run_id=%s error_type=%s",
-                self.workspace_id,
-                session_id,
-                run_id,
-                type(exc).__name__,
-                exc_info=True,
-            )
-            raise
-        finally:
-            if run_error is not None and owns_tracer and not tracer.has_finished:
-                try:
-                    await asyncio.to_thread(
-                        tracer._finalize_and_save,
-                        status="error",
-                        error_message=f"{type(run_error).__name__}: {run_error}",
-                    )
-                except Exception as finalize_err:
-                    logger.warning("Failed to finalize error trace: %s", finalize_err, exc_info=True)
+        final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
+        if not final_reply and messages:
+            final_ai = _recover_leaked_dsml_tool_calls(await ainvoke_runnable(self.llm, messages, config=invoke_config))
+            final_reply = final_ai.content
+            messages.append(AIMessage(content=str(final_reply)))
 
         # Enforce security reply guard: anti-repetition of sensitive credentials + customer reminder
         final_reply = enforce_sensitive_reply_guard(

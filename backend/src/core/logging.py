@@ -7,9 +7,10 @@ import json
 import logging
 import sys
 import traceback
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +19,78 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=None)
 trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
 langfuse_trace_id_var: ContextVar[str | None] = ContextVar("langfuse_trace_id", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelationEnvelope:
+    """Immutable snapshot of correlation identifiers propagated across async, thread, and queue boundaries."""
+
+    request_id: str | None = None
+    workspace_id: str | None = None
+    trace_id: str | None = None
+    langfuse_trace_id: str | None = None
+
+    @staticmethod
+    def _normalize(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @classmethod
+    def capture(
+        cls,
+        *,
+        request_id: str | None = None,
+        workspace_id: str | None = None,
+        trace_id: str | None = None,
+        langfuse_trace_id: str | None = None,
+    ) -> CorrelationEnvelope:
+        """Capture ambient correlation ContextVars with optional explicit overrides."""
+        return cls(
+            request_id=cls._normalize(request_id if request_id is not None else request_id_var.get()),
+            workspace_id=cls._normalize(workspace_id if workspace_id is not None else workspace_id_var.get()),
+            trace_id=cls._normalize(trace_id if trace_id is not None else trace_id_var.get()),
+            langfuse_trace_id=cls._normalize(
+                langfuse_trace_id if langfuse_trace_id is not None else langfuse_trace_id_var.get()
+            ),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize correlation fields to string values (empty string when unset)."""
+        return {
+            "request_id": self._normalize(self.request_id) or "",
+            "workspace_id": self._normalize(self.workspace_id) or "",
+            "trace_id": self._normalize(self.trace_id) or "",
+            "langfuse_trace_id": self._normalize(self.langfuse_trace_id) or "",
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> CorrelationEnvelope:
+        """Deserialize a CorrelationEnvelope from a mapping, normalizing missing or blank values to None."""
+        if not data:
+            return cls()
+        return cls(
+            request_id=cls._normalize(data.get("request_id")),
+            workspace_id=cls._normalize(data.get("workspace_id")),
+            trace_id=cls._normalize(data.get("trace_id")),
+            langfuse_trace_id=cls._normalize(data.get("langfuse_trace_id")),
+        )
+
+    @contextmanager
+    def bind(self) -> Generator[CorrelationEnvelope, None, None]:
+        """Set all four correlation ContextVars for the block and reset them cleanly on exit."""
+        req_token = request_id_var.set(self._normalize(self.request_id))
+        ws_token = workspace_id_var.set(self._normalize(self.workspace_id))
+        trace_token = trace_id_var.set(self._normalize(self.trace_id))
+        lf_token = langfuse_trace_id_var.set(self._normalize(self.langfuse_trace_id))
+        try:
+            yield self
+        finally:
+            langfuse_trace_id_var.reset(lf_token)
+            trace_id_var.reset(trace_token)
+            workspace_id_var.reset(ws_token)
+            request_id_var.reset(req_token)
 
 
 def with_current_context[T](

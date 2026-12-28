@@ -760,3 +760,61 @@ def test_pipeline_emits_document_entry_on_lifecycle_transitions(tmp_path):
         deleted_manifest
     )
     assert delete_terminal[-1]["document_entry"].active_version == 0
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_on_event_logs_debug_on_loop_close_runtime_error(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stream_operation_events and stream_workspace_operations log debug messages when loop closes concurrently."""
+    import logging
+    from typing import Any, cast
+    from unittest.mock import MagicMock
+
+    registry = OperationsRegistry()
+    handle = registry.register(kind=OperationKind.INGEST, workspace_id="ws-loop-sse", doc_id="doc.md")
+
+    captured_callbacks: list[Any] = []
+    real_subscribe = registry.subscribe
+
+    def _spy_subscribe(cb: Any, **kwargs: Any) -> Any:
+        captured_callbacks.append(cb)
+        return real_subscribe(cb, **kwargs)
+
+    monkeypatch.setattr(registry, "subscribe", _spy_subscribe)
+
+    op_stream = stream_operation_events(registry, handle.op_id)
+    ws_stream = stream_workspace_operations(registry, "ws-loop-sse", keepalive_interval=5.0)
+    # Advance each generator once so it subscribes and receives the initial replay event
+    first_op = await anext(op_stream)
+    first_ws = await anext(ws_stream)
+    assert handle.op_id in first_op
+    assert handle.op_id in first_ws
+    assert len(captured_callbacks) == 2
+
+    loop = asyncio.get_running_loop()
+    event = make_event(
+        handle.op_id,
+        OperationKind.INGEST,
+        OperationStage.PARSED,
+        status=OperationStatus.RUNNING,
+        seq=1,
+        workspace_id="ws-loop-sse",
+        doc_id="doc.md",
+    )
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="services.knowledge.operations"),
+        monkeypatch.context() as mp,
+    ):
+        mp.setattr(loop, "call_soon_threadsafe", MagicMock(side_effect=RuntimeError("Event loop is closed")))
+        for cb in captured_callbacks:
+            cb(event)
+
+    await cast(Any, op_stream).aclose()
+    await cast(Any, ws_stream).aclose()
+
+    debug_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+    assert any("Dropped SSE operation event" in m and handle.op_id in m for m in debug_messages)
+    assert any("Dropped workspace SSE event" in m and "ws-loop-sse" in m for m in debug_messages)

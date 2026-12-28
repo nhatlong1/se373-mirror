@@ -411,10 +411,20 @@ async def stream_operation_events(
             event: OperationEvent forwarded from the registry subscription.
         """
         try:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(queue.put, event)
-        except RuntimeError as exc:
-            logger.debug("Skipping operation event %s because event loop closed: %s", event.op_id, exc)
+            if loop.is_closed():
+                logger.debug(
+                    "Dropped SSE operation event for op %s (status=%s): event loop is closed",
+                    event.op_id,
+                    event.status,
+                )
+                return
+            loop.call_soon_threadsafe(queue.put, event)
+        except RuntimeError:
+            logger.debug(
+                "Dropped SSE operation event for op %s (status=%s): event loop closed concurrently",
+                event.op_id,
+                event.status,
+            )
 
     unsubscribe = registry.subscribe(on_event, op_id=op_id, replay=True)
     try:
@@ -454,10 +464,22 @@ async def stream_workspace_operations(
             event: OperationEvent forwarded from the registry subscription.
         """
         try:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(queue.put, event)
-        except RuntimeError as exc:
-            logger.debug("Skipping workspace operation event %s because event loop closed: %s", event.op_id, exc)
+            if loop.is_closed():
+                logger.debug(
+                    "Dropped workspace SSE event for workspace %s op %s (status=%s): event loop is closed",
+                    workspace_id,
+                    event.op_id,
+                    event.status,
+                )
+                return
+            loop.call_soon_threadsafe(queue.put, event)
+        except RuntimeError:
+            logger.debug(
+                "Dropped workspace SSE event for workspace %s op %s (status=%s): event loop closed concurrently",
+                workspace_id,
+                event.op_id,
+                event.status,
+            )
 
     unsubscribe = registry.subscribe(
         on_event,

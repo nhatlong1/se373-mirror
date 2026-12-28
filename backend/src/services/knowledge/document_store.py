@@ -366,7 +366,12 @@ class DocumentStore:
             span_meta["key"] = str(key)
 
         start_time = time.perf_counter()
-        with langfuse_observation(f"s3.{operation}", as_type="span", metadata=span_meta) as lf_obs:
+        with langfuse_observation(
+            f"s3.{operation}",
+            as_type="span",
+            metadata=span_meta,
+            record_exception_as_error=False,
+        ) as lf_obs:
             method = getattr(self._s3, operation)
             try:
                 resp = method(**kwargs)

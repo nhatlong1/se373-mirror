@@ -12,6 +12,7 @@ Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startu
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -670,6 +671,21 @@ def _observation_has_central_mask_hook(observation: Any | None) -> bool:
     return _client_has_central_mask_hook(getattr(observation, "_langfuse_client", None))
 
 
+_active_obs_level_trackers_var: contextvars.ContextVar[tuple[tuple[int, list[bool]], ...]] = contextvars.ContextVar(
+    "langfuse_active_obs_level_trackers",
+    default=(),
+)
+
+
+def _mark_observation_level_recorded(observation: Any) -> None:
+    """Record that an explicit level was already written to an active observation."""
+    obs_id = id(observation)
+    for tracked_id, flag in reversed(_active_obs_level_trackers_var.get()):
+        if tracked_id == obs_id:
+            flag[0] = True
+            return
+
+
 def update_langfuse_observation(
     observation: Any | None,
     *,
@@ -683,28 +699,30 @@ def update_langfuse_observation(
     """Safely update an active Langfuse SDK v3 observation with PII-masked payloads."""
     if observation is None:
         return
-    update_fn = getattr(observation, "update", None)
-    if not callable(update_fn):
-        return
-    sdk_masks = _observation_has_central_mask_hook(observation)
-    kwargs: dict[str, Any] = {}
-    if output is not None:
-        kwargs["output"] = output if sdk_masks else _mask_payload(output)
-    if metadata is not None:
-        kwargs["metadata"] = metadata if sdk_masks else _mask_payload(metadata)
-    if level is not None:
-        kwargs["level"] = level
-    if status_message is not None:
-        # Langfuse SDK v3 mask hook does not cover status_message; always mask explicitly.
-        kwargs["status_message"] = _mask_payload(status_message)
-    if model is not None:
-        kwargs["model"] = model
-    if usage_details is not None:
-        kwargs["usage_details"] = usage_details
-    if not kwargs:
-        return
     try:
+        update_fn = getattr(observation, "update", None)
+        if not callable(update_fn):
+            return
+        sdk_masks = _observation_has_central_mask_hook(observation)
+        kwargs: dict[str, Any] = {}
+        if output is not None:
+            kwargs["output"] = output if sdk_masks else _mask_payload(output)
+        if metadata is not None:
+            kwargs["metadata"] = metadata if sdk_masks else _mask_payload(metadata)
+        if level is not None:
+            kwargs["level"] = level
+        if status_message is not None:
+            # Langfuse SDK v3 mask hook does not cover status_message; always mask explicitly.
+            kwargs["status_message"] = _mask_payload(status_message)
+        if model is not None:
+            kwargs["model"] = model
+        if usage_details is not None:
+            kwargs["usage_details"] = usage_details
+        if not kwargs:
+            return
         update_fn(**kwargs)
+        if level is not None:
+            _mark_observation_level_recorded(observation)
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry update errors
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
         record_langfuse_error(
@@ -730,29 +748,29 @@ def update_langfuse_trace(
     """Safely update trace-level attributes on a Langfuse SDK v3 observation."""
     if observation is None:
         return
-    update_trace_fn = getattr(observation, "update_trace", None)
-    if not callable(update_trace_fn):
-        return
-    sdk_masks = _observation_has_central_mask_hook(observation)
-    kwargs: dict[str, Any] = {}
-    if name is not None:
-        kwargs["name"] = name
-    if user_id is not None:
-        # Langfuse SDK v3 mask hook does not cover user_id; always mask explicitly.
-        kwargs["user_id"] = _mask_payload(user_id)
-    if session_id is not None:
-        kwargs["session_id"] = session_id
-    if tags is not None:
-        kwargs["tags"] = list(tags)
-    if metadata is not None:
-        kwargs["metadata"] = metadata if (sdk_masks or _metadata_already_masked) else _mask_payload(metadata)
-    if input is not None:
-        kwargs["input"] = input if (sdk_masks or _input_already_masked) else _mask_payload(input)
-    if output is not None:
-        kwargs["output"] = output if sdk_masks else _mask_payload(output)
-    if not kwargs:
-        return
     try:
+        update_trace_fn = getattr(observation, "update_trace", None)
+        if not callable(update_trace_fn):
+            return
+        sdk_masks = _observation_has_central_mask_hook(observation)
+        kwargs: dict[str, Any] = {}
+        if name is not None:
+            kwargs["name"] = name
+        if user_id is not None:
+            # Langfuse SDK v3 mask hook does not cover user_id; always mask explicitly.
+            kwargs["user_id"] = _mask_payload(user_id)
+        if session_id is not None:
+            kwargs["session_id"] = session_id
+        if tags is not None:
+            kwargs["tags"] = list(tags)
+        if metadata is not None:
+            kwargs["metadata"] = metadata if (sdk_masks or _metadata_already_masked) else _mask_payload(metadata)
+        if input is not None:
+            kwargs["input"] = input if (sdk_masks or _input_already_masked) else _mask_payload(input)
+        if output is not None:
+            kwargs["output"] = output if sdk_masks else _mask_payload(output)
+        if not kwargs:
+            return
         update_trace_fn(**kwargs)
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
         # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
@@ -779,6 +797,7 @@ def langfuse_observation(
     trace_metadata: dict[str, Any] | None = None,
     trace_input: Any = None,
     only_if_no_active_trace: bool = False,
+    record_exception_as_error: bool = True,
 ) -> Generator[Any | None, None, None]:
     """Open a fail-open Langfuse SDK v3 observation bound to the current OpenTelemetry context.
 
@@ -786,7 +805,9 @@ def langfuse_observation(
     input/metadata masking to the client's central SDK mask hook when registered (falling back
     to single-pass eager masking for custom/test clients without the hook). If Langfuse is
     disabled or raises any error during enter/exit, yields ``None`` (or swallows telemetry exit
-    errors) without affecting callers.
+    errors) without affecting callers. When ``record_exception_as_error`` is ``True`` (default),
+    any unhandled ``Exception`` raised inside the ``with`` block automatically marks the
+    observation with ``level="ERROR"`` unless an explicit level was already recorded.
     """
     client = get_langfuse_client()
     if client is None:
@@ -802,33 +823,36 @@ def langfuse_observation(
         yield None
         return
 
-    sdk_masks = _client_has_central_mask_hook(client)
-    prepared_input = input if (input is None or sdk_masks) else _mask_payload(input)
-    prepared_metadata = metadata if (metadata is None or sdk_masks) else _mask_payload(metadata)
-
-    start_kwargs: dict[str, Any] = {
-        "name": name,
-        "as_type": as_type,
-    }
-    if input is not None:
-        start_kwargs["input"] = prepared_input
-    if metadata is not None:
-        start_kwargs["metadata"] = prepared_metadata
-    if model is not None:
-        start_kwargs["model"] = model
-
-    if not has_active_langfuse_trace(client):
-        fallback_ctx = _extract_trace_context_from_callback(trace_callback)
-        if fallback_ctx is None:
-            ambient_trace_id = langfuse_trace_id_var.get()
-            if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
-                fallback_ctx = {"trace_id": ambient_trace_id.strip()}
-        if fallback_ctx is not None:
-            start_kwargs["trace_context"] = fallback_ctx
-
+    sdk_masks = False
+    prepared_input: Any = input
+    prepared_metadata: Any = metadata
     cm: Any | None = None
     observation: Any | None = None
     try:
+        sdk_masks = _client_has_central_mask_hook(client)
+        prepared_input = input if (input is None or sdk_masks) else _mask_payload(input)
+        prepared_metadata = metadata if (metadata is None or sdk_masks) else _mask_payload(metadata)
+
+        start_kwargs: dict[str, Any] = {
+            "name": name,
+            "as_type": as_type,
+        }
+        if input is not None:
+            start_kwargs["input"] = prepared_input
+        if metadata is not None:
+            start_kwargs["metadata"] = prepared_metadata
+        if model is not None:
+            start_kwargs["model"] = model
+
+        if not has_active_langfuse_trace(client):
+            fallback_ctx = _extract_trace_context_from_callback(trace_callback)
+            if fallback_ctx is None:
+                ambient_trace_id = langfuse_trace_id_var.get()
+                if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+                    fallback_ctx = {"trace_id": ambient_trace_id.strip()}
+            if fallback_ctx is not None:
+                start_kwargs["trace_context"] = fallback_ctx
+
         cm = start_fn(**start_kwargs)
         observation = cm.__enter__()
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry start errors
@@ -841,31 +865,59 @@ def langfuse_observation(
         cm = None
         observation = None
 
-    if observation is not None and any(
-        val is not None
-        for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata, trace_input)
-    ):
-        reuse_masked_metadata = not sdk_masks and trace_metadata is not None and trace_metadata is metadata
-        reuse_masked_input = not sdk_masks and trace_input is not None and trace_input is input
-        update_langfuse_trace(
-            observation,
-            name=trace_name,
-            user_id=trace_user_id,
-            session_id=trace_session_id,
-            tags=trace_tags,
-            metadata=prepared_metadata if reuse_masked_metadata else trace_metadata,
-            input=prepared_input if reuse_masked_input else trace_input,
-            _input_already_masked=reuse_masked_input,
-            _metadata_already_masked=reuse_masked_metadata,
-        )
-
+    level_tracker: list[bool] | None = None
+    tracker_token: contextvars.Token[tuple[tuple[int, list[bool]], ...]] | None = None
     exc_info: tuple[Any, Any, Any] = (None, None, None)
     try:
+        if observation is not None and any(
+            val is not None
+            for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata, trace_input)
+        ):
+            try:
+                reuse_masked_metadata = not sdk_masks and trace_metadata is not None and trace_metadata is metadata
+                reuse_masked_input = not sdk_masks and trace_input is not None and trace_input is input
+                update_langfuse_trace(
+                    observation,
+                    name=trace_name,
+                    user_id=trace_user_id,
+                    session_id=trace_session_id,
+                    tags=trace_tags,
+                    metadata=prepared_metadata if reuse_masked_metadata else trace_metadata,
+                    input=prepared_input if reuse_masked_input else trace_input,
+                    _input_already_masked=reuse_masked_input,
+                    _metadata_already_masked=reuse_masked_metadata,
+                )
+            except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
+                # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+                record_langfuse_error(
+                    "trace_update",
+                    exc,
+                    message=f"Failed to update Langfuse trace for observation '{name}'",
+                )
+
+        if observation is not None:
+            level_tracker = [False]
+            active_trackers = _active_obs_level_trackers_var.get()
+            tracker_token = _active_obs_level_trackers_var.set((*active_trackers, (id(observation), level_tracker)))
+
         yield observation
     except BaseException as exc:
         exc_info = (type(exc), exc, exc.__traceback__)
+        if (
+            isinstance(exc, Exception)
+            and record_exception_as_error
+            and observation is not None
+            and not (level_tracker is not None and level_tracker[0])
+        ):
+            update_langfuse_observation(
+                observation,
+                level="ERROR",
+                status_message=type(exc).__name__,
+            )
         raise
     finally:
+        if tracker_token is not None:
+            _active_obs_level_trackers_var.reset(tracker_token)
         if cm is not None:
             try:
                 cm.__exit__(*exc_info)

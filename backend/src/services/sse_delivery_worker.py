@@ -27,10 +27,10 @@ import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from core.logging import workspace_id_var
+from core.logging import CorrelationEnvelope
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ class _DeliveryItem:
     workspace_id: str
     session_id: str
     item_id: str
+    correlation: CorrelationEnvelope = field(default_factory=CorrelationEnvelope)
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +233,7 @@ class SseDeliveryWorker:
         session_id: str,
         item_id: str,
     ) -> bool:
+        correlation = CorrelationEnvelope.capture(workspace_id=workspace_id)
         need_start = False
         with self._cond:
             if len(self._queue) >= self._max_queue_size:
@@ -255,6 +257,7 @@ class SseDeliveryWorker:
                     workspace_id=workspace_id,
                     session_id=session_id,
                     item_id=item_id,
+                    correlation=correlation,
                 )
             )
             if self._auto_start and (self._thread is None or not self._thread.is_alive()) and not self._stopping:
@@ -366,51 +369,48 @@ class SseDeliveryWorker:
                     self._cond.notify_all()
 
     def _commit_batch(self, batch: list[_DeliveryItem]) -> None:
-        notif_by_ws: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        reviews_by_ws: dict[str, list[str]] = defaultdict(list)
+        notif_by_ctx: dict[tuple[str, CorrelationEnvelope], list[tuple[str, str]]] = defaultdict(list)
+        reviews_by_ctx: dict[tuple[str, CorrelationEnvelope], list[str]] = defaultdict(list)
 
         for item in batch:
+            key = (item.workspace_id, item.correlation)
             if item.kind == "notification":
-                notif_by_ws[item.workspace_id].append((item.session_id, item.item_id))
+                notif_by_ctx[key].append((item.session_id, item.item_id))
             else:
-                reviews_by_ws[item.workspace_id].append(item.item_id)
+                reviews_by_ctx[key].append(item.item_id)
 
         flushed_items = 0
         errors = 0
 
-        for workspace_id, notif_items in notif_by_ws.items():
+        for (workspace_id, correlation), notif_items in notif_by_ctx.items():
             deduped = list(dict.fromkeys(notif_items))
-            ws_token = workspace_id_var.set(workspace_id)
-            try:
-                self._flush_notifications_fn(workspace_id, deduped)
-                flushed_items += len(notif_items)
-            except Exception:  # worker must never crash on transient SQLite error
-                errors += 1
-                logger.warning(
-                    "Failed to flush %d notification delivery update(s) (workspace_id=%s)",
-                    len(deduped),
-                    workspace_id,
-                    exc_info=True,
-                )
-            finally:
-                workspace_id_var.reset(ws_token)
+            with correlation.bind():
+                try:
+                    self._flush_notifications_fn(workspace_id, deduped)
+                    flushed_items += len(notif_items)
+                except Exception:  # worker must never crash on transient SQLite error
+                    errors += 1
+                    logger.warning(
+                        "Failed to flush %d notification delivery update(s) (workspace_id=%s)",
+                        len(deduped),
+                        workspace_id,
+                        exc_info=True,
+                    )
 
-        for workspace_id, rev_ids in reviews_by_ws.items():
+        for (workspace_id, correlation), rev_ids in reviews_by_ctx.items():
             deduped_reviews = list(dict.fromkeys(rev_ids))
-            ws_token = workspace_id_var.set(workspace_id)
-            try:
-                self._flush_reviews_fn(workspace_id, deduped_reviews)
-                flushed_items += len(rev_ids)
-            except Exception:  # worker must never crash on transient SQLite error
-                errors += 1
-                logger.warning(
-                    "Failed to flush %d review delivery update(s) (workspace_id=%s)",
-                    len(deduped_reviews),
-                    workspace_id,
-                    exc_info=True,
-                )
-            finally:
-                workspace_id_var.reset(ws_token)
+            with correlation.bind():
+                try:
+                    self._flush_reviews_fn(workspace_id, deduped_reviews)
+                    flushed_items += len(rev_ids)
+                except Exception:  # worker must never crash on transient SQLite error
+                    errors += 1
+                    logger.warning(
+                        "Failed to flush %d review delivery update(s) (workspace_id=%s)",
+                        len(deduped_reviews),
+                        workspace_id,
+                        exc_info=True,
+                    )
 
         with self._cond:
             self._flushed_count += flushed_items

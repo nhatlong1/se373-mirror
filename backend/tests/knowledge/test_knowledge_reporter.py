@@ -206,3 +206,44 @@ def test_thread_safe_reporter_out_of_sequence_stage() -> None:
     assert len(events) == 1
     assert events[0].stage == OperationStage.PARSED
     assert events[0].stage_index == 0
+
+
+def test_thread_safe_reporter_logs_debug_on_closed_or_concurrently_closing_loop(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """ThreadSafeReporter._dispatch_event catches RuntimeError and logs debug messages on loop close."""
+    import logging
+    from unittest.mock import MagicMock
+
+    closed_loop = MagicMock(spec=asyncio.AbstractEventLoop)
+    closed_loop.is_closed.return_value = True
+
+    reporter_closed = ThreadSafeReporter(
+        op_id="op-closed",
+        kind=OperationKind.INGEST,
+        workspace_id="ws-loop",
+        doc_id="doc.md",
+        loop=closed_loop,
+        on_event=lambda _ev: None,
+    )
+
+    racing_loop = MagicMock(spec=asyncio.AbstractEventLoop)
+    racing_loop.is_closed.return_value = False
+    racing_loop.call_soon_threadsafe.side_effect = RuntimeError("Event loop is closed")
+
+    reporter_racing = ThreadSafeReporter(
+        op_id="op-racing",
+        kind=OperationKind.INGEST,
+        workspace_id="ws-loop",
+        doc_id="doc.md",
+        loop=racing_loop,
+        on_event=lambda _ev: None,
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.reporter"):
+        reporter_closed.report(OperationStage.PARSED)
+        reporter_racing.report(OperationStage.PARSED)
+
+    debug_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+    assert any("op-closed" in msg and "event loop is closed" in msg for msg in debug_messages)
+    assert any("op-racing" in msg and "closed concurrently" in msg for msg in debug_messages)
