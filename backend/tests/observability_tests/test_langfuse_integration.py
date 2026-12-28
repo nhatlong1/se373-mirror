@@ -2948,3 +2948,421 @@ def test_uc08_confirmation_and_uc03_fail_open_when_langfuse_disabled_or_errors(
         )
         guarded2 = guard_reply("Shop sẽ tặng voucher 500k cho anh/chị ạ.", turn_tools2)
         assert guarded2
+
+
+# ---------------------------------------------------------------------------
+# Hardened fail-open wrapper, OTel detach, and automatic error attribution
+# ---------------------------------------------------------------------------
+
+
+def test_mask_payload_exceptions_fail_open_and_report_langfuse_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import observability.langfuse_client as lf_mod
+    from observability.langfuse_client import (
+        get_langfuse_status,
+        langfuse_observation,
+        update_langfuse_observation,
+        update_langfuse_trace,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    def _boom_mask(_payload: Any) -> Any:
+        raise RuntimeError("masker exploded")
+
+    monkeypatch.setattr(lf_mod, "_mask_payload", _boom_mask)
+
+    obs_mock = MagicMock()
+    obs_mock._langfuse_client = None
+
+    # 1. update_langfuse_observation catches _mask_payload error
+    update_langfuse_observation(obs_mock, output={"msg": "hello 0901234567"})
+    obs_mock.update.assert_not_called()
+
+    # 2. update_langfuse_trace catches _mask_payload error
+    update_langfuse_trace(obs_mock, user_id="0901234567")
+    obs_mock.update_trace.assert_not_called()
+
+    # 3. langfuse_observation catches _mask_payload error and yields None without aborting caller
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        with langfuse_observation("test.mask_fail", input={"msg": "hello 0901234567"}) as obs:
+            assert obs is None
+
+    status = get_langfuse_status()
+    assert status["error_count"] == 3
+    assert status["last_error"] == "observation_start: RuntimeError"
+
+
+def test_langfuse_observation_trace_update_error_still_exits_and_detaches_otel_token(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from opentelemetry import context as otel_context
+
+    import observability.langfuse_client as lf_mod
+    from observability.langfuse_client import get_langfuse_status, langfuse_observation
+
+    _enable_langfuse_env(monkeypatch)
+
+    ctx_key = otel_context.create_key("test_langfuse_detach_guard")
+    events: list[str] = []
+
+    class _OtelObservationCM:
+        def __init__(self) -> None:
+            self._token: Any = None
+            self.obs = MagicMock()
+
+        def __enter__(self) -> Any:
+            events.append("enter")
+            self._token = otel_context.attach(otel_context.set_value(ctx_key, "attached"))
+            return self.obs
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            events.append("exit")
+            if self._token is not None:
+                otel_context.detach(self._token)
+                self._token = None
+            return False
+
+    class _OtelClient:
+        def start_as_current_observation(self, **_kwargs: Any) -> _OtelObservationCM:
+            return _OtelObservationCM()
+
+        def get_current_trace_id(self) -> str | None:
+            return None
+
+    def _boom_update_trace(*_args: Any, **_kwargs: Any) -> None:
+        events.append("update_trace_boom")
+        raise RuntimeError("trace update exploded")
+
+    monkeypatch.setattr(lf_mod, "update_langfuse_trace", _boom_update_trace)
+
+    assert otel_context.get_value(ctx_key) is None
+    with patch("langfuse.Langfuse", return_value=_OtelClient()):
+        with langfuse_observation("test.trace_update_fail", trace_name="trace.boom") as obs:
+            events.append("body")
+            assert obs is not None
+            assert otel_context.get_value(ctx_key) == "attached"
+
+    assert events == ["enter", "update_trace_boom", "body", "exit"]
+    assert otel_context.get_value(ctx_key) is None
+    status = get_langfuse_status()
+    assert status["error_count"] == 1
+    assert status["last_error"] == "trace_update: RuntimeError"
+
+
+def test_langfuse_observation_auto_error_attribution_opt_out_and_preserves_explicit_level(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.langfuse_client import langfuse_observation, update_langfuse_observation
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        # 1. Default record_exception_as_error=True marks unhandled exceptions as ERROR
+        with pytest.raises(ValueError, match="unhandled boom"):
+            with langfuse_observation("test.auto_error"):
+                raise ValueError("unhandled boom")
+
+        # 2. Opt-out record_exception_as_error=False leaves level unset for control-flow exceptions
+        with pytest.raises(KeyError):
+            with langfuse_observation("test.opt_out", record_exception_as_error=False):
+                raise KeyError("expected_miss")
+
+        # 3. Caller-set explicit level/status_message is preserved and not overwritten
+        with pytest.raises(ValueError, match="schema warning"):
+            with langfuse_observation("test.explicit_warning") as obs:
+                update_langfuse_observation(obs, level="WARNING", status_message="custom_schema_warning")
+                raise ValueError("schema warning")
+
+    by_name = {o["name"]: o for o in lf_client.observations}
+    assert by_name["test.auto_error"]["level"] == "ERROR"
+    assert by_name["test.auto_error"]["status_message"] == "ValueError"
+
+    assert by_name["test.opt_out"]["level"] is None
+    assert by_name["test.opt_out"]["status_message"] is None
+
+    assert by_name["test.explicit_warning"]["level"] == "WARNING"
+    assert by_name["test.explicit_warning"]["status_message"] == "custom_schema_warning"
+
+
+def test_confirmation_gate_and_uc08_unhandled_exceptions_mark_error_level(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from agents.uc08_reviewer.agent import ReviewerAgent, run_review_loop
+    from schemas.reply_review import ReviewContext
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        # 1. ConfirmationGate.pending (expired) unhandled exception
+        from datetime import UTC, datetime, timedelta
+
+        clock = [datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)]
+        gate_pending = ConfirmationGate(
+            store=PendingActionStore(),
+            checkpointer=InMemorySaver(),
+            ttl=timedelta(seconds=10),
+            clock=lambda: clock[0],
+        )
+        gate_pending.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        ctx_p = TurnContext("moc-mien-florist", "conv-err-pending", 1, "Đặt lịch", "run-p")
+        gate_pending.propose(ctx_p, "create_booking", {"slot": "10:00"}, "Đặt 10:00", {"ok": True})
+        clock[0] = clock[0] + timedelta(seconds=20)
+        monkeypatch.setattr(gate_pending, "_resume", MagicMock(side_effect=RuntimeError("expire resume boom")))
+        with pytest.raises(RuntimeError, match="expire resume boom"):
+            gate_pending.pending(ctx_p)
+
+        # 2. ConfirmationGate.disarm unhandled exception
+        gate_disarm = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_disarm.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        ctx_d = TurnContext("moc-mien-florist", "conv-err-disarm", 1, "Đặt lịch", "run-d")
+        gate_disarm.propose(ctx_d, "create_booking", {"slot": "11:00"}, "Đặt 11:00", {"ok": True})
+        monkeypatch.setattr(gate_disarm, "_resume", MagicMock(side_effect=RuntimeError("disarm resume boom")))
+        with pytest.raises(RuntimeError, match="disarm resume boom"):
+            gate_disarm.disarm(ctx_d, reason="new_intent")
+
+        # 3. ConfirmationGate.answer unhandled exception
+        gate_answer = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_answer.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        ctx_a = TurnContext("moc-mien-florist", "conv-err-answer", 1, "Đồng ý", "run-a")
+        gate_answer.propose(ctx_a, "create_booking", {"slot": "12:00"}, "Đặt 12:00", {"ok": True})
+        monkeypatch.setattr(gate_answer, "_resume", MagicMock(side_effect=RuntimeError("answer resume boom")))
+        with pytest.raises(RuntimeError, match="answer resume boom"):
+            gate_answer.answer(ctx_a)
+
+        # 4. ConfirmationGate._resume post-invoke store exception
+        gate_resume = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_resume.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        ctx_r = TurnContext("moc-mien-florist", "conv-err-resume", 1, "Đồng ý", "run-r")
+        pw_r = gate_resume.propose(ctx_r, "create_booking", {"slot": "13:00"}, "Đặt 13:00", {"ok": True})
+        orig_store_get = gate_resume.store.get
+        get_calls = {"count": 0}
+
+        def _fail_post_invoke_get(action_id: str) -> Any:
+            get_calls["count"] += 1
+            if get_calls["count"] >= 3:
+                raise RuntimeError("store lookup boom")
+            return orig_store_get(action_id)
+
+        monkeypatch.setattr(gate_resume.store, "get", _fail_post_invoke_get)
+        with pytest.raises(RuntimeError, match="store lookup boom"):
+            gate_resume._resume(ctx_r, "confirm", action_id=pw_r.action.action_id, tool_name="create_booking")
+
+        # 5. run_review_loop unhandled exception inside reviewer.review_context
+        reviewer = ReviewerAgent(workspace_id="moc-mien-florist", llm=None)
+        monkeypatch.setattr(reviewer, "review_context", MagicMock(side_effect=RuntimeError("reviewer boom")))
+        review_ctx = ReviewContext(
+            workspace_id="moc-mien-florist",
+            session_id="sess-uc08-err",
+            customer_message="Hỏi giá",
+            draft="Dạ giá 100k ạ.",
+        )
+        with pytest.raises(RuntimeError, match="reviewer boom"):
+            run_review_loop(reviewer, review_ctx, max_rounds=1)
+
+    for span_name in (
+        "bizcare.confirmation.expire",
+        "bizcare.confirmation.disarm",
+        "bizcare.confirmation.answer",
+        "bizcare.confirmation.resume",
+        "bizcare.uc08.round",
+    ):
+        matches = [o for o in lf_client.observations if o["name"] == span_name]
+        assert len(matches) >= 1, f"Missing expected span {span_name}"
+        assert matches[-1]["level"] == "ERROR", f"Expected level=ERROR on {span_name}"
+        assert matches[-1]["status_message"] == "RuntimeError"
+
+
+def test_confirmation_gate_answer_recovery_span_order_and_failed_write_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        # 1. No pending write and no recovery -> returns None without emitting empty answer span
+        gate_empty = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_empty.bind_executor(lambda _ctx, _tool, _args: tool_result("done", "OK"))
+        ctx_empty = TurnContext("moc-mien-florist", "conv-empty", 1, "Xin chào", "run-empty")
+        assert gate_empty.answer(ctx_empty) is None
+        assert [o for o in lf_client.observations if o["name"] == "bizcare.confirmation.answer"] == []
+
+        # 2. Failed write in normal confirm flow sets level="ERROR" on both resume and answer spans
+        gate_fail = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_fail.bind_executor(lambda _ctx, _tool, _args: tool_result("api_unavailable", "Backend API 500"))
+        ctx_fail_1 = TurnContext("moc-mien-florist", "conv-fail", 1, "Đặt lịch", "run-fail-1")
+        gate_fail.propose(ctx_fail_1, "create_booking", {"slot": "14:00"}, "Đặt 14:00", {"ok": True})
+        ctx_fail_2 = TurnContext("moc-mien-florist", "conv-fail", 2, "Đồng ý", "run-fail-2")
+        failed_outcome = gate_fail.answer(ctx_fail_2)
+        assert failed_outcome is not None
+        assert failed_outcome.action.status == "failed"
+
+        resume_spans = [o for o in lf_client.observations if o["name"] == "bizcare.confirmation.resume"]
+        answer_spans = [o for o in lf_client.observations if o["name"] == "bizcare.confirmation.answer"]
+        assert resume_spans[-1]["level"] == "ERROR"
+        assert resume_spans[-1]["status_message"] == "write_action_failed:create_booking"
+        assert answer_spans[-1]["level"] == "ERROR"
+        assert answer_spans[-1]["status_message"] == "write_action_failed:create_booking"
+
+        # 3. Recovery runs INSIDE bizcare.confirmation.answer and marks level="ERROR" if recovered action failed
+        crash_once = {"crashed": False}
+
+        def _crash_then_fail_executor(_ctx: TurnContext, _tool: str, _args: dict[str, Any]) -> Any:
+            if not crash_once["crashed"]:
+                crash_once["crashed"] = True
+                raise RuntimeError("simulated worker crash mid-write")
+            return tool_result("api_unavailable", "Recovered write failed")
+
+        gate_rec = ConfirmationGate(store=PendingActionStore(), checkpointer=InMemorySaver())
+        gate_rec.bind_executor(_crash_then_fail_executor)
+        ctx_rec_1 = TurnContext("moc-mien-florist", "conv-rec", 1, "Đặt lịch", "run-rec-1")
+        gate_rec.propose(ctx_rec_1, "create_booking", {"slot": "15:00"}, "Đặt 15:00", {"ok": True})
+        ctx_rec_2 = TurnContext("moc-mien-florist", "conv-rec", 2, "Đồng ý", "run-rec-2")
+        with pytest.raises(RuntimeError, match="simulated worker crash"):
+            gate_rec.answer(ctx_rec_2)
+
+        # Verify graph is paused at execute_write waiting for recovery
+        assert "execute_write" in gate_rec._graph.get_state(gate_rec._config(ctx_rec_2)).next
+
+        from opentelemetry import context as otel_context
+
+        span_open_during_recover: list[bool] = []
+        orig_recover = gate_rec._recover
+
+        def _spy_recover(*args: Any, **kwargs: Any) -> Any:
+            active_id = otel_context.get_value(lf_client._OTEL_KEY)
+            active_obs = next((o for o in lf_client.observations if o["id"] == active_id), None)
+            span_open_during_recover.append(
+                active_obs is not None and active_obs["name"] == "bizcare.confirmation.answer"
+            )
+            return orig_recover(*args, **kwargs)
+
+        monkeypatch.setattr(gate_rec, "_recover", _spy_recover)
+        ctx_rec_3 = TurnContext("moc-mien-florist", "conv-rec", 3, "Alo đơn sao rồi", "run-rec-3")
+        recovered_outcome = gate_rec.answer(ctx_rec_3)
+        assert recovered_outcome is not None
+        assert recovered_outcome.verdict == "recovered"
+        assert recovered_outcome.action.status == "failed"
+        assert span_open_during_recover == [True]
+
+        rec_answer = [o for o in lf_client.observations if o["name"] == "bizcare.confirmation.answer"][-1]
+        assert rec_answer["level"] == "ERROR"
+        assert rec_answer["status_message"] == "write_action_failed:create_booking"
+
+
+def test_uc03_standalone_pre_loop_and_post_loop_exceptions_mark_root_obs_and_jsonl_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from agents.uc03_agent.agent import UC03Agent
+    from business_api.contract import BusinessMeta, OrderCapability
+    from memory.customer_profile import CustomerProfileStore
+    from observability.trace_writer import flush_trace_writer
+    from tools.confirmation import ConfirmationGate, PendingActionStore
+    from tools.identity import IdentityGuard
+    from tools.service import ToolService
+    from tools.ticket_service import TicketService, TicketStore
+    from tools.workspace import Workspace
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+    fake_cb = _FakeLangfuseCallbackHandler(public_key="pk-lf-uc03-errors")
+
+    class _SimpleLLM:
+        def bind_tools(self, _tools: Any) -> _SimpleLLM:
+            return self
+
+        def invoke(self, _messages: Any, config: Any = None) -> AIMessage:
+            return AIMessage(content="Dạ em đã kiểm tra thông tin ạ.")
+
+    def _make_agent(suffix: str) -> UC03Agent:
+        ws = Workspace(
+            workspace_id="moc-mien-florist",
+            api=cast(Any, MagicMock()),
+            meta=BusinessMeta(
+                workspace_id="moc-mien-florist",
+                name="Mộc Miên Florist",
+                industry="Tiệm hoa",
+                order=OrderCapability(label="đơn hoa", code_example="MM10131"),
+            ),
+        )
+        gate = ConfirmationGate(store=PendingActionStore(), checkpointer=MemorySaver())
+        service = ToolService(workspace=ws, gate=gate, guard=IdentityGuard())
+        tickets = TicketService(TicketStore(tmp_path / f"tickets_{suffix}.db"))
+        profiles = CustomerProfileStore(db_path=str(tmp_path / f"profiles_{suffix}.db"))
+        agent = UC03Agent(
+            workspace_id="moc-mien-florist",
+            llm=cast(Any, _SimpleLLM()),
+            service=service,
+            ticket_service=tickets,
+            checkpointer=MemorySaver(),
+            profile_store=profiles,
+        )
+        monkeypatch.setattr(agent, "_refresh_workspace", lambda: None)
+        return agent
+
+    from observability.storage import get_workspace_traces
+
+    def _read_local_trace_records() -> list[dict[str, Any]]:
+        return get_workspace_traces(
+            requester_workspace_id="moc-mien-florist",
+            target_workspace_id="moc-mien-florist",
+        )
+
+    # 1. Pre-loop exception (tickets.record_inbound fails before LLM loop)
+    agent_pre = _make_agent("pre")
+    monkeypatch.setattr(
+        agent_pre.tickets,
+        "record_inbound",
+        MagicMock(side_effect=RuntimeError("pre-loop inbound failure")),
+    )
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("agents.uc03_agent.agent.create_langfuse_handler", return_value=fake_cb),
+    ):
+        with pytest.raises(RuntimeError, match="pre-loop inbound failure"):
+            agent_pre.run("Xin chào", session_id="sess-uc03-pre", run_id="run-uc03-pre-err")
+    flush_trace_writer()
+
+    # 2. Post-loop exception (memory.save_state fails after LLM loop)
+    agent_post = _make_agent("post")
+    monkeypatch.setattr(
+        agent_post._memory,
+        "save_state",
+        MagicMock(side_effect=RuntimeError("post-loop save failure")),
+    )
+    with (
+        patch("langfuse.Langfuse", return_value=lf_client),
+        patch("agents.uc03_agent.agent.create_langfuse_handler", return_value=fake_cb),
+    ):
+        with pytest.raises(RuntimeError, match="post-loop save failure"):
+            agent_post.run("Xin chào", session_id="sess-uc03-post", run_id="run-uc03-post-err")
+    flush_trace_writer()
+
+    turn_spans = [o for o in lf_client.observations if o["name"] == "bizcare.uc03.turn"]
+    assert len(turn_spans) == 2
+    for span in turn_spans:
+        assert span["level"] == "ERROR"
+        assert span["status_message"] == "RuntimeError"
+
+    records = {r["run_id"]: r for r in _read_local_trace_records()}
+    assert records["run-uc03-pre-err"]["status"] == "error"
+    assert "pre-loop inbound failure" in str(records["run-uc03-pre-err"].get("error", ""))
+    assert records["run-uc03-post-err"]["status"] == "error"
+    assert "post-loop save failure" in str(records["run-uc03-post-err"].get("error", ""))
