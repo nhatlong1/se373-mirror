@@ -267,7 +267,7 @@ async def run_langfuse_recovery_loop(
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=current_backoff)
             break
-        except TimeoutError:
+        except TimeoutError:  # logging-guardrail: ignore[silent-except]: expected backoff sleep wakeup
             pass
 
         if stop_event.is_set() or not needs_langfuse_recovery():

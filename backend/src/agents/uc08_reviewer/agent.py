@@ -263,6 +263,7 @@ def _resolve_revision_timeout(timeout_seconds: float | None = None) -> float:
             if parsed > 0:
                 return parsed
         except ValueError:
+            # logging-guardrail: ignore[silent-except]: invalid env override falls back to default timeout
             pass
     return DEFAULT_REVISION_TIMEOUT_SECONDS
 

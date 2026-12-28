@@ -413,8 +413,8 @@ async def stream_operation_events(
         try:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(queue.put, event)
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            logger.debug("Skipping operation event %s because event loop closed: %s", event.op_id, exc)
 
     unsubscribe = registry.subscribe(on_event, op_id=op_id, replay=True)
     try:
@@ -456,8 +456,8 @@ async def stream_workspace_operations(
         try:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(queue.put, event)
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            logger.debug("Skipping workspace operation event %s because event loop closed: %s", event.op_id, exc)
 
     unsubscribe = registry.subscribe(
         on_event,

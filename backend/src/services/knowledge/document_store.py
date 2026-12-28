@@ -77,6 +77,7 @@ def _read_cgroup_cpu_quota() -> int | None:
                 if quota > 0 and period > 0:
                     return max(1, math.ceil(quota / period))
     except (OSError, ValueError):
+        # logging-guardrail: ignore[silent-except]: cgroup v2 files unavailable outside Linux containers
         pass
 
     try:
@@ -86,6 +87,7 @@ def _read_cgroup_cpu_quota() -> int | None:
             if quota > 0 and period > 0:
                 return max(1, math.ceil(quota / period))
     except (OSError, ValueError):
+        # logging-guardrail: ignore[silent-except]: cgroup v1 files unavailable outside Linux containers
         pass
 
     return None

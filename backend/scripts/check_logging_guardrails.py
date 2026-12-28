@@ -6,24 +6,28 @@ Enforces four invariants across ``backend/src``:
      schemas, static prompt modules, constant tables, Protocol interfaces, and
      logging configuration itself) are explicitly excluded so developers never
      add artificial log statements to non-runtime files.
-  2. Broad exception handlers (``except Exception``, ``except BaseException``, or
-     bare ``except:``) must not:
-       - swallow errors with a bare ``pass`` / ``...`` body,
-       - omit both a log call and a re-raise unless annotated with an explicit
-         inline opt-out pragma including a reason:
-         ``# logging-guardrail: ignore[broad-except]: <reason>``, or
-       - emit ``debug`` / ``info`` / ``warning`` / ``error`` / ``critical`` /
-         ``log`` calls without preserving stack traces via ``exc_info=True``
-         (or ``logger.exception``) unless the handler re-raises or is annotated
+  2. Exception handlers must follow strict observability hygiene:
+       - Broad exception handlers (``except Exception``, ``except BaseException``,
+         or bare ``except:``) must not swallow errors with a bare ``pass`` / ``...``
+         body, omit both a log call and an unconditional re-raise, or emit
+         ``debug`` / ``info`` / ``warning`` / ``error`` / ``critical`` / ``log``
+         calls without preserving stack traces via ``exc_info=True`` (or
+         ``logger.exception``) unless unconditionally re-raising or annotated
          with ``# logging-guardrail: ignore[broad-except]: <reason>``.
+       - Narrow exception handlers (``except <Error>:``) must not swallow errors
+         with a bare ``pass`` / ``...`` body unless annotated with an explicit
+         inline opt-out pragma including a reason:
+         ``# logging-guardrail: ignore[silent-except]: <reason>``.
   3. ``await asyncio.gather(..., return_exceptions=True)`` must not discard its
      return value (bare expression statement or assignment to ``_``) unless
      annotated with an explicit inline opt-out pragma including a reason:
      ``# logging-guardrail: ignore[discarded-gather]: <reason>``.
-  4. ``asyncio.create_task(...)`` and ``*.submit(...)`` calls must not discard
-     their returned task/future (bare expression statement or assignment to
-     ``_``) unless annotated with an explicit inline opt-out pragma including a
-     reason: ``# logging-guardrail: ignore[discarded-task]: <reason>``.
+  4. ``asyncio.create_task(...)``, ``*.submit(...)``, and local helper wrappers
+     returning their task/future must not discard their returned task/future
+     (bare expression statement or assignment to ``_``), and ``task.cancel()``
+     inside an async ``finally`` block must await the cancelled task, unless
+     annotated with an explicit inline opt-out pragma including a reason:
+     ``# logging-guardrail: ignore[discarded-task]: <reason>``.
 
 Run from the repo root:
     python backend/scripts/check_logging_guardrails.py
@@ -49,6 +53,7 @@ SRC = REPO_ROOT / "backend" / "src"
 MIN_COVERAGE_PCT: float = 80.0
 
 PRAGMA_RULE_BROAD_EXCEPT = "broad-except"
+PRAGMA_RULE_SILENT_EXCEPT = "silent-except"
 PRAGMA_RULE_DISCARDED_GATHER = "discarded-gather"
 PRAGMA_RULE_DISCARDED_TASK = "discarded-task"
 
@@ -149,6 +154,86 @@ def _is_noop_stmt(stmt: ast.stmt) -> bool:
     return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis
 
 
+def _block_can_exit(stmts: list[ast.stmt], *, include_loop_jumps: bool = True) -> bool:
+    """Return True if ``stmts`` can exit the enclosing handler without raising."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.Raise):
+            return False
+        if isinstance(stmt, ast.Return):
+            return True
+        if include_loop_jumps and isinstance(stmt, (ast.Break, ast.Continue)):
+            return True
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If):
+            if _block_can_exit(stmt.body, include_loop_jumps=include_loop_jumps) or _block_can_exit(
+                stmt.orelse, include_loop_jumps=include_loop_jumps
+            ):
+                return True
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            if _block_can_exit(stmt.body, include_loop_jumps=include_loop_jumps):
+                return True
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            if _block_can_exit(stmt.body, include_loop_jumps=False) or _block_can_exit(
+                stmt.orelse, include_loop_jumps=include_loop_jumps
+            ):
+                return True
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            if (
+                _block_can_exit(stmt.body, include_loop_jumps=include_loop_jumps)
+                or _block_can_exit(stmt.orelse, include_loop_jumps=include_loop_jumps)
+                or _block_can_exit(stmt.finalbody, include_loop_jumps=include_loop_jumps)
+                or any(_block_can_exit(h.body, include_loop_jumps=include_loop_jumps) for h in stmt.handlers)
+            ):
+                return True
+        elif isinstance(stmt, ast.Match):
+            if any(_block_can_exit(case.body, include_loop_jumps=include_loop_jumps) for case in stmt.cases):
+                return True
+    return False
+
+
+def _always_raises(stmts: list[ast.stmt]) -> bool:
+    """Return True only when every execution path through ``stmts`` ends in ``raise``."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.Raise):
+            return True
+        if isinstance(stmt, (ast.Return, ast.Break, ast.Continue)):
+            return False
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If):
+            if stmt.orelse and _always_raises(stmt.body) and _always_raises(stmt.orelse):
+                return True
+            if _block_can_exit(stmt.body) or _block_can_exit(stmt.orelse):
+                return False
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            if _always_raises(stmt.body):
+                return True
+            if _block_can_exit(stmt.body):
+                return False
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            if _block_can_exit(stmt.body, include_loop_jumps=False) or _block_can_exit(stmt.orelse):
+                return False
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            if _always_raises(stmt.finalbody):
+                return True
+            body_raises = _always_raises(stmt.body) or (bool(stmt.orelse) and _always_raises(stmt.orelse))
+            handlers_raise = all(_always_raises(h.body) for h in stmt.handlers)
+            if body_raises and handlers_raise:
+                return True
+            if (
+                _block_can_exit(stmt.body)
+                or _block_can_exit(stmt.orelse)
+                or _block_can_exit(stmt.finalbody)
+                or any(_block_can_exit(h.body) for h in stmt.handlers)
+            ):
+                return False
+        elif isinstance(stmt, ast.Match):
+            if any(_block_can_exit(case.body) for case in stmt.cases):
+                return False
+    return False
+
+
 def _walk_handler_body(handler: ast.ExceptHandler) -> list[ast.AST]:
     """Walk AST nodes inside a handler body without descending into nested ExceptHandlers."""
     nodes: list[ast.AST] = []
@@ -232,7 +317,25 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
     findings: list[Finding] = []
 
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler) or not _is_broad_exception(node):
+        if not isinstance(node, ast.ExceptHandler):
+            continue
+
+        if not _is_broad_exception(node):
+            if node.body and all(_is_noop_stmt(stmt) for stmt in node.body):
+                end_line = node.end_lineno or node.lineno
+                if _has_pragma_in_range(pragmas, PRAGMA_RULE_SILENT_EXCEPT, node.lineno, end_line):
+                    continue
+                findings.append(
+                    Finding(
+                        path=shown,
+                        line=node.lineno,
+                        message=(
+                            "Silent narrow exception handler (pass/...) hides failures; "
+                            "log the exception or annotate with "
+                            "`# logging-guardrail: ignore[silent-except]: <reason>`"
+                        ),
+                    )
+                )
             continue
 
         if node.body and all(_is_noop_stmt(stmt) for stmt in node.body):
@@ -248,8 +351,7 @@ def check_broad_except_file(path: Path, root: Path = SRC) -> list[Finding]:
             continue
 
         body_nodes = _walk_handler_body(node)
-        has_raise = any(isinstance(n, ast.Raise) for n in body_nodes)
-        if has_raise:
+        if _always_raises(node.body):
             continue
 
         log_calls = [n for n in body_nodes if isinstance(n, ast.Call) and _is_logger_call(n, LOG_EMIT_METHODS)]
@@ -340,8 +442,13 @@ def check_discarded_gather_file(path: Path, root: Path = SRC) -> list[Finding]:
     return findings
 
 
-def _is_discarded_task_call(call: ast.Call) -> str | None:
-    """Return a display label if ``call`` schedules a background task/future via create_task or submit."""
+def _is_discarded_task_call(
+    call: ast.Call,
+    *,
+    local_wrappers: frozenset[str] = frozenset(),
+    method_wrappers: frozenset[str] = frozenset(),
+) -> str | None:
+    """Return a display label if ``call`` schedules a background task/future via create_task, submit, or a wrapper."""
     func = call.func
     if isinstance(func, ast.Attribute) and func.attr == "create_task":
         return "asyncio.create_task(...)"
@@ -349,15 +456,152 @@ def _is_discarded_task_call(call: ast.Call) -> str | None:
         return "create_task(...)"
     if isinstance(func, ast.Attribute) and func.attr == "submit":
         return "*.submit(...)"
+    if isinstance(func, ast.Name) and func.id in local_wrappers:
+        return f"{func.id}(...)"
+    if isinstance(func, ast.Attribute) and func.attr in method_wrappers:
+        return f"*.{func.attr}(...)"
     return None
 
 
+def _returns_non_future_annotation(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Return True when a function's explicit return annotation is bool or None (not a Task/Future)."""
+    ret = fn.returns
+    if ret is None:
+        return False
+    if isinstance(ret, ast.Constant) and ret.value is None:
+        return True
+    if isinstance(ret, ast.Name) and ret.id in {"bool", "None"}:
+        return True
+    return False
+
+
+def _iter_function_own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """Walk AST nodes directly inside ``fn`` without descending into nested functions or classes."""
+    nodes: list[ast.AST] = []
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        nodes.append(current)
+        stack.extend(ast.iter_child_nodes(current))
+    return nodes
+
+
+def _collect_local_task_wrappers(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+    """Find local functions and methods in ``tree`` that return an unobserved create_task/submit task or future."""
+    fn_entries: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = []
+
+    def _visit(node: ast.AST, *, in_class: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                _visit(child, in_class=True)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_entries.append((child, in_class))
+                _visit(child, in_class=False)
+            else:
+                _visit(child, in_class=in_class)
+
+    _visit(tree, in_class=False)
+
+    local_wrappers: set[str] = set()
+    method_wrappers: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        frozen_local = frozenset(local_wrappers)
+        frozen_method = frozenset(method_wrappers)
+        for fn, is_method in fn_entries:
+            target_set = method_wrappers if is_method else local_wrappers
+            if fn.name in target_set or _returns_non_future_annotation(fn):
+                continue
+            own_nodes = _iter_function_own_nodes(fn)
+            task_vars: set[str] = set()
+            observed_vars: set[str] = set()
+            for n in own_nodes:
+                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+                    if (
+                        _is_discarded_task_call(n.value, local_wrappers=frozen_local, method_wrappers=frozen_method)
+                        is not None
+                    ):
+                        for tgt in n.targets:
+                            if isinstance(tgt, ast.Name):
+                                task_vars.add(tgt.id)
+                elif isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Call) and isinstance(n.target, ast.Name):
+                    if (
+                        _is_discarded_task_call(n.value, local_wrappers=frozen_local, method_wrappers=frozen_method)
+                        is not None
+                    ):
+                        task_vars.add(n.target.id)
+                elif (
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "add_done_callback"
+                    and isinstance(n.func.value, ast.Name)
+                ):
+                    observed_vars.add(n.func.value.id)
+
+            returns_unobserved_task = False
+            for n in own_nodes:
+                if not isinstance(n, ast.Return) or n.value is None:
+                    continue
+                if isinstance(n.value, ast.Call):
+                    if (
+                        _is_discarded_task_call(n.value, local_wrappers=frozen_local, method_wrappers=frozen_method)
+                        is not None
+                    ):
+                        returns_unobserved_task = True
+                        break
+                elif isinstance(n.value, ast.Name) and n.value.id in task_vars and n.value.id not in observed_vars:
+                    returns_unobserved_task = True
+                    break
+
+            if returns_unobserved_task:
+                target_set.add(fn.name)
+                changed = True
+
+    return frozenset(local_wrappers), frozenset(method_wrappers)
+
+
+def _iter_async_finally_blocks(tree: ast.AST) -> list[list[ast.stmt]]:
+    """Return ``finalbody`` statement lists for all ``try...finally`` blocks directly inside ``async def`` scopes."""
+    blocks: list[list[ast.stmt]] = []
+
+    def _visit(node: ast.AST, *, in_async: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.AsyncFunctionDef):
+                _visit(child, in_async=True)
+            elif isinstance(child, (ast.FunctionDef, ast.ClassDef)):
+                _visit(child, in_async=False)
+            else:
+                if in_async and isinstance(child, (ast.Try, ast.TryStar)) and child.finalbody:
+                    blocks.append(child.finalbody)
+                _visit(child, in_async=in_async)
+
+    _visit(tree, in_async=False)
+    return blocks
+
+
+def _awaited_targets_in_stmts(stmts: list[ast.stmt]) -> set[str]:
+    """Collect normalized expression strings (names/attributes) referenced inside ``await`` expressions."""
+    awaited: set[str] = set()
+    for stmt in stmts:
+        for node in ast.walk(stmt):
+            if not isinstance(node, ast.Await):
+                continue
+            for sub in ast.walk(node.value):
+                if isinstance(sub, (ast.Name, ast.Attribute)):
+                    awaited.add(ast.unparse(sub))
+    return awaited
+
+
 def check_discarded_task_file(path: Path, root: Path = SRC) -> list[Finding]:
-    """Check a single Python file for discarded ``asyncio.create_task(...)`` or ``*.submit(...)`` calls."""
+    """Check a single Python file for discarded task/future calls and unawaited task cancellations."""
     shown = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     pragmas = _extract_pragmas(source)
+    local_wrappers, method_wrappers = _collect_local_task_wrappers(tree)
     findings: list[Finding] = []
 
     for node in ast.walk(tree):
@@ -369,7 +613,11 @@ def check_discarded_task_file(path: Path, root: Path = SRC) -> list[Finding]:
             continue
         if not isinstance(node.value, ast.Call):
             continue
-        label = _is_discarded_task_call(node.value)
+        label = _is_discarded_task_call(
+            node.value,
+            local_wrappers=local_wrappers,
+            method_wrappers=method_wrappers,
+        )
         if label is None:
             continue
 
@@ -388,6 +636,34 @@ def check_discarded_task_file(path: Path, root: Path = SRC) -> list[Finding]:
                 ),
             )
         )
+
+    for finalbody in _iter_async_finally_blocks(tree):
+        awaited_targets = _awaited_targets_in_stmts(finalbody)
+        for stmt in finalbody:
+            for inner in ast.walk(stmt):
+                if not (
+                    isinstance(inner, ast.Call)
+                    and isinstance(inner.func, ast.Attribute)
+                    and inner.func.attr == "cancel"
+                ):
+                    continue
+                target_src = ast.unparse(inner.func.value)
+                if target_src in awaited_targets:
+                    continue
+                end_line = inner.end_lineno or inner.lineno
+                if _has_pragma_in_range(pragmas, PRAGMA_RULE_DISCARDED_TASK, inner.lineno, end_line):
+                    continue
+                findings.append(
+                    Finding(
+                        path=shown,
+                        line=inner.lineno,
+                        message=(
+                            f"Cancelled task `{target_src}.cancel()` in `finally` block is not awaited; "
+                            "await task completion (handling CancelledError) or annotate with "
+                            "`# logging-guardrail: ignore[discarded-task]: <reason>`"
+                        ),
+                    )
+                )
 
     return findings
 

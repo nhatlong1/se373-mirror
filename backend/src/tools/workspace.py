@@ -113,6 +113,7 @@ def workspace_urls() -> dict[str, str]:
             if url:
                 found[child.name] = url
     except (ConfigError, OSError):
+        # logging-guardrail: ignore[silent-except]: optional workspace directory scan returns discovered URLs
         pass
     return found
 
@@ -268,6 +269,7 @@ def minimal_meta(workspace_id: str) -> BusinessMeta:
             if isinstance(data, dict) and str(data.get("brand_name") or "").strip():
                 name = str(data["brand_name"]).strip()
         except (ConfigError, OSError, ValueError):
+            # logging-guardrail: ignore[silent-except]: optional profile brand_name falls back to workspace_id
             pass
     meta = BusinessMeta(
         workspace_id=workspace_id,

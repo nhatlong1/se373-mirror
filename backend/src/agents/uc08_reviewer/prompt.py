@@ -129,6 +129,7 @@ def load_workspace_meta_summary(workspace_id: str) -> dict[str, Any]:
                 if isinstance(data, dict):
                     return data
         except (ConfigError, OSError, ValueError):
+            # logging-guardrail: ignore[silent-except]: optional tenant profile falls back to workspace_id
             pass
     return {"workspace_id": workspace_id}
 
@@ -208,6 +209,7 @@ def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
                 if isinstance(data, dict):
                     result = data
         except (ConfigError, OSError, ValueError):
+            # logging-guardrail: ignore[silent-except]: optional business meta falls back to workspace_id
             pass
     if result is None:
         result = {"workspace_id": workspace_id}
@@ -260,6 +262,7 @@ def load_workspace_policy(workspace_id: str, *, include_meta: bool = True) -> di
             if isinstance(loaded, dict):
                 policy_data.update(loaded)
         except (OSError, ValueError):
+            # logging-guardrail: ignore[silent-except]: optional policy override file falls back to defaults
             pass
     if cache_key is not None and cache_key[3] is not None:
         try:
@@ -469,6 +472,7 @@ def load_workspace_brand_voice(workspace_id: str) -> str:
         if workspace_config_dir().joinpath(workspace_id).is_dir():
             return DEFAULT_BRAND_VOICE
     except OSError:
+        # logging-guardrail: ignore[silent-except]: unreadable workspace dir falls back to empty brand voice
         pass
     return ""
 

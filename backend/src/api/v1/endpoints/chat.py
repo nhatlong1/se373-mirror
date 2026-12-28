@@ -411,6 +411,23 @@ async def stream_chat_message(
         finally:
             if not worker.done():
                 worker.cancel()
+            try:
+                await asyncio.wait_for(worker, timeout=2.0)
+            except asyncio.CancelledError:
+                logger.debug("Chat stream worker cancelled ws=%s run=%s", workspace_id, run_id)
+            except TimeoutError:
+                logger.warning(
+                    "Chat stream worker did not exit within 2.0s after cancellation ws=%s run=%s",
+                    workspace_id,
+                    run_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Chat stream worker failed during disconnect cleanup ws=%s run=%s",
+                    workspace_id,
+                    run_id,
+                    exc_info=True,
+                )
 
     return StreamingResponse(
         event_generator(),

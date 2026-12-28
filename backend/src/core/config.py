@@ -42,7 +42,7 @@ from core.url_validation import validate_outbound_url
 
 try:
     dotenv.load_dotenv()
-except PermissionError:
+except PermissionError:  # logging-guardrail: ignore[silent-except]: sandboxed environments may disallow reading .env
     pass
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
