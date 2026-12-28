@@ -103,3 +103,85 @@ def test_log_consent_event_creates_audit_record(tmp_path):
     assert saved["event_type"] == "HEALTH_DATA_CONSENT"
     assert saved["decision"] == "granted"
     assert saved["health_terms"] == ["đau khớp gối"]
+
+
+def test_log_consent_event_masks_pii_and_secrets_for_non_denied_decisions(tmp_path):
+    raw_phone = "0912345678"
+    raw_cccd = "079201012345"
+    raw_card = "9704151234567890"
+    raw_secret = "sk-proj-consentsecret12345678"  # pragma: allowlist secret
+
+    for decision, msg in [
+        (ConsentDecision.PENDING, f"SĐT {raw_phone} CCCD {raw_cccd}"),
+        (ConsentDecision.GRANTED, f"Thẻ {raw_card} key {raw_secret}"),
+    ]:
+        record = log_consent_event(
+            workspace_id="iron-viet-fitness",
+            conversation_id=f"sess-{decision.value}",
+            decision=decision,
+            health_terms=["đau khớp gối"],
+            user_message=msg,
+            base_dir=str(tmp_path),
+        )
+        assert set(record.keys()) == {
+            "timestamp",
+            "workspace_id",
+            "conversation_id",
+            "event_type",
+            "decision",
+            "health_terms",
+            "policy_version",
+            "user_message_sample",
+        }
+        assert raw_phone not in record["user_message_sample"]
+        assert raw_cccd not in record["user_message_sample"]
+        assert raw_card not in record["user_message_sample"]
+        assert raw_secret not in record["user_message_sample"]
+
+    audit_file = tmp_path / "iron-viet-fitness_consent_audit.jsonl"
+    raw_disk = audit_file.read_text(encoding="utf-8")
+    assert raw_phone not in raw_disk
+    assert raw_cccd not in raw_disk
+    assert raw_card not in raw_disk
+    assert raw_secret not in raw_disk
+
+    lines = [json.loads(line) for line in raw_disk.strip().splitlines()]
+    assert len(lines) == 2
+    assert "[SĐT]" in lines[0]["user_message_sample"]
+    assert "[CCCD]" in lines[0]["user_message_sample"]
+    assert "[TÀI KHOẢN]" in lines[1]["user_message_sample"]
+    assert "[BÍ MẬT]" in lines[1]["user_message_sample"]
+
+
+def test_log_consent_event_denied_persists_zero_raw_health_terms_or_message(tmp_path):
+    raw_message = "Không đồng ý lưu đâu, tôi bị đau khớp gối, SĐT 0912345678 CCCD 079201012345"
+    record = log_consent_event(
+        workspace_id="iron-viet-fitness",
+        conversation_id="sess-denied-01",
+        decision=ConsentDecision.DENIED,
+        health_terms=["đau khớp gối", "tiền sử tim mạch"],
+        user_message=raw_message,
+        base_dir=str(tmp_path),
+    )
+
+    assert set(record.keys()) == {
+        "timestamp",
+        "workspace_id",
+        "conversation_id",
+        "event_type",
+        "decision",
+        "health_terms",
+        "policy_version",
+        "user_message_sample",
+    }
+    assert record["decision"] == "denied"
+    assert record["health_terms"] == []
+    assert record["user_message_sample"] == ""
+
+    audit_file = tmp_path / "iron-viet-fitness_consent_audit.jsonl"
+    raw_disk = audit_file.read_text(encoding="utf-8")
+    assert "đau khớp gối" not in raw_disk
+    assert "tiền sử tim mạch" not in raw_disk
+    assert "Không đồng ý" not in raw_disk
+    assert "0912345678" not in raw_disk
+    assert "079201012345" not in raw_disk

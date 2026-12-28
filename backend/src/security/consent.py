@@ -140,20 +140,31 @@ def log_consent_event(
     Log an immutable audit trail record for health data consent events.
     Stored under data/audit/{workspace_id}_consent_audit.jsonl.
     """
+    from security.hook import mask_for_audit
+
     clean_ws = (workspace_id or "default").strip()
     audit_dir = get_audit_dir(base_dir)
     audit_file = audit_dir / f"{clean_ws}_consent_audit.jsonl"
 
-    record = {
+    if decision == ConsentDecision.DENIED:
+        recorded_terms: list[str] = []
+        message_sample = ""
+    else:
+        recorded_terms = list(health_terms or [])
+        masked_message = mask_for_audit(user_message, workspace_id=clean_ws) if user_message else ""
+        message_sample = masked_message[:50] if isinstance(masked_message, str) else ""
+
+    raw_record = {
         "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
         "workspace_id": clean_ws,
         "conversation_id": conversation_id,
         "event_type": "HEALTH_DATA_CONSENT",
         "decision": decision.value,
-        "health_terms": health_terms,
+        "health_terms": recorded_terms,
         "policy_version": "v1.0",
-        "user_message_sample": user_message[:50] if user_message else "",
+        "user_message_sample": message_sample,
     }
+    record: dict[str, Any] = mask_for_audit(raw_record, workspace_id=clean_ws)
 
     line = json.dumps(record, ensure_ascii=False)
     with _audit_lock, open(audit_file, "a", encoding="utf-8") as f:
@@ -164,7 +175,7 @@ def log_consent_event(
         clean_ws,
         conversation_id,
         decision.value,
-        len(health_terms),
+        len(record["health_terms"]),
     )
     return record
 

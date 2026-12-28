@@ -110,6 +110,7 @@ def test_sliding_window_enforces_limit_and_recovers_after_window():
 def test_bucket_classification():
     assert classify_bucket("OPTIONS", "/api/chat/message") is None
     assert classify_bucket("GET", "/health") is None
+    assert classify_bucket("GET", "/health/ready") is None
     assert classify_bucket("POST", "/api/chat/message") == "chat"
     assert classify_bucket("POST", "/api/v1/chat/message/stream") == "chat"
     assert classify_bucket("POST", "/api/v1/auth/login") == "auth"
@@ -328,3 +329,23 @@ def test_app_auth_login_blocks_rotating_xff_bypass():
 
     assert all(code != 429 for code in statuses[:auth_limit]), statuses
     assert all(code == 429 for code in statuses[auth_limit:]), statuses
+
+
+def test_readiness_endpoint_exempt_from_default_rate_limit():
+    """Sending more than 120 GET /health/ready requests within one window never triggers HTTP 429."""
+    from core.middleware import HEADER_REQUEST_ID
+
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    default_limit = app.state.rate_limiter.limits["default"]
+    assert default_limit <= 120
+
+    total_requests = max(125, default_limit + 10)
+    statuses = []
+    for _ in range(total_requests):
+        resp = client.get("/health/ready")
+        statuses.append(resp.status_code)
+        assert HEADER_REQUEST_ID in resp.headers
+        assert HEADER_RATELIMIT_LIMIT not in resp.headers
+
+    assert all(code != 429 for code in statuses)
+    assert all(code == 200 for code in statuses)

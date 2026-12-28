@@ -117,6 +117,7 @@ class ReadinessProbeRegistry:
         self._probes: dict[str, _RegisteredProbe] = {}
         self._cache: dict[str, tuple[float, ProbeResult]] = {}
         self._inflight: dict[str, concurrent.futures.Future[ProbeResult]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
 
     @property
     def cache_ttl_seconds(self) -> float:
@@ -155,28 +156,17 @@ class ReadinessProbeRegistry:
         with self._lock:
             return list(self._probes.keys())
 
-    async def check_one(self, name: str) -> ProbeResult:
-        """Return cached or freshly probed health for ``name`` with single-flight deduplication."""
-        now = self._clock()
-        is_leader = False
+    def _discard_task(self, task: asyncio.Task[None]) -> None:
         with self._lock:
-            entry = self._probes.get(name)
-            if entry is None:
-                raise KeyError(f"Unknown readiness probe: {name!r}")
+            self._tasks.discard(task)
 
-            cached = self._cache.get(name)
-            if cached is not None and now < cached[0]:
-                return cached[1]
-
-            inflight = self._inflight.get(name)
-            if inflight is None:
-                inflight = concurrent.futures.Future()
-                self._inflight[name] = inflight
-                is_leader = True
-
-        if not is_leader:
-            return await asyncio.wrap_future(inflight)
-
+    async def _run_probe(
+        self,
+        name: str,
+        entry: _RegisteredProbe,
+        inflight: concurrent.futures.Future[ProbeResult],
+    ) -> None:
+        """Execute a single-flight probe in a dedicated task and resolve the shared future."""
         timeout = entry.timeout_seconds if entry.timeout_seconds is not None else self._probe_timeout_seconds
         started = self._clock()
         result: ProbeResult | None = None
@@ -223,9 +213,42 @@ class ReadinessProbeRegistry:
                 if result is not None:
                     inflight.set_result(result)
                 else:
-                    inflight.set_exception(RuntimeError("probe_cancelled"))
+                    inflight.cancel()  # logging-guardrail: ignore[discarded-task]: Future notifies waiters
 
-        return result
+    async def check_one(self, name: str) -> ProbeResult:
+        """Return cached or freshly probed health for ``name`` with single-flight deduplication."""
+        now = self._clock()
+        is_leader = False
+        with self._lock:
+            entry = self._probes.get(name)
+            if entry is None:
+                raise KeyError(f"Unknown readiness probe: {name!r}")
+
+            cached = self._cache.get(name)
+            if cached is not None and now < cached[0]:
+                return cached[1]
+
+            inflight = self._inflight.get(name)
+            if inflight is None:
+                inflight = concurrent.futures.Future()
+                self._inflight[name] = inflight
+                is_leader = True
+
+        if is_leader:
+            try:
+                task = asyncio.create_task(self._run_probe(name, entry, inflight), name=f"readiness-probe-{name}")
+            except Exception:
+                with self._lock:
+                    if self._inflight.get(name) is inflight:
+                        self._inflight.pop(name, None)
+                raise
+            with self._lock:
+                self._tasks.add(task)
+            task.add_done_callback(self._discard_task)
+
+        wrapped = asyncio.wrap_future(inflight)
+        wrapped.add_done_callback(_consume_future_exception)
+        return await asyncio.shield(wrapped)
 
     async def check_all(self) -> dict[str, ProbeResult]:
         """Run all registered probes concurrently and return a map of dependency name to result."""
@@ -333,19 +356,38 @@ def _check_single_sqlite_path(db_path: str, *, timeout: float) -> None:
         raise PermissionError(f"SQLite parent directory not writable for {path.name}")
 
 
-def _probe_sqlite(*, timeout: float) -> None:
-    """Verify all explicitly configured SQLite stores (or the SQLite engine when none are configured)."""
-    configured_paths: list[str] = []
-    for env_var in SQLITE_DB_ENV_VARS:
+def _consume_future_exception(fut: asyncio.Future[ProbeResult]) -> None:
+    """Retrieve exceptions from detached wrapped futures so asyncio does not log warnings."""
+    if not fut.cancelled():
+        fut.exception()
+
+
+def _resolve_sqlite_paths() -> list[str]:
+    """Resolve all configured or default SQLite store paths without creating missing directories."""
+    from core.config import channels_db_path
+    from memory.config import get_checkpoint_base_dir
+    from services import auth as auth_mod
+    from tools import ticket_store as ticket_store_mod
+
+    default_resolvers: tuple[tuple[str, Callable[[], str]], ...] = (
+        ("AUTH_DB_PATH", lambda: str(auth_mod.DEFAULT_AUTH_DB)),
+        ("TICKETS_DB_PATH", lambda: str(ticket_store_mod.DEFAULT_DB)),
+        ("CHANNELS_DB_PATH", lambda: str(channels_db_path())),
+        ("CUSTOMER_PROFILES_DB_PATH", lambda: str(get_checkpoint_base_dir() / "customer_profiles.db")),
+    )
+
+    resolved_paths: list[str] = []
+    for env_var, default_fn in default_resolvers:
         raw = (os.getenv(env_var) or "").strip()
-        if raw and raw not in configured_paths:
-            configured_paths.append(raw)
+        db_path = raw or default_fn()
+        if db_path and db_path not in resolved_paths:
+            resolved_paths.append(db_path)
+    return resolved_paths
 
-    if not configured_paths:
-        _check_single_sqlite_path(":memory:", timeout=timeout)
-        return
 
-    for db_path in configured_paths:
+def _probe_sqlite(*, timeout: float) -> None:
+    """Verify all configured or default SQLite stores without creating missing directories or files."""
+    for db_path in _resolve_sqlite_paths():
         _check_single_sqlite_path(db_path, timeout=timeout)
 
 

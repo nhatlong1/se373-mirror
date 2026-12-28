@@ -1577,10 +1577,10 @@ def test_noop_prune_skips_trace_records_delete_and_active_prune_uses_passive_che
         )
 
     db_path = ws_dir / trace_index.INDEX_FILE
-    # Attach SQL trace callback to the cached connection on this thread.
-    conn, _ = trace_index._get_cached_connection(db_path)
+    # Attach SQL trace callback to the pooled connection and return it to the pool for reuse.
     executed_sql: list[str] = []
-    conn.set_trace_callback(executed_sql.append)
+    with trace_index._cached_connection(db_path) as (conn, _):
+        conn.set_trace_callback(executed_sql.append)
     try:
         # 1. No-op prune: zero expired runs -> must NOT run DELETE on trace_records or BEGIN IMMEDIATE.
         noop_res = trace_index.prune_workspace_traces(ws, ws_dir, max_age_days=30, max_runs=100, reclaim_space=True)
@@ -1591,14 +1591,15 @@ def test_noop_prune_skips_trace_records_delete_and_active_prune_uses_passive_che
 
         # 2. Explicit orphan cleanup: insert orphaned rows and verify bounded NOT EXISTS delete (no NOT IN).
         executed_sql.clear()
-        conn.executemany(
-            "INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id) "
-            "VALUES (?, ?, NULL, ?, ?)",
-            [
-                (f"orphan-{i}", json.dumps({"run_id": f"orphan-{i}", "workspace_id": ws}), now.isoformat(), ws)
-                for i in range(5)
-            ],
-        )
+        with trace_index._cached_connection(db_path) as (insert_conn, _):
+            insert_conn.executemany(
+                "INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id) "
+                "VALUES (?, ?, NULL, ?, ?)",
+                [
+                    (f"orphan-{i}", json.dumps({"run_id": f"orphan-{i}", "workspace_id": ws}), now.isoformat(), ws)
+                    for i in range(5)
+                ],
+            )
         orphan_res = trace_index.prune_workspace_traces(
             ws,
             ws_dir,
@@ -1681,9 +1682,13 @@ def test_connection_reuse_inode_invalidation_and_writer_shutdown_cleanup(
             {"run_id": f"run-w-{i}", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
         )
     assert writer.flush(timeout=5.0) is True
-    assert len(trace_index._all_cached_conns) > 0
+    idle_before, active_before = trace_index._pool_counts()
+    assert idle_before > 0
+    assert active_before == 0
     assert writer.shutdown(timeout=5.0) is True
-    assert len(trace_index._all_cached_conns) == 0
+    idle_after, active_after = trace_index._pool_counts()
+    assert idle_after == 0
+    assert active_after == 0
 
 
 def test_v5_to_v6_schema_migration_backfills_summary_state_json(
@@ -2133,3 +2138,387 @@ def test_dashboard_cache_enforces_bounded_lru_size(
     cached_days = {key[3] for key in trace_index._dashboard_cache}
     assert 1 not in cached_days
     assert total_keys in cached_days
+
+
+def test_bounded_pool_ephemeral_threads_no_fd_leak_and_lru_caps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.close_cached_connections()
+    ws = "ws-ephemeral-pool"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {"run_id": "run-eph-1", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
+    )
+    trace_index.close_cached_connections()
+
+    open_lock = threading.Lock()
+    open_conns: set[int] = set()
+    orig_connect = trace_index._connect
+    orig_close_quietly = trace_index._close_quietly
+
+    def _tracking_connect(db_path: Path) -> sqlite3.Connection:
+        conn = orig_connect(db_path)
+        with open_lock:
+            open_conns.add(id(conn))
+        return conn
+
+    def _tracking_close_quietly(conn: sqlite3.Connection) -> None:
+        orig_close_quietly(conn)
+        with open_lock:
+            open_conns.discard(id(conn))
+
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            res = trace_index.query_runs(ws, ws_dir, limit=10)
+            assert res["total"] == 1
+        except BaseException as exc:  # noqa: BLE001 - capture worker thread failure
+            errors.append(exc)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(trace_index, "_POOL_MAX_IDLE_PER_DB", 3)
+        mp.setattr(trace_index, "_POOL_MAX_IDLE_TOTAL", 6)
+        mp.setattr(trace_index, "_connect", _tracking_connect)
+        mp.setattr(trace_index, "_close_quietly", _tracking_close_quietly)
+
+        threads = [threading.Thread(target=_worker) for _ in range(50)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+            assert not t.is_alive()
+
+        assert errors == []
+        idle_cnt, active_cnt = trace_index._pool_counts()
+        assert active_cnt == 0
+        assert 1 <= idle_cnt <= 3
+        with open_lock:
+            assert len(open_conns) == idle_cnt
+            assert len(open_conns) <= 3
+
+        # Verify global LRU cap across multiple workspace databases.
+        for i in range(10):
+            multi_ws = f"ws-multi-{i}"
+            multi_dir = tmp_path / multi_ws
+            trace_index.append_trace_record(
+                multi_ws,
+                multi_dir,
+                {
+                    "run_id": f"run-m-{i}",
+                    "node": "workflow",
+                    "workspace_id": multi_ws,
+                    "timestamp": now,
+                    "status": "success",
+                },
+            )
+
+        idle_cnt, active_cnt = trace_index._pool_counts()
+        assert active_cnt == 0
+        assert idle_cnt <= 6
+        with open_lock:
+            assert len(open_conns) == idle_cnt
+            assert len(open_conns) <= 6
+
+
+def test_writer_shutdown_timeout_closes_only_idle_and_defers_active_handle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from observability.trace_writer import ManagedTraceWriter
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.close_cached_connections()
+    ws = "ws-shutdown-safe"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    # Seed DB and leave 1 idle connection in the pool.
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {"run_id": "run-seed", "node": "workflow", "workspace_id": ws, "timestamp": now, "status": "success"},
+    )
+    db_path = ws_dir / trace_index.INDEX_FILE
+
+    # Also open a second DB so there is definitely an idle pooled handle when the slow worker runs.
+    ws_other = "ws-shutdown-idle"
+    ws_other_dir = tmp_path / ws_other
+    trace_index.append_trace_record(
+        ws_other,
+        ws_other_dir,
+        {"run_id": "run-idle", "node": "workflow", "workspace_id": ws_other, "timestamp": now, "status": "success"},
+    )
+
+    entered = threading.Event()
+    release = threading.Event()
+    worker_done = threading.Event()
+    worker_errors: list[BaseException] = []
+    worker_conn_holder: list[sqlite3.Connection] = []
+
+    def _slow_write() -> None:
+        try:
+            with trace_index._cached_connection(db_path) as (conn, _):
+                worker_conn_holder.append(conn)
+                entered.set()
+                assert release.wait(timeout=10.0)
+                # Must still be usable on the owning thread even after shutdown() timed out.
+                row = conn.execute("SELECT COUNT(*) FROM trace_runs").fetchone()
+                assert row is not None and int(row[0]) == 1
+        except BaseException as exc:  # noqa: BLE001 - capture worker thread failure for main thread assertion
+            worker_errors.append(exc)
+        finally:
+            worker_done.set()
+
+    writer = ManagedTraceWriter(max_workers=1, thread_name_prefix="test-slow-shutdown")
+    writer.set_sync_mode(False)
+    assert writer.submit(_slow_write) is True
+    assert entered.wait(timeout=5.0)
+
+    # Shutdown times out while _slow_write holds its checked-out connection.
+    drained = writer.shutdown(timeout=0.05)
+    assert drained is False
+
+    # Idle handles were closed immediately; the active handle remains checked out (not closed cross-thread).
+    idle_during, active_during = trace_index._pool_counts()
+    assert idle_during == 0
+    assert active_during == 1
+
+    # Release the slow worker; it should finish without ProgrammingError and close its handle on check-in.
+    release.set()
+    assert worker_done.wait(timeout=5.0)
+    assert worker_errors == []
+
+    idle_after, active_after = trace_index._pool_counts()
+    assert idle_after == 0
+    assert active_after == 0
+    assert len(worker_conn_holder) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        worker_conn_holder[0].execute("SELECT 1")
+
+
+def test_concurrent_writes_with_dashboard_and_query_runs_read_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    trace_index.clear_dashboard_cache()
+    trace_index.close_cached_connections()
+    ws = "ws-concurrent-snapshots"
+    ws_dir = tmp_path / ws
+    base_ts = datetime.now(UTC)
+    since = (base_ts - timedelta(days=6)).isoformat()
+
+    # Seed initial run so DB exists before concurrent stress starts.
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-init",
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-init",
+            "timestamp": base_ts.isoformat(),
+            "handler": "uc02",
+            "status": "success",
+            "total_latency_ms": 100,
+        },
+    )
+
+    stop_event = threading.Event()
+    errors: list[BaseException] = []
+    statuses = ("success", "error", "degraded")
+    handlers = ("uc01", "uc02", "uc03")
+
+    def _writer_loop() -> None:
+        try:
+            for i in range(60):
+                trace_index.append_trace_record(
+                    ws,
+                    ws_dir,
+                    {
+                        "run_id": f"run-stress-{i:03d}",
+                        "node": "workflow",
+                        "workspace_id": ws,
+                        "conversation_id": f"conv-{i % 10}",
+                        "timestamp": (base_ts - timedelta(seconds=i)).isoformat(),
+                        "handler": handlers[i % len(handlers)],
+                        "status": statuses[i % len(statuses)],
+                        "total_latency_ms": 50 + (i * 10),
+                        "token_usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 5,
+                            "total_tokens": 15,
+                            "estimated_cost_usd": 0.001,
+                        },
+                    },
+                )
+        except BaseException as exc:  # noqa: BLE001 - capture worker thread failure
+            errors.append(exc)
+        finally:
+            stop_event.set()
+
+    def _dashboard_reader() -> None:
+        try:
+            iteration = 0
+            while not stop_event.is_set() or iteration < 10:
+                # Alternate clearing cache to stress both snapshot cache-miss and fast-path cache-hit.
+                if iteration % 2 == 0:
+                    trace_index.clear_dashboard_cache()
+                agg = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since)
+                total_runs = agg["totals"]["runs"]
+                assert total_runs >= 1
+                assert sum(agg["by_status"].values()) == total_runs
+                assert sum(agg["by_handler"].values()) == total_runs
+                assert sum(agg["by_channel"].values()) == total_runs
+                assert sum(day["runs"] for day in agg["series"]) == total_runs
+                assert agg["totals"]["p95_latency_ms"] is not None
+                iteration += 1
+        except BaseException as exc:  # noqa: BLE001 - capture worker thread failure
+            errors.append(exc)
+
+    def _runs_reader() -> None:
+        try:
+            iteration = 0
+            while not stop_event.is_set() or iteration < 10:
+                res = trace_index.query_runs(ws, ws_dir, limit=200)
+                assert res["total"] == len(res["runs"])
+                assert res["total"] >= 1
+                iteration += 1
+        except BaseException as exc:  # noqa: BLE001 - capture worker thread failure
+            errors.append(exc)
+
+    writer_t = threading.Thread(target=_writer_loop)
+    dash_t = threading.Thread(target=_dashboard_reader)
+    runs_t = threading.Thread(target=_runs_reader)
+    for t in (writer_t, dash_t, runs_t):
+        t.start()
+    for t in (writer_t, dash_t, runs_t):
+        t.join(timeout=30.0)
+        assert not t.is_alive()
+
+    assert errors == []
+
+    # Final dashboard query matches total 61 runs and no pooled connection retains an open transaction.
+    final_agg = trace_index.query_dashboard_aggregates(ws, ws_dir, days=7, since=since)
+    assert final_agg["totals"]["runs"] == 61
+    assert sum(final_agg["by_status"].values()) == 61
+    with trace_index._pool_lock:
+        for pooled in trace_index._idle_lru.values():
+            assert pooled.conn.in_transaction is False
+
+
+def test_incremental_fold_null_intent_classification_matches_trace_explorer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-null-intent-parity"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    # First callback has no intent_classification key; second callback has intent_classification=None.
+    cb1 = {
+        "run_id": "run-null-ic-1",
+        "node": "callback",
+        "workspace_id": ws,
+        "conversation_id": "conv-ic-1",
+        "timestamp": now,
+        "input_message": "xin chào",
+        "tool_calls": [{"name": "search_kb", "status": "ok"}],
+    }
+    cb2 = {
+        "run_id": "run-null-ic-1",
+        "node": "callback",
+        "workspace_id": ws,
+        "conversation_id": "conv-ic-1",
+        "timestamp": now,
+        "intent_classification": None,
+        "total_latency_ms": 85,
+    }
+    trace_index.append_trace_record(ws, ws_dir, cb1)
+    trace_index.append_trace_record(ws, ws_dir, cb2)
+
+    indexed = trace_index.query_runs(ws, ws_dir)
+    assert indexed["total"] == 1
+    indexed_run = indexed["runs"][0]
+    assert "missing_intent" not in indexed_run["flags"]
+
+    # Compare directly against trace_explorer's in-memory summary builder for exact parity.
+    explorer_summary = trace_explorer.summarize("run-null-ic-1", [cb1, cb2], workspace_id=ws)
+    assert "missing_intent" not in explorer_summary["flags"]
+    assert indexed_run["flags"] == explorer_summary["flags"]
+    assert indexed_run["status"] == explorer_summary["status"]
+
+
+def test_query_run_records_workspace_isolation_and_corrupt_json_resilience(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    ws = "ws-iso-target"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": "run-iso-1",
+            "node": "workflow",
+            "workspace_id": ws,
+            "timestamp": now,
+            "status": "success",
+        },
+    )
+
+    db_path = ws_dir / trace_index.INDEX_FILE
+    with trace_index._cached_connection(db_path) as (conn, _):
+        conn.executemany(
+            "INSERT INTO trace_records (run_id, record_json, byte_offset, timestamp, workspace_id) "
+            "VALUES (?, ?, NULL, ?, ?)",
+            [
+                # Legacy NULL workspace_id column with no workspace_id in JSON -> allowed
+                ("run-iso-1", json.dumps({"run_id": "run-iso-1", "node": "callback", "seq_tag": "legacy"}), now, None),
+                # Explicit other workspace in SQL and JSON -> excluded
+                (
+                    "run-iso-1",
+                    json.dumps({"run_id": "run-iso-1", "workspace_id": "ws-other", "node": "callback"}),
+                    now,
+                    "ws-other",
+                ),
+                # NULL workspace_id column but other workspace in JSON -> excluded by defence-in-depth
+                (
+                    "run-iso-1",
+                    json.dumps({"run_id": "run-iso-1", "workspace_id": "ws-other", "node": "callback"}),
+                    now,
+                    None,
+                ),
+                # Corrupt JSON -> skipped without raising JSONDecodeError
+                ("run-iso-1", "{corrupt-json", now, ws),
+                # Non-dict JSON -> skipped
+                ("run-iso-1", '["not", "a", "dict"]', now, ws),
+                # Run with ONLY corrupt and cross-workspace rows -> returns None
+                ("run-corrupt-only", "{broken", now, ws),
+                (
+                    "run-corrupt-only",
+                    json.dumps({"run_id": "run-corrupt-only", "workspace_id": "ws-other"}),
+                    now,
+                    "ws-other",
+                ),
+            ],
+        )
+
+    records = trace_index.query_run_records(ws, ws_dir, "run-iso-1")
+    assert records is not None
+    assert len(records) == 2
+    assert records[0]["workspace_id"] == ws
+    assert records[1]["seq_tag"] == "legacy"
+
+    assert trace_index.query_run_records(ws, ws_dir, "run-corrupt-only") is None

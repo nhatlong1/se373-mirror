@@ -35,6 +35,7 @@ def _write_valid_repo(
     requirements_gitops: str | None = None,
     pre_commit_config: str | None = None,
     pyproject_toml: str | None = None,
+    dependabot_yml: str | None = None,
 ) -> None:
     (root / ".github").mkdir(parents=True, exist_ok=True)
     (root / "backend").mkdir(parents=True, exist_ok=True)
@@ -100,6 +101,33 @@ def _write_valid_repo(
             "dev = [\n"
             '    "ruff==0.17.8",\n'
             "]\n"
+        ),
+        encoding="utf-8",
+    )
+    (root / ".github" / "dependabot.yml").write_text(
+        dependabot_yml
+        if dependabot_yml is not None
+        else (
+            "version: 2\n"
+            "updates:\n"
+            '  - package-ecosystem: "pip"\n'
+            '    directory: "/.github"\n'
+            "    schedule:\n"
+            '      interval: "weekly"\n'
+            "    ignore:\n"
+            '      - dependency-name: "ruff"\n'
+            '      - dependency-name: "pyyaml"\n'
+            '      - dependency-name: "detect-secrets"\n'
+            '      - dependency-name: "actionlint-py"\n'
+            '      - dependency-name: "shellcheck-py"\n'
+            '  - package-ecosystem: "pip"\n'
+            '    directory: "/backend"\n'
+            "    schedule:\n"
+            '      interval: "weekly"\n'
+            "    ignore:\n"
+            '      - dependency-name: "pyvi"\n'
+            '      - dependency-name: "ruff"\n'
+            '      - dependency-name: "pyyaml"\n'
         ),
         encoding="utf-8",
     )
@@ -271,3 +299,155 @@ def test_non_exact_version_specifier_fails(tmp_path: Path) -> None:
     assert len(findings) == 1
     assert "backend/pyproject.toml" in str(findings[0])
     assert "exact '==' pin" in str(findings[0])
+
+
+def test_missing_dependabot_yml_fails(tmp_path: Path) -> None:
+    checker = _load_checker()
+    _write_valid_repo(tmp_path)
+    (tmp_path / ".github" / "dependabot.yml").unlink()
+
+    findings = checker.check_lint_tool_versions(tmp_path)
+    assert len(findings) == 1
+    assert ".github/dependabot.yml" in str(findings[0])
+    assert "failed to parse YAML" in str(findings[0])
+    assert checker.main(["--repo-root", str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("target_dir", "missing_tool"),
+    [
+        ("/.github", "ruff"),
+        ("/.github", "pyyaml"),
+        ("/.github", "detect-secrets"),
+        ("/.github", "actionlint-py"),
+        ("/.github", "shellcheck-py"),
+        ("/backend", "ruff"),
+        ("/backend", "pyyaml"),
+    ],
+)
+def test_missing_dependabot_ignore_entry_fails(tmp_path: Path, target_dir: str, missing_tool: str) -> None:
+    checker = _load_checker()
+    _write_valid_repo(tmp_path)
+    dependabot_path = tmp_path / ".github" / "dependabot.yml"
+    lines = dependabot_path.read_text(encoding="utf-8").splitlines(keepends=True)
+
+    # Remove the ignore entry only inside the targeted directory block
+    in_target = False
+    filtered: list[str] = []
+    removed = False
+    for line in lines:
+        if 'directory: "' in line:
+            in_target = f'directory: "{target_dir}"' in line
+        if in_target and not removed and f'dependency-name: "{missing_tool}"' in line:
+            removed = True
+            continue
+        filtered.append(line)
+    assert removed
+    dependabot_path.write_text("".join(filtered), encoding="utf-8")
+
+    findings = checker.check_lint_tool_versions(tmp_path)
+    assert len(findings) == 1
+    assert ".github/dependabot.yml" in str(findings[0])
+    assert target_dir in str(findings[0])
+    assert f"missing unconditional ignore for '{missing_tool}'" in str(findings[0])
+    assert checker.main(["--repo-root", str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("restriction_key", "restriction_value"),
+    [
+        ("update-types", '["version-update:semver-major"]'),
+        ("versions", '[">= 1.0.0"]'),
+    ],
+)
+@pytest.mark.parametrize(
+    ("target_dir", "tool"),
+    [
+        ("/.github", "ruff"),
+        ("/backend", "pyyaml"),
+    ],
+)
+def test_scoped_dependabot_ignore_entry_fails(
+    tmp_path: Path,
+    target_dir: str,
+    tool: str,
+    restriction_key: str,
+    restriction_value: str,
+) -> None:
+    checker = _load_checker()
+    _write_valid_repo(tmp_path)
+    dependabot_path = tmp_path / ".github" / "dependabot.yml"
+    lines = dependabot_path.read_text(encoding="utf-8").splitlines(keepends=True)
+
+    in_target = False
+    updated: list[str] = []
+    patched = False
+    for line in lines:
+        if 'directory: "' in line:
+            in_target = f'directory: "{target_dir}"' in line
+        updated.append(line)
+        if in_target and not patched and f'dependency-name: "{tool}"' in line:
+            updated.append(f"        {restriction_key}: {restriction_value}\n")
+            patched = True
+    assert patched
+    dependabot_path.write_text("".join(updated), encoding="utf-8")
+
+    findings = checker.check_lint_tool_versions(tmp_path)
+    assert len(findings) == 1
+    assert ".github/dependabot.yml" in str(findings[0])
+    assert target_dir in str(findings[0])
+    assert tool in str(findings[0])
+    assert restriction_key in str(findings[0])
+    assert checker.main(["--repo-root", str(tmp_path)]) == 1
+
+
+def test_dependabot_directories_list_and_pep503_normalization_pass(tmp_path: Path) -> None:
+    checker = _load_checker()
+    _write_valid_repo(
+        tmp_path,
+        dependabot_yml=(
+            "version: 2\n"
+            "updates:\n"
+            '  - package-ecosystem: "pip"\n'
+            "    directories:\n"
+            '      - "/.github/"\n'
+            '      - "/backend"\n'
+            "    schedule:\n"
+            '      interval: "weekly"\n'
+            "    ignore:\n"
+            '      - dependency-name: "Ruff"\n'
+            '      - dependency-name: "PyYAML"\n'
+            '      - dependency-name: "detect_secrets"\n'
+            '      - dependency-name: "actionlint_py"\n'
+            '      - dependency-name: "shellcheck.py"\n'
+        ),
+    )
+
+    assert checker.check_lint_tool_versions(tmp_path) == []
+    assert checker.main(["--repo-root", str(tmp_path)]) == 0
+
+
+def test_missing_dependabot_pip_rule_for_directory_fails(tmp_path: Path) -> None:
+    checker = _load_checker()
+    _write_valid_repo(
+        tmp_path,
+        dependabot_yml=(
+            "version: 2\n"
+            "updates:\n"
+            '  - package-ecosystem: "pip"\n'
+            '    directory: "/.github"\n'
+            "    schedule:\n"
+            '      interval: "weekly"\n'
+            "    ignore:\n"
+            '      - dependency-name: "ruff"\n'
+            '      - dependency-name: "pyyaml"\n'
+            '      - dependency-name: "detect-secrets"\n'
+            '      - dependency-name: "actionlint-py"\n'
+            '      - dependency-name: "shellcheck-py"\n'
+        ),
+    )
+
+    findings = checker.check_lint_tool_versions(tmp_path)
+    assert len(findings) == 1
+    assert ".github/dependabot.yml" in str(findings[0])
+    assert "missing 'pip' update rule for '/backend'" in str(findings[0])

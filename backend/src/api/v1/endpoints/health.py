@@ -113,7 +113,8 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
         )
         worker_unhealthy = (not sse_worker_status.running) or (not messenger_queue_status.running)
 
-    any_unhealthy = worker_unhealthy or any(dep.status == "unhealthy" for dep in dependencies.values())
+    shutting_down = bool(getattr(request.app.state, "shutting_down", False))
+    any_unhealthy = shutting_down or worker_unhealthy or any(dep.status == "unhealthy" for dep in dependencies.values())
     telemetry_degraded = bool(snapshot.get("degraded", False)) or (
         telemetry.enabled and telemetry.auth_verified is False
     )

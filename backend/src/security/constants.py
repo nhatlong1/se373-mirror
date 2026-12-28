@@ -78,6 +78,35 @@ SENSITIVE_DICT_KEYS = frozenset(
     }
 )
 
+# Shared structured trace/entity identifier keys whose scalar values must not be
+# corrupted by phone/CCCD/card heuristics across security and observability maskers.
+STRUCTURED_ID_ALLOWLIST_KEYS: frozenset[str] = frozenset(
+    {
+        "langfuse_trace_id",
+        "review_id",
+        "run_id",
+        "workspace_id",
+        "conversation_id",
+        "order_id",
+        "order_code",
+        "booking_id",
+        "booking_code",
+        "ticket_id",
+        "action_id",
+        "tool_call_id",
+        "proposed_run_id",
+        "decided_run_id",
+        "doc_id",
+        "slot_id",
+        "branch_id",
+        "location_id",
+        "service_id",
+        "zone_id",
+        "product_code",
+        "sku",
+    }
+)
+
 # Standardized placeholders aligned with utils.pii_mask / pii-tracer
 REDACTED_CCCD = f"[{LABEL_VI.get('cccd', 'CCCD')}]"
 REDACTED_CARD = f"[{LABEL_VI.get('account_number', 'TÀI KHOẢN')}]"

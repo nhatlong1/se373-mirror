@@ -134,9 +134,15 @@ class ManagedTraceWriter:
             executor.shutdown(wait=False, cancel_futures=not drained)
         from observability.trace_index import close_cached_connections
 
-        close_cached_connections()
+        # Close only idle pooled connections immediately; any active connection still checked out
+        # by a timed-out worker is marked for deferred close on its owning thread upon check-in.
+        closed_idle = close_cached_connections()
         if not drained:
-            logger.warning("Trace writer shutdown timed out after %.2fs with pending writes", timeout)
+            logger.warning(
+                "Trace writer shutdown timed out after %.2fs with pending writes (closed %d idle pooled connections)",
+                timeout,
+                closed_idle,
+            )
         return drained
 
 

@@ -677,7 +677,7 @@ def test_bootstrap_logging_fallback_respects_debug_level_and_format_env_vars(res
 
 
 def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_info(restore_logging):
-    """AccessLogMiddleware logs GET /health <400 at DEBUG, >=400 at INFO, and other paths at INFO."""
+    """AccessLogMiddleware logs GET /health and /health/ready <400 at DEBUG, >=400 at INFO, and other paths at INFO."""
     from fastapi.responses import JSONResponse
 
     app = FastAPI()
@@ -685,6 +685,7 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
     app.add_middleware(RequestIDMiddleware)
 
     health_status = {"code": 200}
+    ready_status = {"code": 200}
 
     @app.get("/health")
     def health():
@@ -695,13 +696,16 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
 
     @app.get("/health/ready")
     def health_ready():
-        return {"status": "ready"}
+        return JSONResponse(
+            {"status": "ready" if ready_status["code"] == 200 else "unhealthy"},
+            status_code=ready_status["code"],
+        )
 
     @app.get("/api/items")
     def list_items():
         return {"items": []}
 
-    # At INFO level: GET /health -> 200 is quiet; GET /health -> 500 and other paths log at INFO
+    # At INFO level: healthy GET /health and GET /health/ready are quiet; >=400 probes and other paths log at INFO
     info_buf = io.StringIO()
     with patch("sys.stdout", info_buf):
         setup_logging(level="INFO", log_format="json")
@@ -716,6 +720,10 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
         assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-400"}).status_code == 400
 
         assert client.get("/health/ready", headers={HEADER_REQUEST_ID: "req-ready-200"}).status_code == 200
+
+        ready_status["code"] = 503
+        assert client.get("/health/ready", headers={HEADER_REQUEST_ID: "req-ready-503"}).status_code == 503
+
         assert client.get("/api/items", headers={HEADER_REQUEST_ID: "req-items-200"}).status_code == 200
 
     info_records = [
@@ -726,27 +734,30 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
     assert [r["request_id"] for r in info_records] == [
         "req-health-500",
         "req-health-400",
-        "req-ready-200",
+        "req-ready-503",
         "req-items-200",
     ]
     assert all(r["level"] == "INFO" for r in info_records)
     assert "GET /health -> 500" in info_records[0]["message"]
     assert "GET /health -> 400" in info_records[1]["message"]
+    assert "GET /health/ready -> 503" in info_records[2]["message"]
 
-    # At DEBUG level: GET /health -> 200 is emitted at DEBUG
+    # At DEBUG level: healthy GET /health and GET /health/ready are emitted at DEBUG
     health_status["code"] = 200
+    ready_status["code"] = 200
     debug_buf = io.StringIO()
     with patch("sys.stdout", debug_buf):
         setup_logging(level="DEBUG", log_format="json")
         client = TestClient(app, raise_server_exceptions=False)
         assert client.get("/health", headers={HEADER_REQUEST_ID: "req-health-debug"}).status_code == 200
+        assert client.get("/health/ready", headers={HEADER_REQUEST_ID: "req-ready-debug"}).status_code == 200
 
     debug_records = [
         json.loads(line)
         for line in debug_buf.getvalue().splitlines()
         if line.strip() and json.loads(line)["logger"] == "core.middleware"
     ]
-    assert len(debug_records) == 1
-    assert debug_records[0]["level"] == "DEBUG"
-    assert debug_records[0]["request_id"] == "req-health-debug"
+    assert [r["request_id"] for r in debug_records] == ["req-health-debug", "req-ready-debug"]
+    assert all(r["level"] == "DEBUG" for r in debug_records)
     assert "GET /health -> 200" in debug_records[0]["message"]
+    assert "GET /health/ready -> 200" in debug_records[1]["message"]
