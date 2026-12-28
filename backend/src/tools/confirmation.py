@@ -732,6 +732,7 @@ class ConfirmationGate:
             stored = self.store.get(resolved_action_id) if resolved_action_id else None
             status = stored.status if stored is not None else None
             closed = status in {"executed", "failed", "rejected", "superseded", "expired"}
+            is_failed = status == "failed"
             update_langfuse_observation(
                 obs,
                 output={
@@ -748,6 +749,12 @@ class ConfirmationGate:
                     "status": status,
                     "closed": closed,
                 },
+                level="ERROR" if is_failed else None,
+                status_message=(
+                    f"write_action_failed:{resolved_tool_name}"
+                    if is_failed and resolved_tool_name
+                    else ("write_action_failed" if is_failed else None)
+                ),
             )
             return values
 
@@ -1019,44 +1026,58 @@ class ConfirmationGate:
     ) -> ReplyOutcome | None:
         """Handle the customer's message before the LLM runs. None: no write is pending."""
         trace_cb = config if config is not None else callbacks
-        recovered = self._recover(ctx, callbacks=callbacks, config=config)
-        if recovered is not None:
+        gate_config = self._config(ctx, callbacks=callbacks, config=config)
+        recovery_snapshot = self._graph.get_state(gate_config)
+        if "execute_write" in recovery_snapshot.next:
+            pending_action_id = recovery_snapshot.values.get("action_id")
+            pending_tool_name = recovery_snapshot.values.get("tool_name")
             with langfuse_observation(
                 "bizcare.confirmation.answer",
                 as_type="span",
                 input={
-                    "action_id": recovered.action.action_id,
-                    "tool_name": recovered.action.tool_name,
+                    "action_id": pending_action_id,
+                    "tool_name": pending_tool_name,
                     "customer_message": ctx.customer_message,
                 },
                 metadata={
                     "workspace_id": ctx.workspace_id,
                     "conversation_id": ctx.conversation_id,
                     "run_id": ctx.run_id,
-                    "action_id": recovered.action.action_id,
-                    "tool_name": recovered.action.tool_name,
-                    "verdict": recovered.verdict,
+                    "action_id": pending_action_id,
+                    "tool_name": pending_tool_name,
+                    "verdict": "recovered",
                 },
                 trace_callback=trace_cb,
             ) as obs:
-                update_langfuse_observation(
-                    obs,
-                    output={
-                        "action_id": recovered.action.action_id,
-                        "tool_name": recovered.action.tool_name,
-                        "verdict": recovered.verdict,
-                        "status": recovered.action.status,
-                        "closed": True,
-                    },
-                    metadata={
-                        "action_id": recovered.action.action_id,
-                        "tool_name": recovered.action.tool_name,
-                        "verdict": recovered.verdict,
-                        "status": recovered.action.status,
-                        "closed": True,
-                    },
-                )
-            return recovered
+                recovered = self._recover(ctx, callbacks=callbacks, config=config)
+                if recovered is not None:
+                    is_failed = recovered.action.status == "failed"
+                    update_langfuse_observation(
+                        obs,
+                        output={
+                            "action_id": recovered.action.action_id,
+                            "tool_name": recovered.action.tool_name,
+                            "verdict": recovered.verdict,
+                            "status": recovered.action.status,
+                            "closed": True,
+                            "tool_status": recovered.result.status if recovered.result is not None else None,
+                        },
+                        metadata={
+                            "action_id": recovered.action.action_id,
+                            "tool_name": recovered.action.tool_name,
+                            "verdict": recovered.verdict,
+                            "status": recovered.action.status,
+                            "closed": True,
+                            "tool_status": recovered.result.status if recovered.result is not None else None,
+                        },
+                        level="ERROR" if is_failed else None,
+                        status_message=(
+                            f"write_action_failed:{recovered.action.tool_name}"
+                            if is_failed and recovered.action.tool_name
+                            else ("write_action_failed" if is_failed else None)
+                        ),
+                    )
+                    return recovered
         paused = self._paused(ctx)
         if paused is None:
             return None
@@ -1152,6 +1173,7 @@ class ConfirmationGate:
                 outcome = self._closed("reject", action, "declined", PROPOSAL_DECLINED)
             else:
                 outcome = self._finished("confirm", action.action_id, values, request["args"])
+            is_failed = outcome.action.status == "failed"
             update_langfuse_observation(
                 obs,
                 output={
@@ -1170,6 +1192,12 @@ class ConfirmationGate:
                     "closed": True,
                     "tool_status": outcome.result.status if outcome.result is not None else None,
                 },
+                level="ERROR" if is_failed else None,
+                status_message=(
+                    f"write_action_failed:{outcome.action.tool_name}"
+                    if is_failed and outcome.action.tool_name
+                    else ("write_action_failed" if is_failed else None)
+                ),
             )
             return outcome
 

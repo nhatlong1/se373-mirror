@@ -72,7 +72,12 @@ def _retry_transport_call[R](
         "target": target_label,
     }
 
-    with langfuse_observation(f"qdrant.{operation_name}", as_type="span", metadata=span_meta) as lf_obs:
+    with langfuse_observation(
+        f"qdrant.{operation_name}",
+        as_type="span",
+        metadata=span_meta,
+        record_exception_as_error=False,
+    ) as lf_obs:
         try:
             try:
                 result = call()
