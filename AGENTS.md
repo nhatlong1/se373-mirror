@@ -87,7 +87,8 @@ python backend/scripts/check_logging_guardrails.py
 # Supply-chain guardrail: all third-party GitHub Actions uses must be pinned to 40-char commit SHAs
 python tools/check_workflow_action_pins.py
 
-# Tool parity guardrail: shared lint tool versions must match across CI, pre-commit, and backend/pyproject.toml
+# Tool parity guardrail: shared lint tool versions must match across CI, pre-commit, and backend/pyproject.toml,
+# and .github/dependabot.yml must unconditionally ignore the 5 parity-locked tools
 python tools/check_lint_tool_versions.py
 
 # Secret scan against .secrets.baseline
@@ -103,6 +104,8 @@ git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
 # Or install pinned pre-commit (`pip install pre-commit==4.7.0`) and run all local hooks together
 pre-commit run --all-files
 ```
+
+> **Coordinated lint tool bumps & Dependabot:** `.github/dependabot.yml` unconditionally ignores the 5 parity-locked tools (`ruff`, `pyyaml`, `detect-secrets`, `actionlint-py`, `shellcheck-py`) in `/.github` and `ruff`/`pyyaml` in `/backend` (enforced by `tools/check_lint_tool_versions.py`) so weekly Dependabot PRs do not cause cross-file version drift. To upgrade any of these 5 tools, bump them together across all 4 parity-checked files (`.github/requirements-lint.txt`, `.github/requirements-gitops.txt`, `.pre-commit-config.yaml`, and `backend/pyproject.toml`) and verify with `python tools/check_lint_tool_versions.py`. Because `pyyaml` is also a backend runtime dependency in `backend/pyproject.toml`, track `pyyaml` security advisories manually and apply coordinated bumps across all 4 files.
 
 ## Portainer GitOps Validation
 
