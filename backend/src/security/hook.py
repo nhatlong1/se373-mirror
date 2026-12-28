@@ -24,6 +24,7 @@ from security.pii_mask import (
     mask_text_comprehensive,
     mask_text_local,
 )
+from utils.pii_mask import _mask_cccd_and_card
 
 PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile", "audit", "dlq"]
 
@@ -60,6 +61,14 @@ _logger = logging.getLogger(__name__)
 
 def mask_profile_value(value: Any) -> Any:
     """Mask sensitive credentials (CCCD, card, password, OTP, secrets) while keeping profile names/services intact."""
+    if isinstance(value, dict):
+        return {k: mask_profile_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_profile_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(mask_profile_value(item) for item in value)
+    if isinstance(value, set):
+        return {mask_profile_value(item) for item in value}
     if not isinstance(value, str):
         return value
 
@@ -85,13 +94,19 @@ def mask_profile_value(value: Any) -> Any:
             stripped = value.strip()
             if is_vietnamese_cccd(stripped):
                 return REDACTED_CCCD
-            digits = "".join(ch for ch in stripped if ch.isdigit())
-            if len(digits) in range(13, 20) and not stripped.startswith("0"):
+            compact = stripped.replace(" ", "").replace("-", "")
+            if compact.isdigit() and len(compact) in range(13, 20) and not compact.startswith("0"):
                 return REDACTED_CARD
         except Exception:
             _logger.warning("Fallback CCCD/card check failed in mask_profile_value", exc_info=True)
 
-    # Developer tokens / secret keys / passwords / OTPs that supplement the NLP entity model
+    # Fallback deterministic masking for embedded CCCDs, payment cards, and secrets
+    masked = _mask_cccd_and_card(
+        masked,
+        skip_business_codes=False,
+        cccd_placeholder=REDACTED_CCCD,
+        card_placeholder=REDACTED_CARD,
+    )
     masked = _apply_special_patterns(masked)
 
     return masked
@@ -175,18 +190,24 @@ class PiiSecurityHook:
         )
 
         if target == "profile":
-            if isinstance(payload, str):
+            if isinstance(payload, (str, list, tuple, set)):
                 return mask_profile_value(payload)
             if isinstance(payload, dict):
                 cleaned = dict(payload)
                 if "full_name" in cleaned and isinstance(cleaned["full_name"], str):
                     cleaned["full_name"] = mask_profile_value(cleaned["full_name"])
+                if "salutation" in cleaned and isinstance(cleaned["salutation"], str):
+                    cleaned["salutation"] = mask_profile_value(cleaned["salutation"])
                 if "preferred_services" in cleaned and isinstance(cleaned["preferred_services"], list):
                     cleaned["preferred_services"] = [
                         mask_profile_value(s) for s in cleaned["preferred_services"] if isinstance(s, str)
                     ]
+                if "ticket_history" in cleaned and isinstance(cleaned["ticket_history"], list):
+                    cleaned["ticket_history"] = [
+                        mask_profile_value(t) for t in cleaned["ticket_history"] if isinstance(t, str)
+                    ]
                 if "attributes" in cleaned and isinstance(cleaned["attributes"], dict):
-                    cleaned["attributes"] = {k: mask_profile_value(v) for k, v in cleaned["attributes"].items()}
+                    cleaned["attributes"] = mask_profile_value(cleaned["attributes"])
                 return cleaned
 
         normalize_placeholders = target == "trace"

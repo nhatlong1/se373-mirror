@@ -59,7 +59,20 @@ FORBIDDEN_SENSITIVE_KEYS = frozenset(
 
 
 def sanitize_profile_value(value: Any) -> Any:
-    """Mask sensitive credentials (CCCD, cards, passwords, secrets) using PII-Tracer model (P2-T2)."""
+    """Recursively mask sensitive credentials and drop forbidden keys across nested profile containers (P2-T2)."""
+    if isinstance(value, dict):
+        cleaned: dict[Any, Any] = {}
+        for k, v in value.items():
+            if isinstance(k, str) and k.lower().strip() in FORBIDDEN_SENSITIVE_KEYS:
+                continue
+            cleaned[k] = sanitize_profile_value(v)
+        return cleaned
+    if isinstance(value, list):
+        return [sanitize_profile_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(sanitize_profile_value(item) for item in value)
+    if isinstance(value, set):
+        return {sanitize_profile_value(item) for item in value}
     if not isinstance(value, str):
         return value
     return mask_for_profile(value)
@@ -135,13 +148,13 @@ class CustomerProfile(BaseModel):
                 cleaned_attributes[k] = sanitize_profile_value(v)
 
         cleaned_preferred = [sanitize_profile_value(s) for s in self.preferred_services if isinstance(s, str)]
-        cleaned_tickets = [t.strip().upper() for t in self.ticket_history if isinstance(t, str)]
+        cleaned_tickets = [sanitize_profile_value(t.strip()).upper() for t in self.ticket_history if isinstance(t, str)]
 
         return {
             "workspace_id": self.workspace_id,
             "customer_id": self.customer_id,
             "full_name": sanitize_profile_value(self.full_name) if self.full_name else None,
-            "salutation": self.salutation,
+            "salutation": sanitize_profile_value(self.salutation) if self.salutation else None,
             "preferred_services": cleaned_preferred,
             "ticket_history": cleaned_tickets,
             "attributes": cleaned_attributes,
