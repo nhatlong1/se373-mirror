@@ -23,6 +23,7 @@ from memory.checkpoint import _SANITIZED_DIGESTS_META_KEY, get_checkpointer
 from memory.sanitizer import apply_extra_patterns_backstop
 from memory.state import ConversationState
 from memory.thread import build_thread_id
+from observability.storage_telemetry import sqlite_operation_span
 from security.hook import mask_for_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,14 @@ class ConversationMemoryManager:
         cached = self._persisted_message_digests.get(thread_id)
         if cached is not None:
             return cached
-        checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+        with sqlite_operation_span(
+            "conversation_memory",
+            "get_persisted_digests",
+            workspace_id=self.workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+            telemetry.set_output(found=checkpoint_tuple is not None)
         digests: set[str] = set()
         if checkpoint_tuple and checkpoint_tuple.metadata:
             raw_digests = checkpoint_tuple.metadata.get(_SANITIZED_DIGESTS_META_KEY)
@@ -187,7 +195,14 @@ class ConversationMemoryManager:
         config: RunnableConfig,
     ) -> tuple[ConversationSnapshot, bool]:
         """Read and deserialize a single checkpoint tuple into (ConversationSnapshot, checkpoint_exists)."""
-        checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+        with sqlite_operation_span(
+            "conversation_memory",
+            "load_snapshot",
+            workspace_id=self.workspace_id,
+            op_logger=logger,
+        ) as telemetry:
+            checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+            telemetry.set_output(found=checkpoint_tuple is not None)
         if not checkpoint_tuple:
             logger.debug(
                 "No checkpoint found for workspace_id=%s conversation_id=%s; returning initial snapshot",

@@ -143,6 +143,35 @@ def _env_raw(str_key: str, bytes_key: bytes) -> str | bytes | None:
     return os.getenv(str_key)
 
 
+def _log_widget_security_event(
+    event: str,
+    reason_code: str,
+    *,
+    workspace_id: str | None = None,
+    session_id: str | None = None,
+    **metadata: Any,
+) -> None:
+    """Emit a structured security audit warning without raw tokens, signatures, keys, or query strings."""
+    extra: dict[str, Any] = {
+        "security_event": event,
+        "reason_code": reason_code,
+    }
+    if workspace_id:
+        extra["workspace_id"] = workspace_id
+    if session_id:
+        extra["session_id"] = session_id
+    for key, value in metadata.items():
+        if value is not None:
+            extra[key] = value
+    logger.warning(
+        "Widget security audit event=%s reason_code=%s (workspace_id=%s)",
+        event,
+        reason_code,
+        workspace_id or "-",
+        extra=extra,
+    )
+
+
 def _widget_security_cache_ttl_seconds() -> float:
     global _last_ttl_raw, _last_ttl_value
     raw = _env_raw(WIDGET_SECURITY_CACHE_TTL_ENV, _ENV_CACHE_TTL_BYTES)
@@ -157,8 +186,20 @@ def _widget_security_cache_ttl_seconds() -> float:
             parsed = float(text)
             if math.isfinite(parsed) and parsed >= 0.0:
                 value = parsed
+            else:
+                _log_widget_security_event(
+                    "widget_config_invalid",
+                    "invalid_cache_ttl_config",
+                    env_var=WIDGET_SECURITY_CACHE_TTL_ENV,
+                    fallback_seconds=DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS,
+                )
         except ValueError:
-            pass
+            _log_widget_security_event(
+                "widget_config_invalid",
+                "invalid_cache_ttl_config",
+                env_var=WIDGET_SECURITY_CACHE_TTL_ENV,
+                fallback_seconds=DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS,
+            )
     _last_ttl_raw = raw
     _last_ttl_value = value
     return value
@@ -176,12 +217,14 @@ def invalidate_widget_security_cache(workspace_id: str) -> None:
 
 def clear_widget_security_caches() -> None:
     """Clear all cached widget security configs, local signing keys, and warning state."""
-    global _cache_generation
+    global _cache_generation, _last_ttl_raw, _last_ttl_value
     with _cache_lock:
         _cache_generation += 1
         _workspace_config_cache.clear()
         _signing_key_cache.clear()
         _warned_signing_key_paths.clear()
+        _last_ttl_raw = None
+        _last_ttl_value = DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
 
 
 register_workspace_invalidation_hook(invalidate_widget_security_cache)
@@ -533,28 +576,65 @@ def verify_widget_session_token(
     Raises:
         UnauthorizedError: On missing, malformed, tampered, expired, or key-revoked tokens.
     """
+    hint_ws = workspace_config.workspace_id if workspace_config is not None else None
     raw = (token or "").strip()
     if not raw or "." not in raw:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_missing_or_malformed",
+            workspace_id=hint_ws,
+            token_present=bool(raw),
+        )
         raise UnauthorizedError(detail="Thiếu hoặc sai định dạng widget session token.")
 
     parts = raw.split(".")
     if len(parts) != 2 or not parts[0] or not parts[1]:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_invalid_structure",
+            workspace_id=hint_ws,
+            part_count=len(parts),
+        )
         raise UnauthorizedError(detail="Widget session token không hợp lệ.")
 
     encoded_payload, provided_sig = parts
     expected_sig = _sign_payload(encoded_payload, _get_widget_signing_key())
     if not hmac.compare_digest(provided_sig, expected_sig):
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_invalid_signature",
+            workspace_id=hint_ws,
+        )
         raise UnauthorizedError(detail="Chữ ký widget session token không hợp lệ.")
 
     try:
         payload = json.loads(_b64url_decode(encoded_payload).decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_corrupted_payload",
+            workspace_id=hint_ws,
+            error_type=type(exc).__name__,
+        )
         raise UnauthorizedError(detail="Nội dung widget session token bị hỏng.") from exc
 
     if not isinstance(payload, dict):
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_invalid_payload_type",
+            workspace_id=hint_ws,
+            payload_type=type(payload).__name__,
+        )
         raise UnauthorizedError(detail="Nội dung widget session token không hợp lệ.")
 
     if payload.get("v") != WIDGET_SESSION_TOKEN_VERSION or payload.get("typ") != WIDGET_SESSION_TOKEN_TYPE:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_unsupported_version_or_type",
+            workspace_id=str(payload.get("ws") or "").strip() or hint_ws,
+            token_version=payload.get("v"),
+            token_type=payload.get("typ"),
+        )
         raise UnauthorizedError(detail="Loại widget session token không được hỗ trợ.")
 
     workspace_id = str(payload.get("ws") or "").strip()
@@ -564,14 +644,36 @@ def verify_widget_session_token(
     raw_exp = payload.get("exp")
 
     if not workspace_id or not session_id or not pkh or not isinstance(raw_iat, int) or not isinstance(raw_exp, int):
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_missing_required_claims",
+            workspace_id=workspace_id or hint_ws,
+            has_workspace_id=bool(workspace_id),
+            has_session_id=bool(session_id),
+            has_pkh=bool(pkh),
+        )
         raise UnauthorizedError(detail="Thiếu thông tin bắt buộc trong widget session token.")
 
     if conversation_channel(session_id) != Channel.WIDGET:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_invalid_session_channel",
+            workspace_id=workspace_id,
+            session_id=session_id,
+        )
         raise UnauthorizedError(detail="session_id trong token không hợp lệ cho kênh widget.")
 
     current_ts = int(datetime.now(UTC).timestamp()) if now_ts is None else int(now_ts)
     grace = max(0, int(allow_expired_within_seconds))
     if current_ts >= raw_exp + grace:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_expired",
+            workspace_id=workspace_id,
+            session_id=session_id,
+            expired_by_seconds=current_ts - raw_exp,
+            grace_seconds=grace,
+        )
         raise UnauthorizedError(detail="Phiên widget đã hết hạn. Vui lòng khởi tạo lại phiên.")
 
     if workspace_config is not None and workspace_config.workspace_id == workspace_id:
@@ -579,10 +681,22 @@ def verify_widget_session_token(
     else:
         config = get_workspace_security_config(workspace_id)
     if config is None:
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_workspace_inactive",
+            workspace_id=workspace_id,
+            session_id=session_id,
+        )
         raise UnauthorizedError(detail="Workspace không tồn tại hoặc widget đã bị tắt.")
 
     active_pkh = public_key_fingerprint(config.public_key)
     if not hmac.compare_digest(pkh, active_pkh):
+        _log_widget_security_event(
+            "widget_token_rejected",
+            "token_public_key_revoked",
+            workspace_id=workspace_id,
+            session_id=session_id,
+        )
         raise UnauthorizedError(detail="Public key của workspace đã thay đổi. Vui lòng tải lại widget.")
 
     return WidgetSessionClaims(
@@ -610,7 +724,19 @@ def resolve_refreshable_session_id(
             workspace_config=workspace_config,
         )
     except UnauthorizedError:
+        _log_widget_security_event(
+            "widget_refresh_dropped",
+            "refresh_token_invalid",
+            workspace_id=workspace_id,
+        )
         return None
     if claims.workspace_id != workspace_id:
+        _log_widget_security_event(
+            "widget_refresh_dropped",
+            "refresh_cross_workspace_replay",
+            workspace_id=workspace_id,
+            session_id=claims.session_id,
+            token_workspace_id=claims.workspace_id,
+        )
         return None
     return claims.session_id

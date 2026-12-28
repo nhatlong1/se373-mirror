@@ -186,7 +186,7 @@ def api_client_for(workspace_id: str, url: str) -> BusinessApiClient:
     )
 
 
-def _offline_client() -> BusinessApiClient:
+def _offline_client(workspace_id: str | None = None) -> BusinessApiClient:
     """No API address configured: every call fails as 'cannot connect' without touching the network."""
 
     def refuse(request: httpx.Request) -> httpx.Response:
@@ -197,6 +197,7 @@ def _offline_client() -> BusinessApiClient:
         max_retries=0,
         http_client=httpx.Client(base_url="http://offline.invalid", transport=httpx.MockTransport(refuse)),
         async_http_client=httpx.AsyncClient(base_url="http://offline.invalid", transport=httpx.MockTransport(refuse)),
+        workspace_id=workspace_id,
     )
 
 
@@ -215,7 +216,18 @@ def _local_meta(workspace_id: str) -> BusinessMeta | None:
         return cached[1]
     try:
         meta = BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
-    except (ValidationError, OSError, ValueError):
+    except (ValidationError, OSError, ValueError) as exc:
+        logger.warning(
+            "Failed to parse local %s for workspace_id=%s: %s",
+            META_FILE,
+            workspace_id,
+            type(exc).__name__,
+            extra={
+                "workspace_id": workspace_id,
+                "fallback_file": META_FILE,
+                "error_type": type(exc).__name__,
+            },
+        )
         meta = None
     _local_meta_cache[workspace_id] = (stat_key, meta)
     return meta
@@ -267,8 +279,18 @@ def minimal_meta(workspace_id: str) -> BusinessMeta:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and str(data.get("brand_name") or "").strip():
                 name = str(data["brand_name"]).strip()
-        except (ConfigError, OSError, ValueError):
-            pass
+        except (ConfigError, OSError, ValueError) as exc:
+            logger.warning(
+                "Failed to parse local %s for minimal_meta (workspace_id=%s): %s",
+                WIDGET_FILE,
+                workspace_id,
+                type(exc).__name__,
+                extra={
+                    "workspace_id": workspace_id,
+                    "fallback_file": WIDGET_FILE,
+                    "error_type": type(exc).__name__,
+                },
+            )
     meta = BusinessMeta(
         workspace_id=workspace_id,
         name=name,
@@ -288,7 +310,7 @@ _minimal_meta = minimal_meta
 
 def offline_workspace(workspace_id: str) -> Workspace:
     """A Workspace with no business tools but a usable /meta (for a workspace still connecting its API)."""
-    return Workspace(workspace_id, _offline_client(), minimal_meta(workspace_id), None)
+    return Workspace(workspace_id, _offline_client(workspace_id), minimal_meta(workspace_id), None)
 
 
 def _read_meta(workspace_id: str, api: BusinessApiClient) -> tuple[BusinessMeta | None, str]:
@@ -325,16 +347,50 @@ def load_workspace(workspace_id: str, *, api: BusinessApiClient | None = None, r
         # fall back to a description the platform made up: that would silently enable the wrong tools.
         meta, error = _read_meta(workspace_id, api)
         # API tắt: vẫn dùng được mô tả doanh nghiệp đã lưu (tool sẽ báo api_unavailable).
-        meta = meta or _local_meta(workspace_id)
+        if meta is None:
+            meta = _local_meta(workspace_id)
+            if meta is not None:
+                logger.warning(
+                    "load_workspace falling back to local %s after /meta failure (workspace_id=%s)",
+                    META_FILE,
+                    workspace_id,
+                    extra={
+                        "workspace_id": workspace_id,
+                        "fallback_mode": "local_meta",
+                        "reason": "meta_api_failed",
+                    },
+                )
         if meta is None:
             raise WorkspaceUnavailable(f"Không đọc được /meta của {workspace_id!r}: {error}")
     else:
-        api = _offline_client()
+        api = _offline_client(workspace_id)
         meta = _local_meta(workspace_id)
-        if meta is None:
+        if meta is not None:
+            logger.warning(
+                "load_workspace using degraded offline mode with local %s "
+                "(workspace_id=%s, reason=business_api_url_missing)",
+                META_FILE,
+                workspace_id,
+                extra={
+                    "workspace_id": workspace_id,
+                    "fallback_mode": "local_meta",
+                    "reason": "business_api_url_missing",
+                },
+            )
+        else:
             if not _workspace_dir_exists(workspace_id):
                 raise WorkspaceUnavailable(f"Không đọc được /meta của {workspace_id!r}: chưa cấu hình địa chỉ API")
             meta = minimal_meta(workspace_id)
+            logger.warning(
+                "load_workspace using degraded offline mode with minimal_meta "
+                "(workspace_id=%s, reason=business_api_url_missing)",
+                workspace_id,
+                extra={
+                    "workspace_id": workspace_id,
+                    "fallback_mode": "minimal_meta",
+                    "reason": "business_api_url_missing",
+                },
+            )
 
     if meta.workspace_id != workspace_id:
         raise WorkspaceUnavailable(f"/meta trả về workspace {meta.workspace_id!r}, không khớp.")
