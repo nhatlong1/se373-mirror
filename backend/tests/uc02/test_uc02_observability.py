@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,6 +17,7 @@ from agents.uc02_faq.agent import (
     _CATALOG_CACHE,
     FaqAgent,
     _catalog_from_document_store,
+    _EvidencePool,
 )
 from observability.langfuse_client import reset_langfuse_client
 from observability.tracer import HelpdeskTraceCallbackHandler
@@ -561,14 +565,37 @@ def test_uc02_tool_errors_budget_skips_and_pii_masking(
 
     # Verify Langfuse tool spans mirror ERROR level and PII masking
     tool_obs = [o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"]
-    assert tool_obs[0].last_update["level"] == "ERROR"
-    assert tool_obs[1].last_update["level"] == "ERROR"
-    assert "0901234567" not in str(tool_obs[1].last_update["status_message"])
-    assert tool_obs[3].last_update["level"] == "WARNING"
-    assert tool_obs[3].last_update["metadata"]["budget_skipped"] is True
-    assert tool_obs[5].last_update["level"] == "ERROR"
-    assert tool_obs[5].last_update["metadata"]["unproductive"] is True
-    assert "0901234567" not in str(tool_obs[5].start_kwargs["input"])
+    assert len(tool_obs) == 7
+
+    validation_obs = next(
+        o
+        for o in tool_obs
+        if o.start_kwargs["name"] == "uc02.tool.list_documents"
+        and o.last_update.get("metadata", {}).get("error_type") == "validation_error"
+    )
+    assert validation_obs.last_update["level"] == "ERROR"
+
+    table_err_obs = next(o for o in tool_obs if o.start_kwargs["name"] == "uc02.tool.query_table")
+    assert table_err_obs.last_update["level"] == "ERROR"
+    assert "0901234567" not in str(table_err_obs.last_update["status_message"])
+
+    dup_skip_obs = next(
+        o
+        for o in tool_obs
+        if o.start_kwargs["name"] == "uc02.tool.list_documents"
+        and o.last_update.get("metadata", {}).get("budget_skipped") is True
+    )
+    assert dup_skip_obs.last_update["level"] == "WARNING"
+    assert dup_skip_obs.last_update["metadata"]["budget_skipped"] is True
+
+    submit_err_obs = next(
+        o
+        for o in tool_obs
+        if o.start_kwargs["name"] == "uc02.tool.submit_answer" and o.last_update.get("level") == "ERROR"
+    )
+    assert submit_err_obs.last_update["level"] == "ERROR"
+    assert submit_err_obs.last_update["metadata"]["unproductive"] is True
+    assert "0901234567" not in str(submit_err_obs.start_kwargs["input"])
 
 
 def test_uc02_multi_round_turn_stores_all_retrieval_rounds_in_local_trace(
@@ -682,3 +709,357 @@ def test_uc02_telemetry_fails_open_when_langfuse_or_masker_raises(
 
     assert result["no_info"] is False
     assert "8h" in result["reply"]
+
+
+class _NestedFakeLangfuseClient(_FakeLangfuseClient):
+    """Fake Langfuse client tracking parent-child nesting via contextvars across tasks and threads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._active_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+            "uc02_fake_lf_active_obs", default=None
+        )
+        self.parent_by_obs: dict[int, str | None] = {}
+
+    def current_name(self) -> str | None:
+        return self._active_var.get()
+
+    def start_as_current_observation(self, **kwargs: Any) -> Any:
+        obs = _FakeLangfuseObservation(kwargs)
+        self.observations.append(obs)
+        self.parent_by_obs[id(obs)] = self._active_var.get()
+
+        @contextmanager
+        def _cm():
+            token = self._active_var.set(str(kwargs.get("name") or ""))
+            try:
+                yield obs
+            finally:
+                self._active_var.reset(token)
+                obs.exited = True
+
+        return _cm()
+
+
+@pytest.mark.asyncio
+async def test_uc02_parallel_tools_run_inside_active_langfuse_tool_spans(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3: FakeS3Client,
+    tmp_path: Path,
+):
+    """Parallel search_kb, read_chunks, list_documents, and query_table execute inside active uc02.tool.* spans."""
+    fake_lf = _NestedFakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    store = _make_store(fake_s3)
+    csv_text = "Tên sản phẩm,Giá bán\nBó hoa hồng,250.000đ\n"
+    _seed_csv(store, WS, "25-bang-gia.csv", csv_text, title="Bảng giá hoa")
+
+    search_hit = _make_hit("01-policy.md", 0, "Giao hàng nội thành trong 2 giờ.", title="Chính sách giao hàng")
+    read_hit = _make_hit("01-policy.md", 1, "Miễn phí giao hàng cho đơn từ 500.000đ.", title="Chính sách giao hàng")
+    active_span_during_io: dict[str, str | None] = {}
+
+    class _ActiveSpanProbeRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(
+            self,
+            workspace_id: str,
+            query_text: str,
+            *,
+            trace_callback: Any = None,
+            **kwargs: Any,
+        ) -> KnowledgeQueryResult:
+            active_span_during_io["search_kb"] = fake_lf.current_name()
+            await asyncio.sleep(0.01)
+            return KnowledgeQueryResult(
+                workspace_id=workspace_id,
+                status=QueryStatus.RETRIEVED,
+                relevance_threshold=0.05,
+                chunks=[search_hit],
+            )
+
+        async def aread_chunks(
+            self,
+            workspace_id: str,
+            doc_id: str,
+            start_chunk: int = 0,
+            limit: int = 10,
+            *,
+            trace_callback: Any = None,
+        ) -> ChunkReadResult:
+            active_span_during_io["read_chunks"] = fake_lf.current_name()
+            await asyncio.sleep(0.01)
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=2,
+                chunks=[read_hit],
+            )
+
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_ActiveSpanProbeRetriever(), document_store=store)
+    table_svc = agent._get_table_query_service()
+    assert table_svc is not None
+    orig_table_query = table_svc.query
+
+    def _probed_table_query(workspace_id: str, parsed: Any) -> Any:
+        active_span_during_io["query_table"] = fake_lf.current_name()
+        return orig_table_query(workspace_id, parsed)
+
+    monkeypatch.setattr(table_svc, "query", _probed_table_query)
+
+    orig_load_catalog = agent._load_document_catalog
+
+    def _probed_load_catalog(*, trace_callback: Any = None) -> Any:
+        active_span_during_io["list_documents"] = fake_lf.current_name()
+        return orig_load_catalog(trace_callback=trace_callback)
+
+    monkeypatch.setattr(agent, "_load_document_catalog", _probed_load_catalog)
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-parallel-spans",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    pool = _EvidencePool()
+    segment = [
+        (0, {"id": "c1", "name": "search_kb", "args": {"query": "chính sách giao hàng"}}),
+        (1, {"id": "c2", "name": "read_chunks", "args": {"doc_id": "01-policy.md", "start_chunk": 1, "limit": 1}}),
+        (2, {"id": "c3", "name": "list_documents", "args": {"limit": 10}}),
+        (3, {"id": "c4", "name": "query_table", "args": {"doc_id": "25-bang-gia.csv", "limit": 10}}),
+        # Immediate item (duplicate list_documents) must still open its own span in Phase 3
+        (4, {"id": "c5", "name": "list_documents", "args": {"limit": 10}}),
+    ]
+
+    outcomes = await agent._aexecute_read_segment(
+        segment,
+        pool,
+        step=0,
+        enabled_tools=("search_kb", "read_chunks", "list_documents", "query_table"),
+        trace_callback=handler,
+        semaphore=asyncio.Semaphore(4),
+    )
+
+    assert len(outcomes) == 5
+    assert active_span_during_io == {
+        "search_kb": "uc02.tool.search_kb",
+        "read_chunks": "uc02.tool.read_chunks",
+        "list_documents": "uc02.tool.list_documents",
+        "query_table": "uc02.tool.query_table",
+    }
+
+    # Child catalog span nested under uc02.tool.list_documents
+    catalog_obs = [o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.catalog.load"]
+    assert len(catalog_obs) == 1
+    assert fake_lf.parent_by_obs[id(catalog_obs[0])] == "uc02.tool.list_documents"
+
+    # Exactly 5 tool spans (4 from Phase 2 + 1 immediate from Phase 3); none reopened
+    tool_obs = [o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"]
+    assert len(tool_obs) == 5
+    assert all(o.exited for o in tool_obs)
+
+
+@pytest.mark.asyncio
+async def test_uc02_parallel_fast_tool_latency_excludes_slow_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Fast parallel tools report their own I/O latency rather than absorbing a slow sibling's duration."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    search_hit = _make_hit("01-policy.md", 0, "Giao hàng nội thành.", title="Chính sách")
+    read_hit = _make_hit("01-policy.md", 1, "Miễn phí giao hàng.", title="Chính sách")
+
+    class _FastSlowRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+            await asyncio.sleep(0.15)
+            return KnowledgeQueryResult(
+                workspace_id=workspace_id,
+                status=QueryStatus.RETRIEVED,
+                relevance_threshold=0.05,
+                chunks=[search_hit],
+            )
+
+        async def aread_chunks(
+            self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10, **kwargs: Any
+        ) -> ChunkReadResult:
+            await asyncio.sleep(0.005)
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=2,
+                chunks=[read_hit],
+            )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-timing",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_FastSlowRetriever())
+    pool = _EvidencePool()
+    segment = [
+        (0, {"id": "slow", "name": "search_kb", "args": {"query": "giao hàng"}}),
+        (1, {"id": "fast", "name": "read_chunks", "args": {"doc_id": "01-policy.md", "start_chunk": 1, "limit": 1}}),
+    ]
+
+    outcomes = await agent._aexecute_read_segment(
+        segment,
+        pool,
+        step=0,
+        enabled_tools=("search_kb", "read_chunks"),
+        trace_callback=handler,
+        semaphore=asyncio.Semaphore(4),
+    )
+
+    assert [name for _, name, _ in outcomes] == ["search_kb", "read_chunks"]
+    assert [c["tool_name"] for c in handler.tool_calls] == ["search_kb", "read_chunks"]
+
+    slow_local_ms = handler.tool_calls[0]["latency_ms"]
+    fast_local_ms = handler.tool_calls[1]["latency_ms"]
+    assert slow_local_ms >= 100.0
+    assert fast_local_ms < 80.0
+    assert fast_local_ms < slow_local_ms * 0.5
+
+    tool_obs_by_name = {
+        o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
+    }
+    slow_lf_ms = tool_obs_by_name["uc02.tool.search_kb"].last_update["metadata"]["latency_ms"]
+    fast_lf_ms = tool_obs_by_name["uc02.tool.read_chunks"].last_update["metadata"]["latency_ms"]
+    assert slow_lf_ms == slow_local_ms
+    assert fast_lf_ms == fast_local_ms
+
+
+@pytest.mark.asyncio
+async def test_uc02_parallel_read_segment_propagates_cancelled_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """asyncio.CancelledError raised inside a parallel tool must propagate out of _aexecute_read_segment."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    class _CancellingRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+            raise asyncio.CancelledError("client disconnected")
+
+        async def aread_chunks(
+            self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10, **kwargs: Any
+        ) -> ChunkReadResult:
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=0,
+                chunks=[],
+            )
+
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_CancellingRetriever())
+    pool = _EvidencePool()
+    segment = [
+        (0, {"id": "c1", "name": "search_kb", "args": {"query": "test cancel"}}),
+        (1, {"id": "c2", "name": "read_chunks", "args": {"doc_id": "01-policy.md", "start_chunk": 0, "limit": 1}}),
+    ]
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent._aexecute_read_segment(
+            segment,
+            pool,
+            step=0,
+            enabled_tools=("search_kb", "read_chunks"),
+            trace_callback=None,
+            semaphore=asyncio.Semaphore(4),
+        )
+
+    # Cancelled tool span closed cleanly with ERROR status
+    search_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.search_kb")
+    assert search_obs.exited is True
+    assert search_obs.last_update["level"] == "ERROR"
+    assert search_obs.last_update["metadata"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_uc02_parallel_list_documents_failure_logs_warning_and_marks_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+):
+    """A failing parallel list_documents call logs a warning, returns an error outcome, and sets ERROR on the span."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    def _failing_catalog(_workspace_id: str) -> Any:
+        raise RuntimeError("catalog storage unreachable")
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-list-err",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(
+        WS,
+        llm=_ScriptedLLM([]),
+        retriever=_TracingStubRetriever(),
+        catalog_provider=_failing_catalog,
+    )
+    pool = _EvidencePool()
+    segment = [(0, {"id": "c1", "name": "list_documents", "args": {"limit": 10}})]
+
+    with caplog.at_level(logging.WARNING, logger="agents.uc02_faq.agent"):
+        outcomes = await agent._aexecute_read_segment(
+            segment,
+            pool,
+            step=0,
+            enabled_tools=("list_documents",),
+            trace_callback=handler,
+            semaphore=asyncio.Semaphore(4),
+        )
+
+    assert len(outcomes) == 1
+    _, tool_name, outcome = outcomes[0]
+    assert tool_name == "list_documents"
+    assert outcome.status == "error"
+    assert outcome.unproductive is True
+    assert outcome.error == "catalog storage unreachable"
+    assert pool.list_documents_calls == 1
+
+    assert any(
+        rec.levelno == logging.WARNING
+        and "UC-02 list_documents failed" in rec.getMessage()
+        and "catalog storage unreachable" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+    list_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.list_documents")
+    assert list_obs.exited is True
+    assert list_obs.last_update["level"] == "ERROR"
+    assert list_obs.last_update["metadata"]["status"] == "error"
+    assert list_obs.last_update["status_message"] == "catalog storage unreachable"
+
+    assert len(handler.tool_calls) == 1
+    assert handler.tool_calls[0]["status"] == "error"
+    assert handler.tool_calls[0]["error"] == "catalog storage unreachable"
