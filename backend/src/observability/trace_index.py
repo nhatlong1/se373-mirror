@@ -44,14 +44,27 @@ _ORPHAN_DELETE_BATCH_SIZE = 500
 _INCREMENTAL_VACUUM_MAX_PAGES = 256
 _DASHBOARD_VERSION_META_KEY = "dashboard_version"
 _DASHBOARD_CACHE_MAX_ENTRIES = 128
+_POOL_MAX_IDLE_PER_DB = 4
+_POOL_MAX_IDLE_TOTAL = 32
 
 _init_lock = threading.Lock()
 _initialized_dbs: set[tuple[str, int]] = set()
 _legacy_imported_dbs: set[tuple[str, int]] = set()
 
-_conn_local = threading.local()
-_conn_registry_lock = threading.Lock()
-_all_cached_conns: set[sqlite3.Connection] = set()
+
+@dataclass(slots=True, eq=False)
+class _PooledConn:
+    db_key: str
+    inode: int
+    conn: sqlite3.Connection
+    generation: int
+    close_on_checkin: bool = False
+
+
+_pool_lock = threading.Lock()
+_idle_lru: OrderedDict[int, _PooledConn] = OrderedDict()
+_idle_by_key: dict[tuple[str, int], list[_PooledConn]] = defaultdict(list)
+_checked_out: dict[int, _PooledConn] = {}
 _cache_generation = 0
 
 
@@ -202,32 +215,50 @@ def _close_quietly(conn: sqlite3.Connection) -> None:
         logger.debug("Ignoring sqlite3 error while closing cached trace connection", exc_info=True)
 
 
-def _thread_conn_map() -> dict[str, tuple[int, sqlite3.Connection]]:
-    gen = _cache_generation
-    if getattr(_conn_local, "gen", -1) != gen:
-        _conn_local.gen = gen
-        _conn_local.conns = {}
-    conns: dict[str, tuple[int, sqlite3.Connection]] = _conn_local.conns
-    return conns
+def _pool_counts() -> tuple[int, int]:
+    """Return ``(idle_count, checked_out_count)`` for the SQLite connection pool."""
+    with _pool_lock:
+        return len(_idle_lru), len(_checked_out)
 
 
-def _get_cached_connection(db_path: Path) -> tuple[sqlite3.Connection, int]:
-    """Return a reused per-thread SQLite connection keyed by ``(db_path, inode)``."""
+def _checkout_connection(db_path: Path) -> _PooledConn:
+    """Check out an exclusive pooled SQLite connection keyed by ``(db_path, inode)``."""
     db_key = str(db_path)
     current_ino = _stat_inode(db_path)
-    conns = _thread_conn_map()
-    cached = conns.get(db_key)
-    if cached is not None:
-        cached_ino, cached_conn = cached
-        if current_ino != 0 and cached_ino == current_ino:
-            return cached_conn, current_ino
-        conns.pop(db_key, None)
-        with _conn_registry_lock:
-            _all_cached_conns.discard(cached_conn)
+    stale_entries: list[_PooledConn] = []
+    stale_inos: list[int] = []
+    reused: _PooledConn | None = None
+
+    with _pool_lock:
+        # Evict any idle handles for this path whose on-disk inode has changed.
+        stale_keys = [key for key in _idle_by_key if key[0] == db_key and key[1] != current_ino]
+        for key in stale_keys:
+            entries = _idle_by_key.pop(key, ())
+            stale_inos.append(key[1])
+            for item in entries:
+                _idle_lru.pop(id(item.conn), None)
+                stale_entries.append(item)
+
+        if current_ino != 0:
+            bucket = _idle_by_key.get((db_key, current_ino))
+            if bucket:
+                reused = bucket.pop()
+                if not bucket:
+                    _idle_by_key.pop((db_key, current_ino), None)
+                _idle_lru.pop(id(reused.conn), None)
+                _checked_out[id(reused.conn)] = reused
+        checkout_gen = _cache_generation
+
+    if stale_inos:
         with _init_lock:
-            _initialized_dbs.discard((db_key, cached_ino))
-            _legacy_imported_dbs.discard((db_key, cached_ino))
-        _close_quietly(cached_conn)
+            for old_ino in stale_inos:
+                _initialized_dbs.discard((db_key, old_ino))
+                _legacy_imported_dbs.discard((db_key, old_ino))
+    for item in stale_entries:
+        _close_quietly(item.conn)
+
+    if reused is not None:
+        return reused
 
     conn = _connect(db_path)
     actual_ino = _stat_inode(db_path)
@@ -236,64 +267,137 @@ def _get_cached_connection(db_path: Path) -> tuple[sqlite3.Connection, int]:
         with _init_lock:
             _initialized_dbs.discard((db_key, actual_ino))
             _legacy_imported_dbs.discard((db_key, actual_ino))
-    with _conn_registry_lock:
-        if getattr(_conn_local, "gen", -1) == _cache_generation:
-            _all_cached_conns.add(conn)
-            conns[db_key] = (actual_ino, conn)
-        else:
-            _conn_local.gen = _cache_generation
-            _conn_local.conns = {db_key: (actual_ino, conn)}
-            _all_cached_conns.add(conn)
-    return conn, actual_ino
+
+    with _pool_lock:
+        entry = _PooledConn(
+            db_key=db_key,
+            inode=actual_ino,
+            conn=conn,
+            generation=checkout_gen,
+            close_on_checkin=(_cache_generation != checkout_gen),
+        )
+        _checked_out[id(conn)] = entry
+    return entry
 
 
-def _discard_cached_connection(db_path: Path, conn: sqlite3.Connection) -> None:
-    """Remove and close a broken or invalidated cached SQLite connection."""
-    db_key = str(db_path)
-    conns = getattr(_conn_local, "conns", None)
-    if isinstance(conns, dict):
-        entry = conns.get(db_key)
-        if entry is not None and entry[1] is conn:
-            conns.pop(db_key, None)
-    with _conn_registry_lock:
-        _all_cached_conns.discard(conn)
-    _close_quietly(conn)
-
-
-@contextmanager
-def _cached_connection(db_path: Path) -> Generator[tuple[sqlite3.Connection, int], None, None]:
-    """Yield a thread-local cached ``(conn, inode)`` and discard it cleanly on database errors."""
-    conn, ino = _get_cached_connection(db_path)
-    try:
-        yield conn, ino
-    except sqlite3.Error:
-        _discard_cached_connection(db_path, conn)
-        raise
-    except BaseException:
+def _checkin_connection(entry: _PooledConn, *, discard: bool = False) -> None:
+    """Return a checked-out connection to the bounded idle pool or close it on the owning thread."""
+    conn = entry.conn
+    if not discard:
         try:
             if conn.in_transaction:
                 conn.rollback()
         except sqlite3.Error:
-            _discard_cached_connection(db_path, conn)
+            logger.debug("Discarding pooled trace connection after rollback failure", exc_info=True)
+            discard = True
+
+    if not discard:
+        current_ino = _stat_inode(Path(entry.db_key))
+        if current_ino == 0 or current_ino != entry.inode:
+            discard = True
+
+    to_close: list[sqlite3.Connection] = []
+    with _pool_lock:
+        _checked_out.pop(id(conn), None)
+        max_per_db = max(0, int(_POOL_MAX_IDLE_PER_DB))
+        max_total = max(0, int(_POOL_MAX_IDLE_TOTAL))
+        should_close = (
+            discard
+            or entry.close_on_checkin
+            or entry.generation != _cache_generation
+            or max_per_db == 0
+            or max_total == 0
+        )
+        if should_close:
+            to_close.append(conn)
+        else:
+            key = (entry.db_key, entry.inode)
+            bucket = _idle_by_key[key]
+            bucket.append(entry)
+            _idle_lru[id(conn)] = entry
+            _idle_lru.move_to_end(id(conn))
+
+            while len(bucket) > max_per_db:
+                evicted = bucket.pop(0)
+                _idle_lru.pop(id(evicted.conn), None)
+                to_close.append(evicted.conn)
+
+            while len(_idle_lru) > max_total:
+                _, oldest = _idle_lru.popitem(last=False)
+                oldest_key = (oldest.db_key, oldest.inode)
+                oldest_bucket = _idle_by_key.get(oldest_key)
+                if oldest_bucket is not None:
+                    try:
+                        oldest_bucket.remove(oldest)
+                    except ValueError:
+                        pass
+                    if not oldest_bucket:
+                        _idle_by_key.pop(oldest_key, None)
+                to_close.append(oldest.conn)
+
+    for stale_conn in to_close:
+        _close_quietly(stale_conn)
+
+
+@contextmanager
+def _cached_connection(db_path: Path) -> Generator[tuple[sqlite3.Connection, int], None, None]:
+    """Check out a pooled ``(conn, inode)`` and return or discard it cleanly in ``finally``."""
+    entry = _checkout_connection(db_path)
+    discard = False
+    try:
+        yield entry.conn, entry.inode
+    except sqlite3.Error:
+        discard = True
         raise
+    finally:
+        _checkin_connection(entry, discard=discard)
 
 
 def close_cached_connections() -> int:
-    """Close all cached thread-local trace SQLite connections across threads.
+    """Close all idle pooled trace SQLite connections and defer-close active handles on check-in.
 
-    Safe to call during ``ManagedTraceWriter.shutdown`` and pytest teardown.
-    Returns the number of connections closed.
+    Safe to call during ``ManagedTraceWriter.shutdown`` (including after flush timeouts)
+    and pytest teardown. Never closes a connection currently checked out by another thread.
+    Returns the number of idle connections closed immediately.
     """
     global _cache_generation
-    with _conn_registry_lock:
+    with _pool_lock:
         _cache_generation += 1
-        conns = list(_all_cached_conns)
-        _all_cached_conns.clear()
+        idle_entries = list(_idle_lru.values())
+        _idle_lru.clear()
+        _idle_by_key.clear()
+        for active in _checked_out.values():
+            active.close_on_checkin = True
     with _init_lock:
         _legacy_imported_dbs.clear()
-    for conn in conns:
-        _close_quietly(conn)
-    return len(conns)
+    for entry in idle_entries:
+        _close_quietly(entry.conn)
+    return len(idle_entries)
+
+
+@contextmanager
+def _read_snapshot(conn: sqlite3.Connection) -> Generator[None, None, None]:
+    """Run multiple ``SELECT`` queries in a single consistent WAL deferred read transaction."""
+    if getattr(conn, "in_transaction", False):
+        yield
+        return
+    tx_cur = conn.cursor()
+    tx_cur.execute("BEGIN")
+    try:
+        yield
+    finally:
+        try:
+            if getattr(conn, "in_transaction", True):
+                tx_cur.execute("ROLLBACK")
+        except sqlite3.Error:
+            logger.debug("Ignoring sqlite3 error while ending read snapshot transaction", exc_info=True)
+        finally:
+            close_cur = getattr(tx_cur, "close", None)
+            if callable(close_cur):
+                try:
+                    close_cur()
+                except sqlite3.Error:
+                    logger.debug("Ignoring sqlite3 error while closing read snapshot cursor", exc_info=True)
 
 
 def _is_busy_error(exc: sqlite3.OperationalError) -> bool:
@@ -864,12 +968,12 @@ def _fold_record_into_state(state: dict[str, Any], rec: dict[str, Any]) -> None:
             if not cb["fps"] and rec.get("fast_path") is not None:
                 cb["fps"] = True
                 cb["fpt"] = bool(rec["fast_path"])
-            if "intent_classification" in rec:
+            if rec.get("intent_classification") is not None:
                 cb["ik"] = True
-            if not cb["ics"] and rec.get("intent_classification") is not None:
-                cb["ics"] = True
-                ic_val = rec["intent_classification"]
-                cb["pi"] = ic_val.get("primary_intent") if isinstance(ic_val, dict) else None
+                if not cb["ics"]:
+                    cb["ics"] = True
+                    ic_val = rec["intent_classification"]
+                    cb["pi"] = ic_val.get("primary_intent") if isinstance(ic_val, dict) else None
             if not cb["lats"] and rec.get("total_latency_ms") is not None:
                 cb["lats"] = True
                 cb["lat"] = rec["total_latency_ms"]
@@ -1735,39 +1839,40 @@ def query_runs(
                 params.append(q)
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        total_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM trace_runs {where_sql}", params).fetchone()
-        total = int(total_row["cnt"]) if total_row is not None else 0
-
         safe_limit = max(0, int(limit))
-        rows = conn.execute(
-            f"""
-            SELECT
-                run_id,
-                langfuse_trace_id,
-                conversation_id,
-                channel,
-                delivery,
-                timestamp,
-                handler,
-                use_cases_json,
-                intent,
-                status,
-                latency_ms,
-                total_tokens,
-                estimated_cost_usd,
-                tool_calls_count,
-                uc08_verdict,
-                staff_review,
-                flags_json,
-                input_preview,
-                reply_preview
-            FROM trace_runs
-            {where_sql}
-            ORDER BY timestamp DESC, first_seq ASC
-            LIMIT ?
-            """,
-            [*params, safe_limit],
-        ).fetchall()
+        with _read_snapshot(conn):
+            total_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM trace_runs {where_sql}", params).fetchone()
+            total = int(total_row["cnt"]) if total_row is not None else 0
+
+            rows = conn.execute(
+                f"""
+                SELECT
+                    run_id,
+                    langfuse_trace_id,
+                    conversation_id,
+                    channel,
+                    delivery,
+                    timestamp,
+                    handler,
+                    use_cases_json,
+                    intent,
+                    status,
+                    latency_ms,
+                    total_tokens,
+                    estimated_cost_usd,
+                    tool_calls_count,
+                    uc08_verdict,
+                    staff_review,
+                    flags_json,
+                    input_preview,
+                    reply_preview
+                FROM trace_runs
+                {where_sql}
+                ORDER BY timestamp DESC, first_seq ASC
+                LIMIT ?
+                """,
+                [*params, safe_limit],
+            ).fetchall()
 
         lf_cfg = _load_langfuse_config(workspace_id)
         runs: list[dict[str, Any]] = []
@@ -1794,12 +1899,28 @@ def query_run_records(workspace_id: str, ws_dir: Path, run_id: str) -> list[dict
         if conn is None:
             return None
         rows = conn.execute(
-            "SELECT record_json FROM trace_records WHERE run_id = ? ORDER BY seq ASC",
-            (run_id,),
+            """
+            SELECT record_json
+            FROM trace_records
+            WHERE run_id = ? AND (workspace_id IS NULL OR workspace_id = ?)
+            ORDER BY seq ASC
+            """,
+            (run_id, workspace_id),
         ).fetchall()
         if not rows:
             return None
-        return [json.loads(row["record_json"]) for row in rows]
+        records: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                rec = json.loads(row["record_json"])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("workspace_id", workspace_id) != workspace_id:
+                continue
+            records.append(rec)
+        return records or None
 
 
 def query_dashboard_aggregates(
@@ -1875,160 +1996,185 @@ def query_dashboard_aggregates(
                         return _clone_dashboard_payload(entry.payload)
                     _dashboard_cache.pop(cache_key, None)
 
-        totals_row = cur.execute(
-            """
-            SELECT
-                COUNT(*),
-                COUNT(DISTINCT conversation_id),
-                COALESCE(SUM(total_tokens), 0),
-                COALESCE(SUM(estimated_cost_usd), 0.0),
-                COALESCE(SUM(api_unavailable_tool_calls), 0),
-                COALESCE(
-                    SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN CAST(latency_ms AS REAL) ELSE 0.0 END),
-                    0.0
-                ),
-                COALESCE(SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END), 0),
-                MIN(timestamp)
-            FROM trace_runs
-            WHERE timestamp >= ?
-            """,
-            (since,),
-        ).fetchone()
-
-        runs = int(totals_row[0])
-        conversations = int(totals_row[1])
-        total_tokens = int(totals_row[2])
-        cost = float(totals_row[3])
-        api_unavailable = int(totals_row[4])
-        lat_cnt = int(totals_row[6])
-        lat_sum = float(totals_row[5]) if lat_cnt > 0 else 0.0
-        earliest_ts = str(totals_row[7]) if totals_row[7] is not None else None
-
-        avg_latency_ms = round(lat_sum / lat_cnt) if lat_cnt > 0 else None
-        p95_latency_ms: int | None = None
-        if lat_cnt > 0:
-            p95_offset = max(0, math.ceil(0.95 * lat_cnt) - 1)
-            p95_row = cur.execute(
-                """
-                SELECT CAST(latency_ms AS REAL) AS lat
-                FROM trace_runs
-                WHERE timestamp >= ? AND typeof(latency_ms) IN ('integer', 'real')
-                ORDER BY lat ASC
-                LIMIT 1 OFFSET ?
-                """,
-                (since, p95_offset),
+        with _read_snapshot(conn):
+            snap_ver_row = cur.execute(
+                "SELECT value FROM index_meta WHERE key = ?",
+                (_DASHBOARD_VERSION_META_KEY,),
             ).fetchone()
-            if p95_row is not None:
-                p95_latency_ms = round(float(p95_row[0]))
+            snapshot_version = str(snap_ver_row[0]) if snap_ver_row is not None else "0"
+            snapshot_cache_key: tuple[str, int, str, int, str] | None = (
+                (str(db_path), db_ino, snapshot_version, int(days), utc_date) if db_ino else None
+            )
+            if snapshot_cache_key is not None and snapshot_cache_key != cache_key:
+                with _dashboard_cache_lock:
+                    snap_entry = _dashboard_cache.get(snapshot_cache_key)
+                    if snap_entry is not None:
+                        if since >= snap_entry.cached_since and (
+                            snap_entry.earliest_ts is None or since <= snap_entry.earliest_ts
+                        ):
+                            _dashboard_cache.move_to_end(snapshot_cache_key)
+                            return _clone_dashboard_payload(snap_entry.payload)
+                        _dashboard_cache.pop(snapshot_cache_key, None)
 
-        by_status = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
-                "SELECT status, COUNT(*) FROM trace_runs WHERE timestamp >= ? GROUP BY status",
-                (since,),
-            ).fetchall()
-        }
-
-        by_flag: Counter[str] = Counter()
-        for flags_json, cnt in cur.execute(
-            """
-            SELECT flags_json, COUNT(*)
-            FROM trace_runs
-            WHERE timestamp >= ? AND flags_json != '[]'
-            GROUP BY flags_json
-            """,
-            (since,),
-        ).fetchall():
-            for fl in json.loads(flags_json):
-                by_flag[fl] += int(cnt)
-
-        by_handler = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
+            totals_row = cur.execute(
                 """
-                SELECT CASE WHEN handler IS NULL OR handler = '' THEN 'khác' ELSE handler END AS h,
-                       COUNT(*)
+                SELECT
+                    COUNT(*),
+                    COUNT(DISTINCT conversation_id),
+                    COALESCE(SUM(total_tokens), 0),
+                    COALESCE(SUM(estimated_cost_usd), 0.0),
+                    COALESCE(SUM(api_unavailable_tool_calls), 0),
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN typeof(latency_ms) IN ('integer', 'real') THEN CAST(latency_ms AS REAL)
+                                ELSE 0.0
+                            END
+                        ),
+                        0.0
+                    ),
+                    COALESCE(SUM(CASE WHEN typeof(latency_ms) IN ('integer', 'real') THEN 1 ELSE 0 END), 0),
+                    MIN(timestamp)
                 FROM trace_runs
                 WHERE timestamp >= ?
-                GROUP BY h
                 """,
                 (since,),
-            ).fetchall()
-        }
+            ).fetchone()
 
-        by_use_case: Counter[str] = Counter()
-        for use_cases_json, cnt in cur.execute(
-            """
-            SELECT use_cases_json, COUNT(*)
-            FROM trace_runs
-            WHERE timestamp >= ? AND use_cases_json != '[]'
-            GROUP BY use_cases_json
-            """,
-            (since,),
-        ).fetchall():
-            for uc in json.loads(use_cases_json):
-                by_use_case[uc] += int(cnt)
+            runs = int(totals_row[0])
+            conversations = int(totals_row[1])
+            total_tokens = int(totals_row[2])
+            cost = float(totals_row[3])
+            api_unavailable = int(totals_row[4])
+            lat_cnt = int(totals_row[6])
+            lat_sum = float(totals_row[5]) if lat_cnt > 0 else 0.0
+            earliest_ts = str(totals_row[7]) if totals_row[7] is not None else None
 
-        by_intent = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
-                """
-                SELECT intent, COUNT(*) AS cnt
-                FROM trace_runs
-                WHERE timestamp >= ? AND intent IS NOT NULL AND intent != ''
-                GROUP BY intent
-                ORDER BY cnt DESC
-                LIMIT 8
-                """,
-                (since,),
-            ).fetchall()
-        }
-        by_channel = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
-                "SELECT channel, COUNT(*) FROM trace_runs WHERE timestamp >= ? GROUP BY channel",
-                (since,),
-            ).fetchall()
-        }
-        uc08_verdicts = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
-                """
-                SELECT uc08_verdict, COUNT(*)
-                FROM trace_runs
-                WHERE timestamp >= ? AND uc08_verdict IS NOT NULL AND uc08_verdict != ''
-                GROUP BY uc08_verdict
-                """,
-                (since,),
-            ).fetchall()
-        }
-        staff_reviews = {
-            str(r[0]): int(r[1])
-            for r in cur.execute(
-                """
-                SELECT staff_review, COUNT(*)
-                FROM trace_runs
-                WHERE timestamp >= ? AND staff_review IS NOT NULL AND staff_review != ''
-                GROUP BY staff_review
-                """,
-                (since,),
-            ).fetchall()
-        }
+            avg_latency_ms = round(lat_sum / lat_cnt) if lat_cnt > 0 else None
+            p95_latency_ms: int | None = None
+            if lat_cnt > 0:
+                p95_offset = max(0, math.ceil(0.95 * lat_cnt) - 1)
+                p95_row = cur.execute(
+                    """
+                    SELECT CAST(latency_ms AS REAL) AS lat
+                    FROM trace_runs
+                    WHERE timestamp >= ? AND typeof(latency_ms) IN ('integer', 'real')
+                    ORDER BY lat ASC
+                    LIMIT 1 OFFSET ?
+                    """,
+                    (since, p95_offset),
+                ).fetchone()
+                if p95_row is not None:
+                    p95_latency_ms = round(float(p95_row[0]))
 
-        daily_map: dict[str, tuple[int, int, float]] = {}
-        for day, day_runs, day_convs, day_cost in cur.execute(
-            """
-            SELECT substr(timestamp, 1, 10) AS day,
-                   COUNT(*),
-                   COUNT(DISTINCT conversation_id),
-                   COALESCE(SUM(estimated_cost_usd), 0.0)
-            FROM trace_runs
-            WHERE timestamp >= ?
-            GROUP BY day
-            """,
-            (since,),
-        ).fetchall():
-            daily_map[str(day)] = (int(day_runs), int(day_convs), float(day_cost))
+            by_status = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    "SELECT status, COUNT(*) FROM trace_runs WHERE timestamp >= ? GROUP BY status",
+                    (since,),
+                ).fetchall()
+            }
+
+            by_flag: Counter[str] = Counter()
+            for flags_json, cnt in cur.execute(
+                """
+                SELECT flags_json, COUNT(*)
+                FROM trace_runs
+                WHERE timestamp >= ? AND flags_json != '[]'
+                GROUP BY flags_json
+                """,
+                (since,),
+            ).fetchall():
+                for fl in json.loads(flags_json):
+                    by_flag[fl] += int(cnt)
+
+            by_handler = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    """
+                    SELECT CASE WHEN handler IS NULL OR handler = '' THEN 'khác' ELSE handler END AS h,
+                           COUNT(*)
+                    FROM trace_runs
+                    WHERE timestamp >= ?
+                    GROUP BY h
+                    """,
+                    (since,),
+                ).fetchall()
+            }
+
+            by_use_case: Counter[str] = Counter()
+            for use_cases_json, cnt in cur.execute(
+                """
+                SELECT use_cases_json, COUNT(*)
+                FROM trace_runs
+                WHERE timestamp >= ? AND use_cases_json != '[]'
+                GROUP BY use_cases_json
+                """,
+                (since,),
+            ).fetchall():
+                for uc in json.loads(use_cases_json):
+                    by_use_case[uc] += int(cnt)
+
+            by_intent = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    """
+                    SELECT intent, COUNT(*) AS cnt
+                    FROM trace_runs
+                    WHERE timestamp >= ? AND intent IS NOT NULL AND intent != ''
+                    GROUP BY intent
+                    ORDER BY cnt DESC
+                    LIMIT 8
+                    """,
+                    (since,),
+                ).fetchall()
+            }
+            by_channel = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    "SELECT channel, COUNT(*) FROM trace_runs WHERE timestamp >= ? GROUP BY channel",
+                    (since,),
+                ).fetchall()
+            }
+            uc08_verdicts = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    """
+                    SELECT uc08_verdict, COUNT(*)
+                    FROM trace_runs
+                    WHERE timestamp >= ? AND uc08_verdict IS NOT NULL AND uc08_verdict != ''
+                    GROUP BY uc08_verdict
+                    """,
+                    (since,),
+                ).fetchall()
+            }
+            staff_reviews = {
+                str(r[0]): int(r[1])
+                for r in cur.execute(
+                    """
+                    SELECT staff_review, COUNT(*)
+                    FROM trace_runs
+                    WHERE timestamp >= ? AND staff_review IS NOT NULL AND staff_review != ''
+                    GROUP BY staff_review
+                    """,
+                    (since,),
+                ).fetchall()
+            }
+
+            daily_map: dict[str, tuple[int, int, float]] = {}
+            for day, day_runs, day_convs, day_cost in cur.execute(
+                """
+                SELECT substr(timestamp, 1, 10) AS day,
+                       COUNT(*),
+                       COUNT(DISTINCT conversation_id),
+                       COALESCE(SUM(estimated_cost_usd), 0.0)
+                FROM trace_runs
+                WHERE timestamp >= ?
+                GROUP BY day
+                """,
+                (since,),
+            ).fetchall():
+                daily_map[str(day)] = (int(day_runs), int(day_convs), float(day_cost))
 
         series = []
         for i in range(days):
@@ -2069,14 +2215,14 @@ def query_dashboard_aggregates(
             "series": series,
         }
 
-        if cache_key is not None:
+        if snapshot_cache_key is not None:
             with _dashboard_cache_lock:
-                _dashboard_cache[cache_key] = _DashboardCacheEntry(
+                _dashboard_cache[snapshot_cache_key] = _DashboardCacheEntry(
                     cached_since=since,
                     earliest_ts=earliest_ts,
                     payload=_clone_dashboard_payload(result),
                 )
-                _dashboard_cache.move_to_end(cache_key)
+                _dashboard_cache.move_to_end(snapshot_cache_key)
                 while len(_dashboard_cache) > _DASHBOARD_CACHE_MAX_ENTRIES:
                     _dashboard_cache.popitem(last=False)
 
