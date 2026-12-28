@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -164,7 +164,13 @@ def test_register_provisioning_failure_logs_exception(tmp_path: Path, caplog: py
         mock_prov_cls.return_value.provision.side_effect = RuntimeError("disk full")
         caplog.clear()
         with pytest.raises(RuntimeError, match="disk full"):
-            asyncio.run(register(payload=payload, auth_service=auth_svc))
+            asyncio.run(
+                register(
+                    payload=payload,
+                    request=Request({"type": "http", "headers": []}),
+                    auth_service=auth_svc,
+                )
+            )
 
     assert any("Workspace provisioning failed" in r.getMessage() and r.exc_info for r in caplog.records)
 

@@ -40,6 +40,7 @@ router = APIRouter()
 )
 async def register(
     payload: RegisterRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> AuthResponse:
     """Register a new user account, optionally provision an initial owner workspace, and return active session."""
@@ -55,34 +56,35 @@ async def register(
     )
 
     if created_workspace is not None:
-        provisioner = WorkspaceProvisioner()
-        try:
-            await provisioner.provision(
-                workspace_id=created_workspace.workspace_id,
-                name=created_workspace.name,
-                greeting=created_workspace.greeting,
-                hotline=created_workspace.hotline,
-            )
-        except Exception:
-            logger.exception(
-                "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back registration",
-                user.user_id,
-                created_workspace.workspace_id,
-            )
+        with bind_workspace_context(created_workspace.workspace_id, request=request):
+            provisioner = WorkspaceProvisioner()
             try:
-                await asyncio.to_thread(
-                    auth_service.rollback_registration,
-                    user.user_id,
-                    created_workspace.workspace_id,
+                await provisioner.provision(
+                    workspace_id=created_workspace.workspace_id,
+                    name=created_workspace.name,
+                    greeting=created_workspace.greeting,
+                    hotline=created_workspace.hotline,
                 )
             except Exception:
                 logger.exception(
-                    "Registration rollback failed for user_id=%s workspace_id=%s",
+                    "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back registration",
                     user.user_id,
                     created_workspace.workspace_id,
                 )
+                try:
+                    await asyncio.to_thread(
+                        auth_service.rollback_registration,
+                        user.user_id,
+                        created_workspace.workspace_id,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Registration rollback failed for user_id=%s workspace_id=%s",
+                        user.user_id,
+                        created_workspace.workspace_id,
+                    )
+                    raise
                 raise
-            raise
 
     return AuthResponse(token=token, user=user, workspaces=workspaces)
 
@@ -203,6 +205,7 @@ async def list_workspaces(
 )
 async def create_workspace(
     payload: WorkspaceCreateRequest,
+    request: Request,
     current_user: Annotated[User, Depends(get_current_user)],
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> WorkspaceInfo:
@@ -212,33 +215,34 @@ async def create_workspace(
         user=current_user,
         payload=payload,
     )
-    provisioner = WorkspaceProvisioner()
-    try:
-        await provisioner.provision(
-            workspace_id=workspace.workspace_id,
-            name=workspace.name,
-            greeting=workspace.greeting,
-            hotline=workspace.hotline,
-        )
-    except Exception:
-        logger.exception(
-            "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back workspace",
-            current_user.user_id,
-            workspace.workspace_id,
-        )
+    with bind_workspace_context(workspace.workspace_id, request=request):
+        provisioner = WorkspaceProvisioner()
         try:
-            await asyncio.to_thread(
-                auth_service.delete_workspace,
-                workspace.workspace_id,
+            await provisioner.provision(
+                workspace_id=workspace.workspace_id,
+                name=workspace.name,
+                greeting=workspace.greeting,
+                hotline=workspace.hotline,
             )
         except Exception:
             logger.exception(
-                "Workspace rollback failed for user_id=%s workspace_id=%s",
+                "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back workspace",
                 current_user.user_id,
                 workspace.workspace_id,
             )
+            try:
+                await asyncio.to_thread(
+                    auth_service.delete_workspace,
+                    workspace.workspace_id,
+                )
+            except Exception:
+                logger.exception(
+                    "Workspace rollback failed for user_id=%s workspace_id=%s",
+                    current_user.user_id,
+                    workspace.workspace_id,
+                )
+                raise
             raise
-        raise
     return workspace
 
 

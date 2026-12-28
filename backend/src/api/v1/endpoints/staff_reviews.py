@@ -290,6 +290,7 @@ def decide_review(
                 review.session_id,
                 review_id=review.review_id,
                 orchestrator_for=chat.get_orchestrator,
+                trace_id=review.run_id,
             )
         else:
             messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
@@ -223,7 +223,14 @@ def test_create_workspace_logs_provisioning_and_rollback_exceptions(
         mock_prov_cls.return_value.provision.side_effect = RuntimeError("provision boom")
         caplog.clear()
         with pytest.raises(RuntimeError, match="provision boom"):
-            asyncio.run(create_workspace(payload=payload, current_user=owner, auth_service=auth_svc))
+            asyncio.run(
+                create_workspace(
+                    payload=payload,
+                    request=Request({"type": "http", "headers": []}),
+                    current_user=owner,
+                    auth_service=auth_svc,
+                )
+            )
 
     assert any(
         "Workspace provisioning failed" in r.getMessage() and "ws-prov-err" in r.getMessage() and r.exc_info
@@ -240,7 +247,14 @@ def test_create_workspace_logs_provisioning_and_rollback_exceptions(
         mock_prov_cls.return_value.provision.side_effect = RuntimeError("provision boom 2")
         caplog.clear()
         with pytest.raises(RuntimeError, match="rollback boom"):
-            asyncio.run(create_workspace(payload=payload2, current_user=owner, auth_service=auth_svc))
+            asyncio.run(
+                create_workspace(
+                    payload=payload2,
+                    request=Request({"type": "http", "headers": []}),
+                    current_user=owner,
+                    auth_service=auth_svc,
+                )
+            )
 
     error_records = [r for r in caplog.records if r.levelno == logging.ERROR and r.exc_info]
     assert any(
