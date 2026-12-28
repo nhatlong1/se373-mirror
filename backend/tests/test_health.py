@@ -573,3 +573,133 @@ def test_langfuse_startup_failure_recovers_automatically_via_background_loop(mon
     finally:
         get_settings.cache_clear()
         reset_langfuse_client()
+
+
+def test_readiness_leader_cancellation_does_not_fail_concurrent_waiter():
+    """Cancelling the leader coroutine in check_one must not fail concurrent waiters with RuntimeError."""
+    import asyncio
+    import threading
+
+    from observability.readiness import ProbeResult, ReadinessProbeRegistry
+
+    probe_started = threading.Event()
+    release_probe = threading.Event()
+    probe_calls = {"count": 0}
+
+    def _slow_probe() -> None:
+        probe_calls["count"] += 1
+        probe_started.set()
+        release_probe.wait(timeout=2.0)
+
+    registry = ReadinessProbeRegistry(cache_ttl_seconds=5.0, probe_timeout_seconds=1.0)
+    registry.register("qdrant", _slow_probe, critical=True, timeout_seconds=1.0)
+
+    async def _run() -> ProbeResult:
+        leader = asyncio.create_task(registry.check_one("qdrant"), name="leader")
+        # Wait until leader has started the underlying probe
+        for _ in range(100):
+            if probe_started.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert probe_started.is_set()
+
+        waiter = asyncio.create_task(registry.check_one("qdrant"), name="waiter")
+        await asyncio.sleep(0.01)
+
+        # Cancel the leader while the waiter is still awaiting the same in-flight probe
+        leader.cancel()
+        try:
+            await leader
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Expected leader coroutine to raise CancelledError")
+
+        release_probe.set()
+        return await waiter
+
+    waiter_result = asyncio.run(_run())
+    assert probe_calls["count"] == 1
+    assert waiter_result.status == "ok"
+    assert waiter_result.error is None
+
+
+def test_probe_sqlite_checks_default_paths_when_env_vars_unset(tmp_path, monkeypatch):
+    """_probe_sqlite resolves the four default SQLite paths when env vars are unset and never creates directories."""
+    import pytest
+
+    import core.config as config_mod
+    from observability.readiness import SQLITE_DB_ENV_VARS, _probe_sqlite
+    from services import auth as auth_mod
+    from tools import ticket_store as ticket_store_mod
+
+    for env_var in SQLITE_DB_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+
+    missing_dir = tmp_path / "missing_data_dir"
+    missing_chk_dir = tmp_path / "missing_checkpoints_dir"
+    assert not missing_dir.exists()
+    assert not missing_chk_dir.exists()
+
+    monkeypatch.setattr(auth_mod, "DEFAULT_AUTH_DB", missing_dir / "auth.db")
+    monkeypatch.setattr(ticket_store_mod, "DEFAULT_DB", missing_dir / "tickets.db")
+    monkeypatch.setattr(config_mod, "DEFAULT_CHANNELS_DB", missing_dir / "channels.db")
+    monkeypatch.setenv("CHECKPOINT_DIR", str(missing_chk_dir))
+
+    with pytest.raises(FileNotFoundError):
+        _probe_sqlite(timeout=1.0)
+
+    # Probe must not create missing directories or empty DB files as a side effect
+    assert not missing_dir.exists()
+    assert not missing_chk_dir.exists()
+
+
+def test_readiness_returns_503_during_graceful_shutdown_drain():
+    """GET /health/ready returns HTTP 503 unhealthy when app.state.shutting_down is True, even during drain."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    import main as main_mod
+    from observability.readiness import ReadinessProbeRegistry
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    registry = ReadinessProbeRegistry(cache_ttl_seconds=5.0, probe_timeout_seconds=1.0)
+    registry.register("qdrant", lambda: None, critical=True)
+    registry.register("s3", lambda: None, critical=True)
+    registry.register("sqlite", lambda: None, critical=True)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    app.state.readiness_registry = registry
+    app.state.workers_started = False
+    app.state.shutting_down = True
+    client = TestClient(app)
+
+    try:
+        resp = client.get("/health/ready")
+        assert resp.status_code == 503
+        data = resp.json()
+        assert data["status"] == "unhealthy"
+
+        # Liveness probe stays HTTP 200 ok
+        liveness = client.get("/health")
+        assert liveness.status_code == 200
+        assert liveness.json()["status"] == "ok"
+
+        # Lifespan sets shutting_down=False while running and True on shutdown
+        fake_kb = MagicMock()
+        fake_kb.startup = AsyncMock()
+        fake_kb.close = AsyncMock()
+        full_app = main_mod.create_app()
+        full_app.state.knowledge_service = fake_kb
+        full_app.state.readiness_registry = registry
+        with TestClient(full_app) as full_client:
+            assert full_app.state.shutting_down is False
+            ok_resp = full_client.get("/health/ready")
+            assert ok_resp.status_code == 200
+            assert ok_resp.json()["status"] == "ok"
+        assert full_app.state.shutting_down is True
+    finally:
+        reset_langfuse_client()

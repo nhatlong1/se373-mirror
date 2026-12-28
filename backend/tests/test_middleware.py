@@ -335,3 +335,32 @@ def test_rate_limit_429_preserves_request_id_headers_and_access_log(capture_json
     access_by_req = {r["request_id"]: r for r in records if r["logger"] == "core.middleware"}
     assert access_by_req["req-rl-2"]["workspace_id"] == "moc-mien-florist"
     assert "GET /limited -> 429" in access_by_req["req-rl-2"]["message"]
+
+
+def test_access_log_downgrades_healthy_readiness_to_debug_and_keeps_503_at_info(caplog: pytest.LogCaptureFixture):
+    """GET /health/ready logs at DEBUG for HTTP 200 and at INFO for HTTP 503."""
+    from api.v1.endpoints.health import router as health_router
+
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    with caplog.at_level(logging.DEBUG, logger="core.middleware"):
+        ok_resp = client.get("/health/ready")
+        assert ok_resp.status_code == 200
+        assert HEADER_REQUEST_ID in ok_resp.headers
+
+        app.state.shutting_down = True
+        unhealthy_resp = client.get("/health/ready")
+        assert unhealthy_resp.status_code == 503
+        assert HEADER_REQUEST_ID in unhealthy_resp.headers
+
+    middleware_records = [r for r in caplog.records if r.name == "core.middleware"]
+    ok_logs = [r for r in middleware_records if "GET /health/ready -> 200" in r.getMessage()]
+    err_logs = [r for r in middleware_records if "GET /health/ready -> 503" in r.getMessage()]
+    assert len(ok_logs) == 1
+    assert ok_logs[0].levelno == logging.DEBUG
+    assert len(err_logs) == 1
+    assert err_logs[0].levelno == logging.INFO

@@ -33,7 +33,7 @@ HEADER_RATELIMIT_REMAINING = "X-RateLimit-Remaining"
 HEADER_RATELIMIT_RESET = "X-RateLimit-Reset"
 HEADER_RETRY_AFTER = "Retry-After"
 
-EXEMPT_PATHS = frozenset({"/health", "/docs", "/redoc", "/openapi.json"})
+EXEMPT_PATHS = frozenset({"/health", "/health/ready", "/docs", "/redoc", "/openapi.json"})
 CHAT_PATHS = frozenset(
     {
         "/api/chat/message",
