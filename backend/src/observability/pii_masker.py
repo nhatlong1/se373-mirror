@@ -1,6 +1,8 @@
 import re
 from typing import Any
 
+from security.constants import STRUCTURED_ID_ALLOWLIST_KEYS
+
 # Sensitive dictionary keys to redact directly
 SENSITIVE_KEYS = {
     "access_token",
@@ -16,8 +18,8 @@ SENSITIVE_KEYS = {
     "client_secret",
 }
 
-# Regex patterns for string sanitization
-PATTERNS = [
+# Explicit secret patterns (still applied to allowlisted structured ID strings)
+_SECRET_PATTERNS = [
     # 1. API Keys & Secret Tokens
     (
         re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
@@ -50,6 +52,10 @@ PATTERNS = [
         re.compile(r"(?i)\b(password|mật khẩu|mat khau|pass)[:\s=]+([^\s,;]+)"),
         r"\1: [REDACTED_PASSWORD]",
     ),
+]
+
+# PII patterns skipped for scalar values of keys in STRUCTURED_ID_ALLOWLIST_KEYS
+_PII_PATTERNS = [
     # 4. Vietnamese Citizen ID (CCCD - exactly 12 digits)
     (re.compile(r"(?<!\d)\d{12}(?!\d)"), "[REDACTED_CCCD]"),
     # 5. Bank Account / Credit Cards (13 to 19 digits or formatted with spaces/dashes)
@@ -68,6 +74,17 @@ PATTERNS = [
         "[REDACTED_EMAIL]",
     ),
 ]
+
+# Regex patterns for string sanitization
+PATTERNS = [*_SECRET_PATTERNS, *_PII_PATTERNS]
+
+
+def _mask_secret_patterns(text: str) -> str:
+    """Mask only explicit secret/credential patterns (skipping phone/card/CCCD regexes)."""
+    sanitized = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        sanitized = pattern.sub(replacement, sanitized)
+    return sanitized
 
 
 def mask_string(text: str) -> str:
@@ -104,6 +121,8 @@ def mask_sensitive_data(data: Any, **_: Any) -> Any:
                 key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
             ) and key_lower != "phone_masked":
                 cleaned[k] = "[REDACTED_PHONE]"
+            elif key_lower in STRUCTURED_ID_ALLOWLIST_KEYS and isinstance(v, str):
+                cleaned[k] = _mask_secret_patterns(v)
             else:
                 cleaned[k] = mask_sensitive_data(v)
         return cleaned
