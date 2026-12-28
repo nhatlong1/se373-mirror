@@ -12,6 +12,7 @@ Checked files:
   - ``.github/requirements-gitops.txt``
   - ``.pre-commit-config.yaml`` (SHA-pinned repo ``rev:`` comments and hook ``additional_dependencies``)
   - ``backend/pyproject.toml`` (``[project].dependencies`` and ``[dependency-groups]``)
+  - ``.github/dependabot.yml`` (unconditional ``ignore`` rules for ``/.github`` and ``/backend`` ``pip`` ecosystems)
 
 Run from the repo root:
     python tools/check_lint_tool_versions.py
@@ -39,6 +40,7 @@ REQ_LINT_REL = Path(".github/requirements-lint.txt")
 REQ_GITOPS_REL = Path(".github/requirements-gitops.txt")
 PRE_COMMIT_REL = Path(".pre-commit-config.yaml")
 PYPROJECT_REL = Path("backend/pyproject.toml")
+DEPENDABOT_REL = Path(".github/dependabot.yml")
 
 SHARED_TOOLS: tuple[str, ...] = (
     "ruff",
@@ -53,6 +55,11 @@ EXPECTED_TOOLS_BY_FILE: dict[Path, frozenset[str]] = {
     REQ_GITOPS_REL: frozenset({"pyyaml"}),
     PRE_COMMIT_REL: frozenset(SHARED_TOOLS),
     PYPROJECT_REL: frozenset({"pyyaml", "ruff"}),
+}
+
+EXPECTED_DEPENDABOT_IGNORES_BY_DIR: dict[str, frozenset[str]] = {
+    "/.github": EXPECTED_TOOLS_BY_FILE[REQ_LINT_REL] | EXPECTED_TOOLS_BY_FILE[REQ_GITOPS_REL],
+    "/backend": EXPECTED_TOOLS_BY_FILE[PYPROJECT_REL],
 }
 
 PRE_COMMIT_REPO_TO_TOOL: dict[str, str] = {
@@ -341,6 +348,127 @@ def _collect_pre_commit_config(
     return pins, findings
 
 
+def _normalize_dependabot_dir(raw_dir: str) -> str:
+    cleaned = raw_dir.strip()
+    if cleaned != "/":
+        cleaned = cleaned.rstrip("/")
+    if not cleaned.startswith("/"):
+        cleaned = f"/{cleaned}"
+    return cleaned
+
+
+def _extract_dependabot_directories(update: dict[object, object]) -> list[str]:
+    dirs: list[str] = []
+    single_dir = update.get("directory")
+    if isinstance(single_dir, str) and single_dir.strip():
+        dirs.append(_normalize_dependabot_dir(single_dir))
+    multi_dirs = update.get("directories")
+    if isinstance(multi_dirs, list):
+        for entry in multi_dirs:
+            if isinstance(entry, str) and entry.strip():
+                dirs.append(_normalize_dependabot_dir(entry))
+    return dirs
+
+
+def _check_dependabot_config(
+    rel_path: Path,
+    repo_root: Path,
+    expected_ignores_by_dir: dict[str, frozenset[str]],
+) -> list[Finding]:
+    path = repo_root / rel_path
+    shown = _display_path(path, repo_root)
+    findings: list[Finding] = []
+
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw_text)
+    except (OSError, yaml.YAMLError) as exc:
+        return [Finding(path=shown, location="file", reason=f"failed to parse YAML: {exc}")]
+
+    if not isinstance(data, dict):
+        return [Finding(path=shown, location="file", reason="dependabot config root must be a YAML mapping")]
+
+    updates = data.get("updates")
+    if not isinstance(updates, list):
+        return [Finding(path=shown, location="updates", reason="'updates' must be a YAML list")]
+
+    matched_dirs: set[str] = set()
+
+    for update in updates:
+        if not isinstance(update, dict):
+            continue
+        ecosystem = update.get("package-ecosystem")
+        if not isinstance(ecosystem, str) or ecosystem.strip().lower() != "pip":
+            continue
+
+        rule_dirs = _extract_dependabot_directories(update)
+        for target_dir, expected_tools in expected_ignores_by_dir.items():
+            if target_dir not in rule_dirs:
+                continue
+            matched_dirs.add(target_dir)
+            location = f"pip rule for '{target_dir}'"
+
+            raw_ignore = update.get("ignore")
+            if raw_ignore is not None and not isinstance(raw_ignore, list):
+                findings.append(
+                    Finding(
+                        path=shown,
+                        location=location,
+                        reason="'ignore' must be a YAML list",
+                    )
+                )
+                continue
+
+            unconditional_ignores: set[str] = set()
+            scoped_ignores: set[str] = set()
+
+            for ignore_entry in raw_ignore or []:
+                if not isinstance(ignore_entry, dict):
+                    continue
+                dep_name = ignore_entry.get("dependency-name")
+                if not isinstance(dep_name, str) or not dep_name.strip():
+                    continue
+                normalized_name = _normalize_package_name(dep_name)
+                if normalized_name not in expected_tools:
+                    continue
+
+                restricted_fields = [field for field in ("update-types", "versions") if field in ignore_entry]
+                if restricted_fields:
+                    scoped_ignores.add(normalized_name)
+                    fields_str = ", ".join(f"'{field}'" for field in restricted_fields)
+                    findings.append(
+                        Finding(
+                            path=shown,
+                            location=location,
+                            reason=(
+                                f"ignore entry for '{normalized_name}' must be unconditional (remove {fields_str})"
+                            ),
+                        )
+                    )
+                else:
+                    unconditional_ignores.add(normalized_name)
+
+            for missing_tool in sorted(expected_tools - unconditional_ignores - scoped_ignores):
+                findings.append(
+                    Finding(
+                        path=shown,
+                        location=location,
+                        reason=f"missing unconditional ignore for '{missing_tool}'",
+                    )
+                )
+
+    for missing_dir in sorted(set(expected_ignores_by_dir) - matched_dirs):
+        findings.append(
+            Finding(
+                path=shown,
+                location="updates",
+                reason=f"missing 'pip' update rule for '{missing_dir}'",
+            )
+        )
+
+    return findings
+
+
 def check_lint_tool_versions(repo_root: Path = REPO_ROOT) -> list[Finding]:
     """Validate version parity for all shared lint tools across repository config files."""
     all_pins: list[Pin] = []
@@ -377,6 +505,14 @@ def check_lint_tool_versions(repo_root: Path = REPO_ROOT) -> list[Finding]:
     )
     all_pins.extend(pyproject_pins)
     findings.extend(pyproject_findings)
+
+    findings.extend(
+        _check_dependabot_config(
+            DEPENDABOT_REL,
+            repo_root,
+            EXPECTED_DEPENDABOT_IGNORES_BY_DIR,
+        )
+    )
 
     pins_by_tool: dict[str, list[Pin]] = defaultdict(list)
     for pin in all_pins:

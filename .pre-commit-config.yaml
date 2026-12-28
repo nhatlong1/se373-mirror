@@ -51,7 +51,7 @@ repos:
         entry: python tools/check_lint_tool_versions.py
         language: python
         additional_dependencies: [pyyaml==6.0.5]
-        files: ^(\.github/requirements-(lint|gitops)\.txt|\.pre-commit-config\.yaml|backend/pyproject\.toml|tools/check_lint_tool_versions\.py)$
+        files: ^(\.github/(dependabot\.yml|requirements-(lint|gitops)\.txt)|\.pre-commit-config\.yaml|backend/pyproject\.toml|tools/check_lint_tool_versions\.py)$
         pass_filenames: false
       - id: ty
         name: ty type check

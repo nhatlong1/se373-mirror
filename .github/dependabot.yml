@@ -64,6 +64,14 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Parity-locked across CI, pre-commit, and backend (enforced by tools/check_lint_tool_versions.py);
+      # bump these tools together across all 4 parity-checked files instead of via Dependabot.
+      - dependency-name: "ruff"
+      - dependency-name: "pyyaml"
+      - dependency-name: "detect-secrets"
+      - dependency-name: "actionlint-py"
+      - dependency-name: "shellcheck-py"
   - package-ecosystem: "pip"
     directory: "/backend"
     schedule:
@@ -78,6 +86,10 @@ updates:
           - "patch"
     ignore:
       - dependency-name: "pyvi"
+      # Parity-locked across CI, pre-commit, and backend (enforced by tools/check_lint_tool_versions.py);
+      # bump these tools together across all 4 parity-checked files instead of via Dependabot.
+      - dependency-name: "ruff"
+      - dependency-name: "pyyaml"
       # Langfuse SDK v3 API (update_trace=True in langfuse_client.py) breaks on v5+.
       - dependency-name: "langfuse"
         update-types:
