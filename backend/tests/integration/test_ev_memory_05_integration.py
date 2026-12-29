@@ -123,9 +123,14 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     # Audit log check: PENDING event
     audit_file = audit_dir / f"{workspace_id}_consent_audit.jsonl"
     assert audit_file.exists()
-    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
+    raw_pending_disk = audit_file.read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in raw_pending_disk.strip().split("\n")]
     assert len(lines) == 1
     assert lines[0]["decision"] == "pending"
+    assert lines[0]["health_terms"] == []
+    assert lines[0]["user_message_sample"] == ""
+    assert "tiền sử tim mạch" not in raw_pending_disk
+    assert "đau khớp gối" not in raw_pending_disk
 
     # Turn 2: Customer agrees
     res2 = agent.run("Tôi đồng ý", session_id=session_id)
@@ -135,6 +140,8 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     lines2 = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
     assert len(lines2) == 2
     assert lines2[1]["decision"] == "granted"
+    assert "tiền sử tim mạch" in lines2[1]["health_terms"]
+    assert "đau khớp gối" in lines2[1]["health_terms"]
 
     state = mgr.load_state(session_id)
     assert state.metadata.get("health_consent_status") == ConsentDecision.GRANTED.value
