@@ -12,7 +12,7 @@ from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, params
 from fastapi.testclient import TestClient
 
 from api import deps as deps_module
@@ -457,7 +457,10 @@ def test_mutating_kb_routes_always_use_authenticated_owner_username(
 
 def test_kb_router_enforces_require_portal_owner_without_unused_handler_params() -> None:
     """Verify kb_router applies require_portal_owner at router level and drops unused owner params."""
-    assert any(dep.dependency is require_portal_owner for dep in kb_module.router.dependencies)
+    assert any(
+        isinstance(dep, params.Depends) and dep.dependency is require_portal_owner
+        for dep in kb_module.router.dependencies
+    )
 
     non_mutating_handlers = [
         kb_module.list_documents,
