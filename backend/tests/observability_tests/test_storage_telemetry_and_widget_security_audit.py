@@ -19,7 +19,8 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from business_api.contract import BusinessMeta
-from core.exceptions import UnauthorizedError
+from core.config import DEFAULT_WIDGET_SESSION_TTL_SECONDS
+from core.exceptions import ForbiddenError, UnauthorizedError
 from core.logging import CorrelationFilter, JsonFormatter, PiiRedactionFilter, bind_workspace_context
 from memory.customer_profile import CustomerProfile, CustomerProfileStore, CustomerProfileStoreUnavailable
 from memory.manager import ConversationMemoryManager
@@ -30,15 +31,18 @@ from services.widget_security import (
     WIDGET_SECURITY_CACHE_TTL_ENV,
     WIDGET_SESSION_TOKEN_TYPE,
     WIDGET_SESSION_TOKEN_VERSION,
+    WIDGET_SESSION_TTL_ENV,
     WorkspaceSecurityConfig,
     _b64url_encode,
     _get_widget_signing_key,
     _sign_payload,
     _widget_security_cache_ttl_seconds,
+    _widget_session_ttl_seconds,
     clear_widget_security_caches,
     issue_widget_session_token,
     public_key_fingerprint,
     resolve_refreshable_session_id,
+    verify_widget_access,
     verify_widget_session_token,
 )
 from tools import workspace as workspace_mod
@@ -273,6 +277,147 @@ def test_widget_security_cache_ttl_logs_warning_on_invalid_values(
             assert len(cfg_warns) == 1
             assert getattr(cfg_warns[0], "reason_code", None) == "invalid_cache_ttl_config"
             assert getattr(cfg_warns[0], "env_var", None) == WIDGET_SECURITY_CACHE_TTL_ENV
+
+
+def test_verify_widget_access_logs_all_four_rejection_paths_without_secrets(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws_active = "ws-access-audit"
+    ws_inactive = "ws-access-inactive"
+    active_pk = "pk_live_access_secret_98765"  # pragma: allowlist secret
+    wrong_pk = "pk_wrong_access_secret_11111"  # pragma: allowlist secret
+    cfg = WorkspaceSecurityConfig(
+        workspace_id=ws_active,
+        public_key=active_pk,
+        allowed_domains=["allowed.example.com"],
+    )
+    monkeypatch.setattr(ws_mod, "get_workspace_security_config", lambda wid: cfg if wid == ws_active else None)
+
+    with caplog.at_level(logging.WARNING, logger="services.widget_security"):
+        # 1. Inactive / missing workspace
+        caplog.clear()
+        with pytest.raises(ForbiddenError):
+            verify_widget_access(ws_inactive, active_pk, "allowed.example.com")
+        audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+        assert len(audit_logs) == 1
+        assert getattr(audit_logs[0], "reason_code", None) == "access_workspace_inactive"
+        assert getattr(audit_logs[0], "workspace_id", None) == ws_inactive
+        _assert_no_secret_in_records(audit_logs, active_pk)
+
+        # 2a. Missing / blank public key
+        for missing_key in (None, "", "   "):
+            caplog.clear()
+            with pytest.raises(UnauthorizedError):
+                verify_widget_access(ws_active, missing_key, "allowed.example.com")
+            audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+            assert len(audit_logs) == 1
+            assert getattr(audit_logs[0], "reason_code", None) == "access_invalid_public_key"
+            assert getattr(audit_logs[0], "workspace_id", None) == ws_active
+            assert getattr(audit_logs[0], "public_key_present", None) is False
+            _assert_no_secret_in_records(audit_logs, active_pk)
+
+        # 2b. Wrong public key
+        caplog.clear()
+        with pytest.raises(UnauthorizedError):
+            verify_widget_access(ws_active, wrong_pk, "allowed.example.com")
+        audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+        assert len(audit_logs) == 1
+        assert getattr(audit_logs[0], "reason_code", None) == "access_invalid_public_key"
+        assert getattr(audit_logs[0], "workspace_id", None) == ws_active
+        assert getattr(audit_logs[0], "public_key_present", None) is True
+        _assert_no_secret_in_records(audit_logs, active_pk, wrong_pk)
+
+        # 3. Missing embed domain
+        caplog.clear()
+        with pytest.raises(ForbiddenError):
+            verify_widget_access(ws_active, active_pk, None)
+        audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+        assert len(audit_logs) == 1
+        assert getattr(audit_logs[0], "reason_code", None) == "access_missing_embed_domain"
+        assert getattr(audit_logs[0], "workspace_id", None) == ws_active
+        _assert_no_secret_in_records(audit_logs, active_pk)
+
+        # 4. Disallowed embed domain (strip scheme, port, path, and query string from logged domain)
+        raw_origin = "https://evil.example.org:8443/embed/frame?secret_qp=do_not_log_origin"  # pragma: allowlist secret
+        raw_referer = "https://evil.example.org/page?ref_token=do_not_log_referer"  # pragma: allowlist secret
+        caplog.clear()
+        with pytest.raises(ForbiddenError):
+            verify_widget_access(
+                ws_active,
+                active_pk,
+                "allowed.example.com",
+                origin_header=raw_origin,
+                referer_header=raw_referer,
+            )
+        audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+        assert len(audit_logs) == 1
+        assert getattr(audit_logs[0], "reason_code", None) == "access_disallowed_embed_domain"
+        assert getattr(audit_logs[0], "workspace_id", None) == ws_active
+        assert getattr(audit_logs[0], "domain", None) == "evil.example.org"
+        _assert_no_secret_in_records(
+            audit_logs,
+            active_pk,
+            raw_origin,
+            raw_referer,
+            "do_not_log_origin",
+            "do_not_log_referer",
+            "/embed/frame",
+        )
+
+        # Query string directly on host_domain without a slash must also be stripped
+        raw_host = "evil-noslash.example.org?token=no_slash_secret_val"  # pragma: allowlist secret
+        caplog.clear()
+        with pytest.raises(ForbiddenError):
+            verify_widget_access(ws_active, active_pk, raw_host)
+        audit_logs = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_access_rejected"]
+        assert len(audit_logs) == 1
+        assert getattr(audit_logs[0], "reason_code", None) == "access_disallowed_embed_domain"
+        assert getattr(audit_logs[0], "domain", None) == "evil-noslash.example.org"
+        _assert_no_secret_in_records(audit_logs, active_pk, raw_host, "no_slash_secret_val")
+
+
+def test_widget_session_ttl_logs_warning_on_invalid_values_and_deduplicates(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="services.widget_security"):
+        # Invalid non-integer and non-positive values emit structured warning once per bad value
+        for bad_value in ("not-an-int", "12.5", "0", "-60"):
+            clear_widget_security_caches()
+            caplog.clear()
+            monkeypatch.setenv(WIDGET_SESSION_TTL_ENV, bad_value)
+            assert _widget_session_ttl_seconds() == DEFAULT_WIDGET_SESSION_TTL_SECONDS
+            # Second call with same bad value must not re-log
+            assert _widget_session_ttl_seconds() == DEFAULT_WIDGET_SESSION_TTL_SECONDS
+            cfg_warns = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_config_invalid"]
+            assert len(cfg_warns) == 1
+            assert getattr(cfg_warns[0], "reason_code", None) == "invalid_session_ttl_config"
+            assert getattr(cfg_warns[0], "env_var", None) == WIDGET_SESSION_TTL_ENV
+            assert getattr(cfg_warns[0], "fallback_seconds", None) == DEFAULT_WIDGET_SESSION_TTL_SECONDS
+
+        # Clearing caches resets dedup state so the same bad value logs again
+        clear_widget_security_caches()
+        caplog.clear()
+        monkeypatch.setenv(WIDGET_SESSION_TTL_ENV, "0")
+        assert _widget_session_ttl_seconds() == DEFAULT_WIDGET_SESSION_TTL_SECONDS
+        cfg_warns = [r for r in caplog.records if getattr(r, "security_event", None) == "widget_config_invalid"]
+        assert len(cfg_warns) == 1
+
+        # Empty or whitespace-only values fall back silently without warning
+        for blank_value in ("", "   "):
+            clear_widget_security_caches()
+            caplog.clear()
+            monkeypatch.setenv(WIDGET_SESSION_TTL_ENV, blank_value)
+            assert _widget_session_ttl_seconds() == DEFAULT_WIDGET_SESSION_TTL_SECONDS
+            assert caplog.records == []
+
+        # Valid positive integer parses cleanly without warning
+        clear_widget_security_caches()
+        caplog.clear()
+        monkeypatch.setenv(WIDGET_SESSION_TTL_ENV, "900")
+        assert _widget_session_ttl_seconds() == 900
+        assert caplog.records == []
 
 
 # --------------------------------------------------------------------------- 2. Shared SQLite telemetry
