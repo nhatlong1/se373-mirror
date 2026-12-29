@@ -46,8 +46,8 @@ COPY backend/vendored ./backend/vendored
 COPY vendor ./vendor
 COPY mock_apis ./mock_apis
 
-RUN mkdir -p /app/data /app/mock_apis/data /app/traces /app/mock_apis/.state \
- && chown -R 10001:10001 /app/data /app/mock_apis/data /app/traces /app/mock_apis/.state
+RUN mkdir -p /app/data /app/data/checkpoints /app/mock_apis/data /app/traces /app/mock_apis/.state \
+ && chown -R 10001:10001 /app/data /app/data/checkpoints /app/mock_apis/data /app/traces /app/mock_apis/.state
 
 WORKDIR /app/backend
 USER appuser

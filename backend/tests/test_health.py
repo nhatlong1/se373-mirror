@@ -703,3 +703,124 @@ def test_readiness_returns_503_during_graceful_shutdown_drain():
         assert full_app.state.shutting_down is True
     finally:
         reset_langfuse_client()
+
+
+def test_get_checkpoint_base_dir_anchored_to_repo_root_from_any_cwd(tmp_path, monkeypatch):
+    """get_checkpoint_base_dir resolves to REPO_ROOT/data/checkpoints regardless of working directory."""
+    from core.config import REPO_ROOT
+    from memory.config import get_checkpoint_base_dir
+
+    monkeypatch.delenv("CHECKPOINT_DIR", raising=False)
+    other_cwd = tmp_path / "unrelated_cwd"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    assert get_checkpoint_base_dir() == (REPO_ROOT / "data" / "checkpoints").resolve()
+
+
+def test_lifespan_precreates_checkpoints_dir_for_fresh_boot_readiness(tmp_path, monkeypatch):
+    """Lifespan creates missing checkpoints dir so GET /health/ready returns HTTP 200 on fresh boot."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    import core.config as config_mod
+    import main as main_mod
+    import observability.readiness as readiness_mod
+    from services import auth as auth_mod
+    from tools import ticket_store as ticket_store_mod
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    for env_var in readiness_mod.SQLITE_DB_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.delenv("VALKEY_URL", raising=False)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fresh_chk_dir = data_dir / "checkpoints"
+    assert not fresh_chk_dir.exists()
+
+    monkeypatch.setattr(auth_mod, "DEFAULT_AUTH_DB", data_dir / "auth.db")
+    monkeypatch.setattr(ticket_store_mod, "DEFAULT_DB", data_dir / "tickets.db")
+    monkeypatch.setattr(config_mod, "DEFAULT_CHANNELS_DB", data_dir / "channels.db")
+    monkeypatch.setenv("CHECKPOINT_DIR", str(fresh_chk_dir))
+    monkeypatch.setattr(readiness_mod, "_probe_qdrant", lambda *args, **kwargs: None)
+    monkeypatch.setattr(readiness_mod, "_probe_s3", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main_mod, "verify_langfuse_auth", lambda *args, **kwargs: False)
+
+    fake_kb = MagicMock()
+    fake_kb.startup = AsyncMock()
+    fake_kb.close = AsyncMock()
+
+    full_app = main_mod.create_app()
+    full_app.state.knowledge_service = fake_kb
+
+    try:
+        with TestClient(full_app) as client:
+            assert fresh_chk_dir.is_dir()
+            resp = client.get("/health/ready")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "ok"
+            assert data["dependencies"]["sqlite"]["status"] == "ok"
+    finally:
+        reset_langfuse_client()
+
+
+def test_lifespan_handles_unwritable_checkpoints_dir_gracefully(tmp_path, monkeypatch, caplog):
+    """Lifespan logs a warning on OSError so /health stays 200 while /health/ready returns 503."""
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    import core.config as config_mod
+    import main as main_mod
+    import observability.readiness as readiness_mod
+    from services import auth as auth_mod
+    from tools import ticket_store as ticket_store_mod
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+
+    for env_var in readiness_mod.SQLITE_DB_ENV_VARS:
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.delenv("VALKEY_URL", raising=False)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    blocker_file = tmp_path / "not_a_directory"
+    blocker_file.write_text("blocker", encoding="utf-8")
+    blocked_chk_dir = blocker_file / "checkpoints"
+
+    monkeypatch.setattr(auth_mod, "DEFAULT_AUTH_DB", data_dir / "auth.db")
+    monkeypatch.setattr(ticket_store_mod, "DEFAULT_DB", data_dir / "tickets.db")
+    monkeypatch.setattr(config_mod, "DEFAULT_CHANNELS_DB", data_dir / "channels.db")
+    monkeypatch.setenv("CHECKPOINT_DIR", str(blocked_chk_dir))
+    monkeypatch.setattr(readiness_mod, "_probe_qdrant", lambda *args, **kwargs: None)
+    monkeypatch.setattr(readiness_mod, "_probe_s3", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main_mod, "verify_langfuse_auth", lambda *args, **kwargs: False)
+
+    fake_kb = MagicMock()
+    fake_kb.startup = AsyncMock()
+    fake_kb.close = AsyncMock()
+
+    full_app = main_mod.create_app()
+    full_app.state.knowledge_service = fake_kb
+
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger="main"),
+            TestClient(full_app) as client,
+        ):
+            liveness = client.get("/health")
+            assert liveness.status_code == 200
+            assert liveness.json()["status"] == "ok"
+
+            readiness = client.get("/health/ready")
+            assert readiness.status_code == 503
+            data = readiness.json()
+            assert data["status"] == "unhealthy"
+            assert data["dependencies"]["sqlite"]["status"] == "unhealthy"
+
+        assert any("Unable to create SQLite checkpoints directory" in rec.message for rec in caplog.records)
+    finally:
+        reset_langfuse_client()
