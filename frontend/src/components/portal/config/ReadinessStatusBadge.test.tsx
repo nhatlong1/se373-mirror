@@ -100,6 +100,17 @@ describe("getWorkerAnomalies", () => {
     expect(result.messengerIssues).toEqual(["đã dừng", "3 dead-letter", "4 bị loại bỏ"]);
     expect(result.summary).toBe("Hàng đợi Messenger: đã dừng, 3 dead-letter, 4 bị loại bỏ");
   });
+
+  it("flags Messenger queue failed jobs when failed > 0", () => {
+    const result = getWorkerAnomalies({
+      ...BASE_OK,
+      sse_delivery_worker: HEALTHY_SSE,
+      messenger_queue: { ...HEALTHY_MESSENGER, failed: 3 },
+    });
+    expect(result.hasAnomaly).toBe(true);
+    expect(result.messengerIssues).toEqual(["3 thất bại"]);
+    expect(result.summary).toBe("Hàng đợi Messenger: 3 thất bại");
+  });
 });
 
 describe("ReadinessStatusBadge & ReadinessStatusBanner worker stats", () => {
@@ -228,5 +239,112 @@ describe("ReadinessStatusBadge & ReadinessStatusBanner worker stats", () => {
     expect(within(banner).getByText("1.4.2")).toBeInTheDocument();
     expect(within(banner).queryByText("SSE delivery worker")).not.toBeInTheDocument();
     expect(within(banner).queryByText("Hàng đợi Messenger")).not.toBeInTheDocument();
+    expect(within(banner).queryByText("Thành phần phụ thuộc")).not.toBeInTheDocument();
+  });
+});
+
+describe("ReadinessStatusBadge & ReadinessStatusBanner unhealthy and dependency probes", () => {
+  it("renders fail pill, automatic alert banner, dependency probe grid, and failed Messenger counter on unhealthy status", async () => {
+    const fetchReadiness = vi.fn().mockResolvedValue({
+      ...BASE_OK,
+      status: "unhealthy",
+      sse_delivery_worker: HEALTHY_SSE,
+      messenger_queue: { ...HEALTHY_MESSENGER, failed: 3 },
+      dependencies: {
+        qdrant: { status: "unhealthy", latency_ms: 1502.4, error: "connection_timeout" },
+        s3: { status: "ok", latency_ms: 18, error: null },
+        valkey: { status: "degraded", latency_ms: 245, error: "high_latency" },
+        sqlite: { status: "ok", latency_ms: null, error: null },
+      },
+    });
+
+    render(<TestHarness fetchReadiness={fetchReadiness} />);
+
+    const pill = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Hệ thống không sẵn sàng/i,
+    });
+    const alertBanner = await screen.findByRole("alert");
+    expect(alertBanner).toHaveTextContent("Hệ thống chưa sẵn sàng (lỗi thành phần phụ thuộc)");
+    expect(alertBanner).toHaveTextContent(
+      "qdrant (không khả dụng: connection_timeout) · Hàng đợi Messenger: 3 thất bại"
+    );
+    expect(within(alertBanner).queryByText("Thành phần phụ thuộc")).not.toBeInTheDocument();
+
+    fireEvent.click(pill);
+
+    expect(within(alertBanner).getByText("Thành phần phụ thuộc")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("qdrant")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("connection_timeout")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("1.502 ms")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("Không khả dụng")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("valkey")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("high_latency")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("245 ms")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("Suy giảm")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("s3")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("18 ms")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("sqlite")).toBeInTheDocument();
+    expect(within(alertBanner).getAllByText("Đạt")).toHaveLength(2);
+    expect(alertBanner).not.toHaveTextContent(/null|NaN/i);
+
+    expect(within(alertBanner).getByText("Thất bại")).toBeInTheDocument();
+    expect(within(alertBanner).getByText("3")).toBeInTheDocument();
+  });
+
+  it("attributes degraded status to dependencies without blaming Langfuse when telemetry is healthy", async () => {
+    const fetchReadiness = vi.fn().mockResolvedValue({
+      ...BASE_OK,
+      status: "degraded",
+      dependencies: {
+        valkey: { status: "degraded", latency_ms: 245, error: "high_latency" },
+        sqlite: { status: "ok", latency_ms: 2, error: null },
+      },
+    });
+
+    render(<TestHarness fetchReadiness={fetchReadiness} />);
+
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("Hệ thống đang ở trạng thái suy giảm (thành phần phụ thuộc)");
+    expect(banner).toHaveTextContent("valkey (suy giảm: high_latency)");
+    expect(banner).not.toHaveTextContent("Langfuse telemetry");
+    expect(banner).not.toHaveTextContent("Số lỗi telemetry:");
+
+    const pill = screen.getByRole("button", { name: /Trạng thái hệ thống: Hệ thống suy giảm/i });
+    fireEvent.click(pill);
+    expect(within(banner).getByText("Thành phần phụ thuộc")).toBeInTheDocument();
+    expect(within(banner).getByText("245 ms")).toBeInTheDocument();
+  });
+
+  it("omits dependency subsection when dependencies map is empty", async () => {
+    const fetchReadiness = vi.fn().mockResolvedValue({
+      ...BASE_OK,
+      dependencies: {},
+    });
+
+    render(<TestHarness fetchReadiness={fetchReadiness} />);
+
+    const pill = await screen.findByRole("button", { name: /Trạng thái hệ thống: Sẵn sàng/i });
+    fireEvent.click(pill);
+    const banner = screen.getByRole("status");
+    expect(within(banner).queryByText("Thành phần phụ thuộc")).not.toBeInTheDocument();
+  });
+
+  it("shows worker warning pill and failed counter highlight when status is ok and messenger_queue.failed > 0", async () => {
+    const fetchReadiness = vi.fn().mockResolvedValue({
+      ...BASE_OK,
+      messenger_queue: { ...HEALTHY_MESSENGER, failed: 5 },
+    });
+
+    render(<TestHarness fetchReadiness={fetchReadiness} />);
+
+    const pill = await screen.findByRole("button", {
+      name: /Trạng thái hệ thống: Cảnh báo worker\. Hàng đợi Messenger: 5 thất bại/i,
+    });
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("Hàng đợi Messenger: 5 thất bại");
+
+    fireEvent.click(pill);
+    expect(within(banner).getByText("Thất bại")).toBeInTheDocument();
+    expect(within(banner).getByText("5")).toBeInTheDocument();
   });
 });

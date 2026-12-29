@@ -189,6 +189,44 @@ describe("portalConfigService.getReadiness", () => {
     expect(result.messenger_queue).toEqual(payload.messenger_queue);
   });
 
+  it("parses structured HTTP 503 ReadinessResponse payloads with unhealthy dependencies instead of throwing", async () => {
+    const payload = {
+      status: "unhealthy",
+      version: "1.4.2",
+      timestamp: "2026-12-28T04:05:00Z",
+      telemetry: {
+        enabled: true,
+        auth_verified: true,
+        error_count: 0,
+        last_error: null,
+      },
+      dependencies: {
+        qdrant: {
+          status: "unhealthy",
+          latency_ms: 1502.4,
+          error: "connection_timeout",
+        },
+        s3: {
+          status: "ok",
+          latency_ms: 18,
+          error: null,
+        },
+      },
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const result = await portalConfigService.getReadiness();
+
+    expect(result).toEqual(payload);
+    expect(result.status).toBe("unhealthy");
+    expect(result.dependencies?.qdrant).toEqual(payload.dependencies.qdrant);
+  });
+
   it("throws PortalApiError with parsed message and status on non-OK HTTP responses", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ detail: "Service unavailable" }), {
@@ -202,6 +240,23 @@ describe("portalConfigService.getReadiness", () => {
         err instanceof PortalApiError &&
         err.status === 503 &&
         err.message.includes("Service unavailable")
+      );
+    });
+  });
+
+  it("throws PortalApiError on non-JSON HTML HTTP 503 proxy responses", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("<html><body>503 Service Temporarily Unavailable</body></html>", {
+        status: 503,
+        headers: { "Content-Type": "text/html" },
+      })
+    );
+
+    await expect(portalConfigService.getReadiness()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof PortalApiError &&
+        err.status === 503 &&
+        err.message.includes("Không tải được trạng thái hệ thống")
       );
     });
   });

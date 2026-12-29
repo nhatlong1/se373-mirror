@@ -2,6 +2,9 @@
 
 import React, { useCallback, useEffect, useId, useState } from "react";
 import {
+  DependencyHealth,
+  DependencyHealthStatus,
+  LangfuseTelemetryStatus,
   MessengerQueueStatus,
   ReadinessResponse,
   SseDeliveryWorkerStatus,
@@ -102,6 +105,7 @@ export function getWorkerAnomalies(readiness: ReadinessResponse | null): WorkerA
     if (!mq.running) messengerIssues.push("đã dừng");
     if (mq.dead_lettered > 0) messengerIssues.push(`${formatNumber(mq.dead_lettered)} dead-letter`);
     if (mq.dropped > 0) messengerIssues.push(`${formatNumber(mq.dropped)} bị loại bỏ`);
+    if ((mq.failed ?? 0) > 0) messengerIssues.push(`${formatNumber(mq.failed ?? 0)} thất bại`);
   }
 
   const parts: string[] = [];
@@ -121,7 +125,7 @@ export function getWorkerAnomalies(readiness: ReadinessResponse | null): WorkerA
 }
 
 function getPillProps(state: ReadinessStatusState): {
-  pillState: "ok" | "warn" | "na";
+  pillState: "ok" | "warn" | "fail" | "na";
   label: string;
 } {
   if (state.unavailable) {
@@ -129,6 +133,9 @@ function getPillProps(state: ReadinessStatusState): {
   }
   if (!state.readiness) {
     return { pillState: "na", label: state.loading ? "Đang kiểm tra..." : "Chưa đo" };
+  }
+  if (state.readiness.status === "unhealthy") {
+    return { pillState: "fail", label: "Hệ thống không sẵn sàng" };
   }
   if (state.readiness.status === "degraded") {
     return { pillState: "warn", label: "Hệ thống suy giảm" };
@@ -140,6 +147,47 @@ function getPillProps(state: ReadinessStatusState): {
     return { pillState: "ok", label: "Sẵn sàng · Telemetry tắt" };
   }
   return { pillState: "ok", label: "Sẵn sàng" };
+}
+
+function getDependencyEntries(readiness: ReadinessResponse | null): [string, DependencyHealth][] {
+  if (!readiness?.dependencies) return [];
+  return Object.entries(readiness.dependencies);
+}
+
+function getDependencyStatusPill(status: DependencyHealthStatus): {
+  pillState: "ok" | "warn" | "fail";
+  label: string;
+} {
+  if (status === "unhealthy") {
+    return { pillState: "fail", label: "Không khả dụng" };
+  }
+  if (status === "degraded") {
+    return { pillState: "warn", label: "Suy giảm" };
+  }
+  return { pillState: "ok", label: "Đạt" };
+}
+
+function formatLatencyMs(latencyMs: number | null): string | null {
+  if (latencyMs === null || latencyMs === undefined || !Number.isFinite(latencyMs)) {
+    return null;
+  }
+  return `${formatNumber(Math.round(latencyMs))} ms`;
+}
+
+function formatDependencyIssue(name: string, dep: DependencyHealth): string {
+  const statusText = dep.status === "unhealthy" ? "không khả dụng" : "suy giảm";
+  if (dep.error) {
+    return `${name} (${statusText}: ${dep.error})`;
+  }
+  return `${name} (${statusText})`;
+}
+
+function isTelemetryDegraded(telemetry: LangfuseTelemetryStatus): boolean {
+  return (
+    telemetry.error_count > 0 ||
+    Boolean(telemetry.last_error) ||
+    (telemetry.enabled && telemetry.auth_verified === false)
+  );
 }
 
 function formatAuthVerified(authVerified: boolean | null): string {
@@ -217,11 +265,61 @@ function SseWorkerDetailsSection({ worker }: { worker: SseDeliveryWorkerStatus }
   );
 }
 
+function DependencyProbesSection({
+  dependencies,
+}: {
+  dependencies: [string, DependencyHealth][];
+}) {
+  return (
+    <div className="mt-2.5 border-t border-current/15 pt-2.5">
+      <div className="text-[11px] font-semibold text-ink">Thành phần phụ thuộc</div>
+      <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {dependencies.map(([name, dep]) => {
+          const pill = getDependencyStatusPill(dep.status);
+          const latency = formatLatencyMs(dep.latency_ms);
+          const errorTagClass =
+            dep.status === "unhealthy"
+              ? "border-status-urgent/25 bg-status-urgent/10 text-status-urgent"
+              : dep.status === "degraded"
+                ? "border-status-high/25 bg-status-high/10 text-status-high"
+                : "border-edgeHair bg-surface-subtle text-ink-soft";
+
+          return (
+            <div
+              key={name}
+              className="flex items-center justify-between gap-2 rounded-md border border-edgeHair bg-surface px-2.5 py-1.5 text-[11px]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-mono font-semibold text-ink">{name}</span>
+                {dep.error && (
+                  <code
+                    className={`truncate rounded border px-1.5 py-0.5 font-mono text-[10px] ${errorTagClass}`}
+                    title={dep.error}
+                  >
+                    {dep.error}
+                  </code>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {latency !== null && (
+                  <span className="tabular-nums text-ink-mute">{latency}</span>
+                )}
+                <StatusPill state={pill.pillState} label={pill.label} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function MessengerQueueDetailsSection({ queue }: { queue: MessengerQueueStatus }) {
+  const failedCount = queue.failed ?? 0;
   return (
     <div className="mt-2.5 border-t border-current/15 pt-2.5">
       <div className="text-[11px] font-semibold text-ink">Hàng đợi Messenger</div>
-      <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-4 lg:grid-cols-8">
+      <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-3 lg:grid-cols-9">
         <StatCell label="Chế độ" value={formatQueueMode(queue.mode)} tabular={false} />
         <StatCell
           label="Trạng thái"
@@ -243,6 +341,11 @@ function MessengerQueueDetailsSection({ queue }: { queue: MessengerQueueStatus }
           value={formatNumber(queue.dropped)}
           tone={queue.dropped > 0 ? "warn" : "default"}
         />
+        <StatCell
+          label="Thất bại"
+          value={formatNumber(failedCount)}
+          tone={failedCount > 0 ? "warn" : "default"}
+        />
       </dl>
     </div>
   );
@@ -250,6 +353,7 @@ function MessengerQueueDetailsSection({ queue }: { queue: MessengerQueueStatus }
 
 function ReadinessDetailsGrid({ readiness }: { readiness: ReadinessResponse }) {
   const { telemetry, sse_delivery_worker: sseWorker, messenger_queue: messengerQueue } = readiness;
+  const dependencyEntries = getDependencyEntries(readiness);
   return (
     <div>
       <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-current/15 pt-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
@@ -280,6 +384,7 @@ function ReadinessDetailsGrid({ readiness }: { readiness: ReadinessResponse }) {
           </dd>
         </div>
       </dl>
+      {dependencyEntries.length > 0 && <DependencyProbesSection dependencies={dependencyEntries} />}
       {sseWorker && <SseWorkerDetailsSection worker={sseWorker} />}
       {messengerQueue && <MessengerQueueDetailsSection queue={messengerQueue} />}
     </div>
@@ -319,41 +424,89 @@ export function ReadinessStatusBanner({ status }: { status: ReadinessStatusState
 
   const { readiness, unavailable, expanded, detailsId, closeExpanded } = status;
   const workerAnomalies = getWorkerAnomalies(readiness);
+  const dependencyEntries = getDependencyEntries(readiness);
+
+  if (readiness?.status === "unhealthy") {
+    const unhealthyDeps = dependencyEntries.filter(([, dep]) => dep.status === "unhealthy");
+    const summaryParts = unhealthyDeps.map(([name, dep]) => formatDependencyIssue(name, dep));
+    if (workerAnomalies.summary) {
+      summaryParts.push(workerAnomalies.summary);
+    }
+
+    return (
+      <div id={detailsId} className="mb-4">
+        <Notice kind="error">
+          <div className="space-y-1">
+            <div className="font-semibold">
+              {unhealthyDeps.length > 0
+                ? "Hệ thống chưa sẵn sàng (lỗi thành phần phụ thuộc)"
+                : "Hệ thống chưa sẵn sàng"}
+            </div>
+            <div className="text-ink-soft tabular-nums">
+              {summaryParts.length > 0
+                ? summaryParts.join(" · ")
+                : "Một hoặc nhiều thành phần cốt lõi đang không khả dụng."}
+            </div>
+            {expanded && <ReadinessDetailsGrid readiness={readiness} />}
+          </div>
+        </Notice>
+      </div>
+    );
+  }
 
   if (readiness?.status === "degraded") {
     const { telemetry } = readiness;
+    const degradedDeps = dependencyEntries.filter(
+      ([, dep]) => dep.status === "degraded" || dep.status === "unhealthy"
+    );
+    const telemetryDegraded = isTelemetryDegraded(telemetry);
+    const showTelemetryLine = telemetryDegraded || degradedDeps.length === 0;
+    const degradedCause =
+      telemetryDegraded && degradedDeps.length > 0
+        ? "Langfuse telemetry và thành phần phụ thuộc"
+        : degradedDeps.length > 0
+          ? "thành phần phụ thuộc"
+          : "Langfuse telemetry";
+
     return (
       <div id={detailsId} className="mb-4">
         <Notice kind="warning">
           <div className="space-y-1">
             <div className="font-semibold">
-              Hệ thống đang ở trạng thái suy giảm (Langfuse telemetry)
+              Hệ thống đang ở trạng thái suy giảm ({degradedCause})
             </div>
-            <div className="text-ink-soft">
-              <span>
-                Số lỗi telemetry:{" "}
-                <strong className="font-semibold tabular-nums text-ink">
-                  {formatNumber(telemetry.error_count)}
-                </strong>
-              </span>
-              {telemetry.last_error && (
-                <>
-                  {" · "}
-                  <span>
-                    Lỗi gần nhất:{" "}
-                    <code className="rounded bg-surface/70 px-1 py-0.5 font-mono text-[11px] text-ink">
-                      {telemetry.last_error}
-                    </code>
-                  </span>
-                </>
-              )}
-              {telemetry.enabled && telemetry.auth_verified === false && (
-                <>
-                  {" · "}
-                  <span>Xác thực Langfuse thất bại</span>
-                </>
-              )}
-            </div>
+            {degradedDeps.length > 0 && (
+              <div className="text-ink-soft tabular-nums">
+                {degradedDeps.map(([name, dep]) => formatDependencyIssue(name, dep)).join(" · ")}
+              </div>
+            )}
+            {showTelemetryLine && (
+              <div className="text-ink-soft">
+                <span>
+                  Số lỗi telemetry:{" "}
+                  <strong className="font-semibold tabular-nums text-ink">
+                    {formatNumber(telemetry.error_count)}
+                  </strong>
+                </span>
+                {telemetry.last_error && (
+                  <>
+                    {" · "}
+                    <span>
+                      Lỗi gần nhất:{" "}
+                      <code className="rounded bg-surface/70 px-1 py-0.5 font-mono text-[11px] text-ink">
+                        {telemetry.last_error}
+                      </code>
+                    </span>
+                  </>
+                )}
+                {telemetry.enabled && telemetry.auth_verified === false && (
+                  <>
+                    {" · "}
+                    <span>Xác thực Langfuse thất bại</span>
+                  </>
+                )}
+              </div>
+            )}
             {workerAnomalies.summary && (
               <div className="text-ink-soft tabular-nums">
                 Cảnh báo worker nền: {workerAnomalies.summary}
