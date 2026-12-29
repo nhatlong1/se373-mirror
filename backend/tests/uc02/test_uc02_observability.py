@@ -865,6 +865,32 @@ async def test_uc02_parallel_tools_run_inside_active_langfuse_tool_spans(
     assert len(tool_obs) == 5
     assert all(o.exited for o in tool_obs)
 
+    # Every parallel and immediate tool span records output matching its _ToolOutcome.observation
+    outcomes_by_call = [(name, outcome) for _, name, outcome in outcomes]
+    parallel_obs_by_name = {
+        o.start_kwargs["name"]: o
+        for o in tool_obs
+        if o.last_update is not None and not o.last_update["metadata"].get("budget_skipped")
+    }
+    for name, outcome in outcomes_by_call[:4]:
+        obs = parallel_obs_by_name[f"uc02.tool.{name}"]
+        assert obs.last_update is not None
+        assert obs.last_update["output"] == outcome.observation
+
+    immediate_obs = next(
+        o for o in tool_obs if o.last_update is not None and o.last_update["metadata"].get("budget_skipped")
+    )
+    assert immediate_obs.last_update["output"] == outcomes[4][2].observation
+
+    # Parallel search_kb and read_chunks spans record _EvidencePool merge counts
+    search_meta = parallel_obs_by_name["uc02.tool.search_kb"].last_update["metadata"]
+    assert search_meta["added_count"] == 1
+    assert search_meta["duplicate_count"] == 0
+
+    read_meta = parallel_obs_by_name["uc02.tool.read_chunks"].last_update["metadata"]
+    assert read_meta["added_count"] == 1
+    assert read_meta["duplicate_count"] == 0
+
 
 @pytest.mark.asyncio
 async def test_uc02_parallel_fast_tool_latency_excludes_slow_sibling(
@@ -941,10 +967,98 @@ async def test_uc02_parallel_fast_tool_latency_excludes_slow_sibling(
     tool_obs_by_name = {
         o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
     }
-    slow_lf_ms = tool_obs_by_name["uc02.tool.search_kb"].last_update["metadata"]["latency_ms"]
-    fast_lf_ms = tool_obs_by_name["uc02.tool.read_chunks"].last_update["metadata"]["latency_ms"]
+    slow_update = tool_obs_by_name["uc02.tool.search_kb"].last_update
+    fast_update = tool_obs_by_name["uc02.tool.read_chunks"].last_update
+    slow_lf_ms = slow_update["metadata"]["latency_ms"]
+    fast_lf_ms = fast_update["metadata"]["latency_ms"]
     assert slow_lf_ms == slow_local_ms
     assert fast_lf_ms == fast_local_ms
+    assert slow_update["output"] == outcomes[0][2].observation
+    assert fast_update["output"] == outcomes[1][2].observation
+    assert slow_update["metadata"]["added_count"] == 1
+    assert slow_update["metadata"]["duplicate_count"] == 0
+    assert fast_update["metadata"]["added_count"] == 1
+    assert fast_update["metadata"]["duplicate_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_uc02_parallel_ordered_pool_commit_records_duplicate_counts_deterministically(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """A fast second tool waits for a slow first tool's pool commit so added/duplicate counts stay deterministic."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    shared_hit = _make_hit("01-policy.md", 0, "Giao hàng nội thành trong 2 giờ.", title="Chính sách")
+
+    class _DuplicateFastSlowRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+            await asyncio.sleep(0.12)
+            return KnowledgeQueryResult(
+                workspace_id=workspace_id,
+                status=QueryStatus.RETRIEVED,
+                relevance_threshold=0.05,
+                chunks=[shared_hit],
+            )
+
+        async def aread_chunks(
+            self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10, **kwargs: Any
+        ) -> ChunkReadResult:
+            await asyncio.sleep(0.005)
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=1,
+                chunks=[shared_hit],
+            )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-ordered-dup",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_DuplicateFastSlowRetriever())
+    pool = _EvidencePool()
+    segment = [
+        (0, {"id": "slow", "name": "search_kb", "args": {"query": "giao hàng"}}),
+        (1, {"id": "fast", "name": "read_chunks", "args": {"doc_id": "01-policy.md", "start_chunk": 0, "limit": 1}}),
+    ]
+
+    outcomes = await agent._aexecute_read_segment(
+        segment,
+        pool,
+        step=0,
+        enabled_tools=("search_kb", "read_chunks"),
+        trace_callback=handler,
+        semaphore=asyncio.Semaphore(4),
+    )
+
+    tool_obs_by_name = {
+        o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
+    }
+    search_update = tool_obs_by_name["uc02.tool.search_kb"].last_update
+    read_update = tool_obs_by_name["uc02.tool.read_chunks"].last_update
+
+    # Item 0 (search_kb) committed first -> added=1, duplicate=0
+    assert search_update["output"] == outcomes[0][2].observation
+    assert search_update["metadata"]["added_count"] == 1
+    assert search_update["metadata"]["duplicate_count"] == 0
+
+    # Item 1 (read_chunks) finished I/O faster but committed second -> added=0, duplicate=1
+    assert read_update["output"] == outcomes[1][2].observation
+    assert read_update["metadata"]["added_count"] == 0
+    assert read_update["metadata"]["duplicate_count"] == 1
+    assert read_update["metadata"]["latency_ms"] < search_update["metadata"]["latency_ms"] * 0.5
 
 
 @pytest.mark.asyncio
@@ -985,20 +1099,26 @@ async def test_uc02_parallel_read_segment_propagates_cancelled_error(
     ]
 
     with pytest.raises(asyncio.CancelledError):
-        await agent._aexecute_read_segment(
-            segment,
-            pool,
-            step=0,
-            enabled_tools=("search_kb", "read_chunks"),
-            trace_callback=None,
-            semaphore=asyncio.Semaphore(4),
+        await asyncio.wait_for(
+            agent._aexecute_read_segment(
+                segment,
+                pool,
+                step=0,
+                enabled_tools=("search_kb", "read_chunks"),
+                trace_callback=None,
+                semaphore=asyncio.Semaphore(4),
+            ),
+            timeout=2.0,
         )
 
-    # Cancelled tool span closed cleanly with ERROR status
+    # Cancelled tool span closed cleanly with ERROR status and sibling did not deadlock
     search_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.search_kb")
     assert search_obs.exited is True
     assert search_obs.last_update["level"] == "ERROR"
     assert search_obs.last_update["metadata"]["status"] == "error"
+
+    read_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.read_chunks")
+    assert read_obs.exited is True
 
 
 @pytest.mark.asyncio
@@ -1056,6 +1176,7 @@ async def test_uc02_parallel_list_documents_failure_logs_warning_and_marks_error
 
     list_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.list_documents")
     assert list_obs.exited is True
+    assert list_obs.last_update["output"] == outcome.observation
     assert list_obs.last_update["level"] == "ERROR"
     assert list_obs.last_update["metadata"]["status"] == "error"
     assert list_obs.last_update["status_message"] == "catalog storage unreachable"
