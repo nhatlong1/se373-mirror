@@ -380,12 +380,14 @@ class EmbeddingSlotGate:
             try:
                 waiters.remove(waiter)
             except ValueError:
+                # logging-guardrail: ignore[silent-except]: waiter may already be removed on cancellation
                 pass
             if not waiters:
                 self._batch_waiters.pop(ws_key, None)
                 try:
                     self._ws_waiter_order.remove(ws_key)
                 except ValueError:
+                    # logging-guardrail: ignore[silent-except]: workspace key may already be popped from order list
                     pass
 
     def _dispatch_batch_waiters_locked(self) -> None:

@@ -113,6 +113,7 @@ def workspace_urls() -> dict[str, str]:
             if url:
                 found[child.name] = url
     except (ConfigError, OSError):
+        # logging-guardrail: ignore[silent-except]: optional workspace directory scan returns discovered URLs
         pass
     return found
 

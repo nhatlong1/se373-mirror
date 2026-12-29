@@ -213,7 +213,7 @@ class ReadinessProbeRegistry:
                 if result is not None:
                     inflight.set_result(result)
                 else:
-                    inflight.cancel()
+                    inflight.cancel()  # logging-guardrail: ignore[discarded-task]: Future notifies waiters
 
     async def check_one(self, name: str) -> ProbeResult:
         """Return cached or freshly probed health for ``name`` with single-flight deduplication."""

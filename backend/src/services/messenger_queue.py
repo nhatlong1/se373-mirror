@@ -544,6 +544,7 @@ class MessengerJobQueue:
         try:
             client.xgroup_create(self._stream_key, self._group_name, id="0", mkstream=True)
         except Exception as exc:
+            # logging-guardrail: ignore[broad-except]: BUSYGROUP means group already exists; other errors re-raise
             if "BUSYGROUP" in str(exc):
                 return
             raise

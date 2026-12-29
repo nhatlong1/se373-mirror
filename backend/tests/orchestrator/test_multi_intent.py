@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from orch_fakes import WS, FakeClassifier, FakeUC03, build, intent, last_ai
 
@@ -895,6 +896,108 @@ def test_multi_intent_sse_falls_back_to_post_merge_uc08_when_merged_draft_exceed
 
     assert len(emitted_parts) == 2
     # Both branches approved (2 calls), then merged draft exceeds max_chars -> falls back to run_review_loop (3rd call)
+    assert len(reviewed_drafts) == 3
+    assert faq_reply in reviewed_drafts[2] and uc03_reply in reviewed_drafts[2]
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    assert len(tr["uc08_review"]["rounds"]) == 1
+
+
+# ---------------------------------------------------------------------- 17. Async multi-intent branch review reuse
+
+
+@pytest.mark.asyncio
+async def test_async_multi_intent_sse_reuses_approved_branch_uc08_reviews():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    langfuse_updates: list[dict[str, Any]] = []
+
+    def _capture_langfuse(_obs, **kwargs):
+        langfuse_updates.append(kwargs)
+
+    with patch("agents.orchestrator.graph.update_langfuse_observation", side_effect=_capture_langfuse):
+        res = await orch.ahandle(
+            "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+            "mi-async-reuse-uc08",
+            on_part=emitted_parts.append,
+        )
+
+    assert len(emitted_parts) == 2
+    assert len(reviewed_drafts) == 2
+    assert "tulip vàng" in reviewed_drafts[0] and "MM10002" not in reviewed_drafts[0]
+    assert "MM10002" in reviewed_drafts[1] and "tulip vàng" not in reviewed_drafts[1]
+
+    tr = orch.traces[-1]
+    assert tr["review_verdict"] == "approve"
+    assert tr["send_permitted"] is True
+    uc08 = tr["uc08_review"]
+    assert uc08["final_verdict"] == "approve"
+    assert uc08["final_reply"] == res.reply
+    assert uc08["rounds_used"] == 0
+    assert uc08["read_only_enforced"] is True
+    assert uc08["used_fallback"] is False
+    assert uc08["total_reviewer_latency_ms"] >= 0.0
+
+    reuse_meta = [
+        u["metadata"]
+        for u in langfuse_updates
+        if isinstance(u.get("metadata"), dict) and "reused_branch_reviews" in u["metadata"]
+    ]
+    assert len(reuse_meta) == 1
+    assert reuse_meta[0]["reused_branch_reviews"] is True
+    assert reuse_meta[0]["branch_count"] == 2
+    assert reuse_meta[0]["rounds_used"] == 0
+
+
+@pytest.mark.asyncio
+async def test_async_multi_intent_sse_falls_back_when_merged_draft_exceeds_max_chars():
+    reviewed_drafts: list[str] = []
+
+    class SpyReviewer(ReviewerAgent):
+        def review_context(self, ctx, *, config=None):
+            reviewed_drafts.append(ctx.draft)
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    faq_reply = "Dạ tiệm có hoa tulip vàng tươi mỗi ngày ạ."
+    uc03_reply = "Dạ đơn MM10002 dự kiến giao trong chiều nay ạ."
+    uc03 = RecordingUC03(reply=uc03_reply)
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory(reply=faq_reply, citations=[])),
+        enable_reviewer=True,
+    )
+    orch.reviewer = SpyReviewer(WS)
+
+    tight_limit = max(len(faq_reply), len(uc03_reply)) + 5
+    with patch(
+        "agents.orchestrator.graph.extract_brand_voice_rules",
+        return_value=ExtractedBrandVoiceRules(max_chars=tight_limit),
+    ):
+        await orch.ahandle(
+            "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+            "mi-async-max-chars-fallback",
+            on_part=emitted_parts.append,
+        )
+
+    assert len(emitted_parts) == 2
     assert len(reviewed_drafts) == 3
     assert faq_reply in reviewed_drafts[2] and uc03_reply in reviewed_drafts[2]
     tr = orch.traces[-1]

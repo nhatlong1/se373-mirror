@@ -330,6 +330,7 @@ def _checkin_connection(entry: _PooledConn, *, discard: bool = False) -> None:
                     try:
                         oldest_bucket.remove(oldest)
                     except ValueError:
+                        # logging-guardrail: ignore[silent-except]: entry already evicted from per-db bucket
                         pass
                     if not oldest_bucket:
                         _idle_by_key.pop(oldest_key, None)
@@ -1480,6 +1481,7 @@ def _resolve_retention_policy(
             cfg_days = cfg.trace_retention_days
             cfg_max_runs = cfg.trace_max_runs
         except (ConfigError, ValueError):
+            # logging-guardrail: ignore[silent-except]: falls back to default trace retention bounds
             pass
     eff_days = max(1, int(max_age_days if max_age_days is not None else cfg_days))
     eff_max_runs = max(1, int(max_runs if max_runs is not None else cfg_max_runs))

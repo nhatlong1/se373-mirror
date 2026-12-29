@@ -253,6 +253,20 @@ def _submit_pre_reply[T](fn: Callable[..., T], *args: Any) -> Future[T]:
     return _pre_reply_executor.submit(lambda: ctx.run(fn, *args))
 
 
+def _log_pre_reply_failure(future: Future[Any], *, workspace_id: str, psid: str) -> None:
+    if future.cancelled():
+        return
+    exc = future.exception()
+    if exc is not None:
+        logger.warning(
+            "Messenger pre-reply task failed for …%s in %s: %s",
+            psid[-4:],
+            workspace_id,
+            exc,
+            exc_info=exc,
+        )
+
+
 def _run_typing_on(workspace_id: str, psid: str) -> None:
     try:
         typing_on(workspace_id, psid)
@@ -416,7 +430,10 @@ def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: Orchestrat
                 recorded_at,
             )
         else:
-            _submit_pre_reply(_run_typing_on, workspace_id, event.psid)
+            typing_future = _submit_pre_reply(_run_typing_on, workspace_id, event.psid)
+            typing_future.add_done_callback(
+                lambda fut: _log_pre_reply_failure(fut, workspace_id=workspace_id, psid=event.psid)
+            )
 
         try:
             orchestrator = orchestrator_for(workspace_id)
@@ -616,8 +633,13 @@ def typing_on(workspace_id: str, psid: str, client: httpx.Client | None = None) 
                 json={"recipient": {"id": psid}, "sender_action": "typing_on"},
                 headers=_auth(token),
             )
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as exc:
+            logger.debug(
+                "Messenger typing_on HTTP error for …%s in %s: %s",
+                psid[-4:],
+                workspace_id,
+                exc,
+            )
 
 
 # ---------------------------------------------------------------------------------------------- log + trace

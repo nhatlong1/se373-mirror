@@ -390,7 +390,7 @@ def _widget_session_ttl_seconds() -> int:
             parsed = int(raw)
             if parsed > 0:
                 return parsed
-        except ValueError:
+        except ValueError:  # logging-guardrail: ignore[silent-except]: invalid session TTL env falls back to default
             pass
     return DEFAULT_WIDGET_SESSION_TTL_SECONDS
 
@@ -420,6 +420,7 @@ def _load_or_create_local_signing_key() -> bytes:
             )
         return key
     except FileNotFoundError:
+        # logging-guardrail: ignore[silent-except]: first boot creates persisted secret file below
         pass
 
     base.mkdir(parents=True, exist_ok=True)

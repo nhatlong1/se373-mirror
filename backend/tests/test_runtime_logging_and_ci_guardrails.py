@@ -856,3 +856,266 @@ async def test_workspace_provisioner_deprovision_deletes_qdrant_collection_and_l
         caplog.clear()
         await WorkspaceProvisioner().deprovision(ws_id)
     assert caplog.records == []
+
+
+def test_ci_guardrails_rejects_narrow_silent_conditional_raise_wrapper_futures_and_unawaited_cancel(tmp_path: Path):
+    mod = _load_guardrail_module()
+
+    # 1. Narrow silent handlers (pass and ...) -> rejected; logged or justified pragma -> accepted
+    bad_narrow = tmp_path / "bad_narrow.py"
+    bad_narrow.write_text(
+        "def f():\n"
+        "    try:\n"
+        "        int('x')\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    try:\n"
+        "        int('y')\n"
+        "    except RuntimeError:\n"
+        "        ...\n"
+        "    try:\n"
+        "        int('z')\n"
+        "    except KeyError:  # logging-guardrail: ignore[silent-except]\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    narrow_findings = mod.check_broad_except_file(bad_narrow, root=tmp_path)
+    assert len(narrow_findings) == 3
+    assert all("Silent narrow exception handler" in f.message for f in narrow_findings)
+
+    good_narrow = tmp_path / "good_narrow.py"
+    good_narrow.write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def f():\n"
+        "    try:\n"
+        "        int('x')\n"
+        "    except ValueError as exc:\n"
+        "        logger.debug('bad int: %s', exc)\n"
+        "    try:\n"
+        "        int('y')\n"
+        "    except KeyError:  # logging-guardrail: ignore[silent-except]: optional key probe\n"
+        "        pass\n"
+        "    try:\n"
+        "        int('z')\n"
+        "    except RuntimeError:\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    assert mod.check_broad_except_file(good_narrow, root=tmp_path) == []
+
+    # 2. Broad handler with conditional-only raise -> rejected; unconditional raise -> accepted
+    cond_raise = tmp_path / "cond_raise.py"
+    cond_raise.write_text(
+        "def f(flag):\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception:\n"
+        "        if flag:\n"
+        "            raise\n"
+        "        return None\n"
+        "def g(flag):\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception:\n"
+        "        if flag:\n"
+        "            return None\n"
+        "        raise\n",
+        encoding="utf-8",
+    )
+    cond_findings = mod.check_broad_except_file(cond_raise, root=tmp_path)
+    assert len(cond_findings) == 2
+    assert all("neither logs nor re-raises" in f.message for f in cond_findings)
+
+    uncond_raise = tmp_path / "uncond_raise.py"
+    uncond_raise.write_text(
+        "def f(flag):\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except Exception:\n"
+        "        if flag:\n"
+        "            raise ValueError('a')\n"
+        "        else:\n"
+        "            raise RuntimeError('b')\n",
+        encoding="utf-8",
+    )
+    assert mod.check_broad_except_file(uncond_raise, root=tmp_path) == []
+
+    # 3. Discarded local wrapper futures (submit and create_task) -> rejected; assigned or observed -> accepted
+    bad_wrappers = tmp_path / "bad_wrappers.py"
+    bad_wrappers.write_text(
+        "import asyncio\n"
+        "def _submit_bg(executor, fn):\n"
+        "    return executor.submit(fn)\n"
+        "def _spawn_bg(coro):\n"
+        "    t = asyncio.create_task(coro)\n"
+        "    return t\n"
+        "async def run(executor, fn, coro):\n"
+        "    _submit_bg(executor, fn)\n"
+        "    _ = _spawn_bg(coro)\n",
+        encoding="utf-8",
+    )
+    wrapper_findings = mod.check_discarded_task_file(bad_wrappers, root=tmp_path)
+    assert len(wrapper_findings) == 2
+    assert any("_submit_bg(...)" in f.message for f in wrapper_findings)
+    assert any("_spawn_bg(...)" in f.message for f in wrapper_findings)
+
+    good_wrappers = tmp_path / "good_wrappers.py"
+    good_wrappers.write_text(
+        "import asyncio\n"
+        "def _submit_bg(executor, fn):\n"
+        "    return executor.submit(fn)\n"
+        "def _spawn_observed(coro, cb):\n"
+        "    t = asyncio.create_task(coro)\n"
+        "    t.add_done_callback(cb)\n"
+        "    return t\n"
+        "async def run(executor, fn, coro, cb):\n"
+        "    fut = _submit_bg(executor, fn)\n"
+        "    _spawn_observed(coro, cb)\n"
+        "    _submit_bg(executor, fn)  # logging-guardrail: ignore[discarded-task]: intentional test opt-out\n"
+        "    return fut\n",
+        encoding="utf-8",
+    )
+    assert mod.check_discarded_task_file(good_wrappers, root=tmp_path) == []
+
+    # 4. Unawaited task.cancel() in async finally -> rejected; awaited or pragma -> accepted
+    bad_cancel = tmp_path / "bad_cancel.py"
+    bad_cancel.write_text(
+        "import asyncio\n"
+        "async def stream(coro):\n"
+        "    worker = asyncio.create_task(coro)\n"
+        "    try:\n"
+        "        await asyncio.sleep(0)\n"
+        "    finally:\n"
+        "        if not worker.done():\n"
+        "            worker.cancel()\n",
+        encoding="utf-8",
+    )
+    cancel_findings = mod.check_discarded_task_file(bad_cancel, root=tmp_path)
+    assert len(cancel_findings) == 1
+    assert "worker.cancel()" in cancel_findings[0].message
+    assert "not awaited" in cancel_findings[0].message
+
+    good_cancel = tmp_path / "good_cancel.py"
+    good_cancel.write_text(
+        "import asyncio\n"
+        "from contextlib import suppress\n"
+        "async def stream_a(coro):\n"
+        "    worker = asyncio.create_task(coro)\n"
+        "    try:\n"
+        "        await asyncio.sleep(0)\n"
+        "    finally:\n"
+        "        worker.cancel()\n"
+        "        with suppress(asyncio.CancelledError):\n"
+        "            await worker\n"
+        "async def stream_b(coro):\n"
+        "    worker = asyncio.create_task(coro)\n"
+        "    try:\n"
+        "        await asyncio.sleep(0)\n"
+        "    finally:\n"
+        "        worker.cancel()\n"
+        "        with suppress(asyncio.CancelledError, TimeoutError):\n"
+        "            await asyncio.wait_for(worker, timeout=1.0)\n"
+        "def sync_cleanup(timer):\n"
+        "    try:\n"
+        "        pass\n"
+        "    finally:\n"
+        "        timer.cancel()\n",
+        encoding="utf-8",
+    )
+    assert mod.check_discarded_task_file(good_cancel, root=tmp_path) == []
+
+
+def test_messenger_typing_on_and_pre_reply_future_observe_errors(caplog: pytest.LogCaptureFixture):
+    from concurrent.futures import Future
+    from contextlib import contextmanager
+
+    import httpx
+
+    from services import messenger
+
+    # 1. typing_on logs httpx.HTTPError at DEBUG level without raising
+    broken_http = MagicMock()
+    broken_http.post.side_effect = httpx.ConnectError("meta unreachable")
+
+    @contextmanager
+    def _fake_borrow(_client=None):
+        yield broken_http
+
+    with (
+        patch.object(messenger, "_credentials_for", return_value=("page-1", "tok-1")),
+        patch.object(messenger.fanpage, "borrow_graph_client", side_effect=_fake_borrow),
+        caplog.at_level(logging.DEBUG, logger="services.messenger"),
+    ):
+        caplog.clear()
+        messenger.typing_on("ws-msg", "psid-9999")
+
+    assert any(
+        r.levelno == logging.DEBUG and "typing_on HTTP error" in r.getMessage() and "9999" in r.getMessage()
+        for r in caplog.records
+    )
+
+    # 2. _log_pre_reply_failure logs background future exceptions with stack trace
+    failed_future: Future[None] = Future()
+    failed_future.set_exception(RuntimeError("pre-reply boom"))
+    with caplog.at_level(logging.WARNING, logger="services.messenger"):
+        caplog.clear()
+        messenger._log_pre_reply_failure(failed_future, workspace_id="ws-msg", psid="psid-9999")
+
+    assert any(
+        r.levelno == logging.WARNING and "pre-reply task failed" in r.getMessage() and r.exc_info
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_disconnect_cancels_and_awaits_worker_cleanly():
+    from collections.abc import AsyncGenerator
+    from typing import cast
+
+    from api.v1.endpoints.chat import ChatRequest, stream_chat_message
+    from services.widget_security import WidgetSessionClaims
+
+    worker_started = asyncio.Event()
+    worker_cancelled = asyncio.Event()
+
+    class _BlockingOrchestrator:
+        async def ahandle(self, **_kwargs):
+            worker_started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                worker_cancelled.set()
+                raise
+
+        def handle(self, **_kwargs):
+            raise AssertionError("sync handle should not be called")
+
+    claims = WidgetSessionClaims(
+        workspace_id="ws-stream-cancel",
+        session_id="sess-stream-cancel",
+        public_key_hash="pk-hash-test",
+        issued_at=1,
+        expires_at=9999999999,
+    )
+    payload = ChatRequest(
+        workspace_id="ws-stream-cancel",
+        session_id="sess-stream-cancel",
+        message="Xin chào shop",
+    )
+
+    with (
+        patch("api.v1.endpoints.chat.require_configured_workspace"),
+        patch("api.v1.endpoints.chat.get_orchestrator", return_value=_BlockingOrchestrator()),
+    ):
+        response = await stream_chat_message(payload=payload, widget_session=claims)
+        gen = cast(AsyncGenerator[str, None], response.body_iterator)
+        # Start the generator so worker task is created, then simulate client disconnect.
+        next_task = asyncio.create_task(gen.__anext__())
+        await asyncio.wait_for(worker_started.wait(), timeout=2.0)
+        next_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await next_task
+        await gen.aclose()
+
+    assert worker_cancelled.is_set()

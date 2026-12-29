@@ -2928,6 +2928,8 @@ class BizCareOrchestrator:
         review_triggers = self._review_triggers() if part_cb is not None else None
         partial_suppressed = bool(review_reason(intent, triggers=review_triggers)) if part_cb is not None else True
         emitted_part_index = 0
+        approved_texts: list[str] = []
+        approved_latencies_ms: list[float] = []
 
         async def emit_part(
             text: str,
@@ -2945,8 +2947,8 @@ class BizCareOrchestrator:
             cleaned = (text or "").strip()
             if part_cb is None or partial_suppressed or not cleaned:
                 return
-            passed = await asyncio.to_thread(
-                self._branch_passes_partial_gate,
+            passed, reviewer_latency_ms = await asyncio.to_thread(
+                self._evaluate_branch_partial_gate,
                 state,
                 cleaned,
                 intent=intent,
@@ -2961,6 +2963,9 @@ class BizCareOrchestrator:
             )
             if not passed:
                 return
+            if self.enable_reviewer:
+                approved_texts.append(cleaned)
+                approved_latencies_ms.append(reviewer_latency_ms)
             payload: dict[str, Any] = {
                 "index": emitted_part_index,
                 "handler": handler_label,
@@ -3180,6 +3185,12 @@ class BizCareOrchestrator:
 
         draft = _join_multi_parts(parts)
         details["groups_executed"] = groups_executed
+        if self.enable_reviewer and draft and approved_texts and _join_multi_parts(approved_texts) == draft:
+            details["uc08_pre_approved"] = {
+                "approved": True,
+                "branch_count": len(approved_texts),
+                "total_reviewer_latency_ms": round(sum(approved_latencies_ms), 3),
+            }
         offer = _offer_value(skipped_all) if skipped_all else None
         awaiting = bool(details.get("awaiting_confirmation"))
         if offer:

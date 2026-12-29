@@ -120,6 +120,7 @@ class _Facts:
                 try:
                     output = json.loads(output)
                 except ValueError:
+                    # logging-guardrail: ignore[silent-except]: plain-text tool output is collected as raw string
                     pass
             self._collect(output)
 
@@ -150,6 +151,7 @@ class _Facts:
                 self.times.add((moment.hour, moment.minute))
             return
         except ValueError:
+            # logging-guardrail: ignore[silent-except]: non-ISO text continues to money/number extraction
             pass
         if _money_normalizer_enabled():
             extracted = money(text, assume=unit_from_header(key) if key else None) + _table_money(text)

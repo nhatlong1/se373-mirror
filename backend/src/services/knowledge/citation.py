@@ -158,7 +158,7 @@ def unsupported_numbers(
     if current_date:
         try:
             checked = strip_today(checked, date.fromisoformat(current_date.strip()))
-        except ValueError:
+        except ValueError:  # logging-guardrail: ignore[silent-except]: non-ISO current_date skips today-date stripping
             pass
     return sorted({n for n in NUM.findall(checked) if norm_num(n) not in allowed})
 
