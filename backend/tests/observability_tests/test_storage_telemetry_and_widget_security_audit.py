@@ -20,7 +20,13 @@ from langchain_core.messages import HumanMessage
 
 from business_api.contract import BusinessMeta
 from core.exceptions import UnauthorizedError
-from core.logging import CorrelationFilter, JsonFormatter, PiiRedactionFilter, bind_workspace_context
+from core.logging import (
+    CorrelationFilter,
+    JsonFormatter,
+    PiiRedactionFilter,
+    bind_workspace_context,
+    langfuse_trace_id_var,
+)
 from memory.customer_profile import CustomerProfile, CustomerProfileStore, CustomerProfileStoreUnavailable
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
@@ -75,6 +81,15 @@ class _SpanRecorder:
     def update(self, observation: Any, **kwargs: Any) -> None:
         if isinstance(observation, dict):
             observation["updates"].append(dict(kwargs))
+
+
+@contextmanager
+def _bind_langfuse_trace_id(trace_id: str | None):
+    token = langfuse_trace_id_var.set(trace_id)
+    try:
+        yield
+    finally:
+        langfuse_trace_id_var.reset(token)
 
 
 def _make_signed_token(payload: Any) -> str:
@@ -288,60 +303,61 @@ def test_customer_profile_store_emits_spans_retry_warnings_and_exhaustion_error(
 
     store = CustomerProfileStore(db_path=":memory:", max_retries=2, backoff_seconds=0.01, sleep_fn=lambda _: None)
     try:
-        # 1. Normal save & get emit spans
-        recorder.spans.clear()
-        profile = CustomerProfile(workspace_id="ws-prof", customer_id="cust-1", full_name="An")
-        store.save_profile(profile)
-        loaded = store.get_profile("ws-prof", "cust-1")
-        assert loaded is not None
-        span_names = [s["name"] for s in recorder.spans]
-        assert "sqlite.customer_profile.save_profile" in span_names
-        assert "sqlite.customer_profile.get_profile" in span_names
+        with _bind_langfuse_trace_id("trace-customer-profile-test"):
+            # 1. Normal save & get emit spans
+            recorder.spans.clear()
+            profile = CustomerProfile(workspace_id="ws-prof", customer_id="cust-1", full_name="An")
+            store.save_profile(profile)
+            loaded = store.get_profile("ws-prof", "cust-1")
+            assert loaded is not None
+            span_names = [s["name"] for s in recorder.spans]
+            assert "sqlite.customer_profile.save_profile" in span_names
+            assert "sqlite.customer_profile.get_profile" in span_names
 
-        # 2. Transient lock retries succeed and mark span WARNING + emit retry warning log
-        recorder.spans.clear()
-        calls = {"n": 0}
+            # 2. Transient lock retries succeed and mark span WARNING + emit retry warning log
+            recorder.spans.clear()
+            calls = {"n": 0}
 
-        def _flaky_op(_conn: sqlite3.Connection) -> str:
-            calls["n"] += 1
-            if calls["n"] < 2:
-                raise sqlite3.OperationalError("database is locked")
-            return "ok"
+            def _flaky_op(_conn: sqlite3.Connection) -> str:
+                calls["n"] += 1
+                if calls["n"] < 2:
+                    raise sqlite3.OperationalError("database is locked")
+                return "ok"
 
-        with caplog.at_level(logging.DEBUG, logger="memory.customer_profile"):
-            caplog.clear()
-            assert store._execute_with_retry(_flaky_op, op_name="flaky_read", workspace_id="ws-prof") == "ok"
-            retry_warns = [
-                r for r in caplog.records if r.levelno == logging.WARNING and "lock contention" in r.getMessage()
-            ]
-            assert len(retry_warns) == 1
-            assert getattr(retry_warns[0], "store", None) == "customer_profile"
-            assert getattr(retry_warns[0], "operation", None) == "flaky_read"
-            assert getattr(retry_warns[0], "workspace_id", None) == "ws-prof"
-            assert getattr(retry_warns[0], "is_lock_error", None) is True
-        assert recorder.spans[-1]["name"] == "sqlite.customer_profile.flaky_read"
-        assert recorder.spans[-1]["updates"][-1]["level"] == "WARNING"
-        assert recorder.spans[-1]["updates"][-1]["output"]["retries"] == 1
+            with caplog.at_level(logging.DEBUG, logger="memory.customer_profile"):
+                caplog.clear()
+                assert store._execute_with_retry(_flaky_op, op_name="flaky_read", workspace_id="ws-prof") == "ok"
+                retry_warns = [
+                    r for r in caplog.records if r.levelno == logging.WARNING and "lock contention" in r.getMessage()
+                ]
+                assert len(retry_warns) == 1
+                assert getattr(retry_warns[0], "store", None) == "customer_profile"
+                assert getattr(retry_warns[0], "operation", None) == "flaky_read"
+                assert getattr(retry_warns[0], "workspace_id", None) == "ws-prof"
+                assert getattr(retry_warns[0], "is_lock_error", None) is True
+            assert recorder.spans[-1]["name"] == "sqlite.customer_profile.flaky_read"
+            assert recorder.spans[-1]["updates"][-1]["level"] == "WARNING"
+            assert recorder.spans[-1]["updates"][-1]["output"]["retries"] == 1
 
-        # 3. Exhausted retries raise CustomerProfileStoreUnavailable + log ERROR + ERROR span
-        recorder.spans.clear()
+            # 3. Exhausted retries raise CustomerProfileStoreUnavailable + log ERROR + ERROR span
+            recorder.spans.clear()
 
-        def _always_locked(_conn: sqlite3.Connection) -> None:
-            raise sqlite3.OperationalError("database table is busy")
+            def _always_locked(_conn: sqlite3.Connection) -> None:
+                raise sqlite3.OperationalError("database table is busy")
 
-        with caplog.at_level(logging.WARNING, logger="memory.customer_profile"):
-            caplog.clear()
-            with pytest.raises(CustomerProfileStoreUnavailable):
-                store._execute_with_retry(_always_locked, op_name="locked_write", workspace_id="ws-prof")
-            retry_warns = [r for r in caplog.records if r.levelno == logging.WARNING]
-            err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
-            assert len(retry_warns) == 2
-            assert len(err_logs) == 1
-            assert getattr(err_logs[0], "store", None) == "customer_profile"
-            assert getattr(err_logs[0], "operation", None) == "locked_write"
-            assert getattr(err_logs[0], "is_lock_error", None) is True
-        assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
-        assert recorder.spans[-1]["updates"][-1]["output"]["ok"] is False
+            with caplog.at_level(logging.WARNING, logger="memory.customer_profile"):
+                caplog.clear()
+                with pytest.raises(CustomerProfileStoreUnavailable):
+                    store._execute_with_retry(_always_locked, op_name="locked_write", workspace_id="ws-prof")
+                retry_warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+                err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+                assert len(retry_warns) == 2
+                assert len(err_logs) == 1
+                assert getattr(err_logs[0], "store", None) == "customer_profile"
+                assert getattr(err_logs[0], "operation", None) == "locked_write"
+                assert getattr(err_logs[0], "is_lock_error", None) is True
+            assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
+            assert recorder.spans[-1]["updates"][-1]["output"]["ok"] is False
     finally:
         store.close()
 
@@ -366,34 +382,35 @@ def test_conversation_memory_manager_emits_spans_and_logs_sqlite_errors(
     mgr._persisted_message_digests.clear()
     recorder.spans.clear()
 
-    cfg = mgr.get_config("conv-1")
-    thread_id = str((cfg.get("configurable") or {})["thread_id"])
-    digests = mgr._get_persisted_digests(thread_id, cfg)
-    assert isinstance(digests, set)
-    snap = mgr.load_snapshot("conv-1")
-    assert snap.has_state is True
+    with _bind_langfuse_trace_id("trace-conversation-memory-test"):
+        cfg = mgr.get_config("conv-1")
+        thread_id = str((cfg.get("configurable") or {})["thread_id"])
+        digests = mgr._get_persisted_digests(thread_id, cfg)
+        assert isinstance(digests, set)
+        snap = mgr.load_snapshot("conv-1")
+        assert snap.has_state is True
 
-    span_names = [s["name"] for s in recorder.spans]
-    assert "sqlite.conversation_memory.get_persisted_digests" in span_names
-    assert "sqlite.conversation_memory.load_snapshot" in span_names
-    assert all(s["metadata"].get("workspace_id") == "ws-mem" for s in recorder.spans)
+        span_names = [s["name"] for s in recorder.spans]
+        assert "sqlite.conversation_memory.get_persisted_digests" in span_names
+        assert "sqlite.conversation_memory.load_snapshot" in span_names
+        assert all(s["metadata"].get("workspace_id") == "ws-mem" for s in recorder.spans)
 
-    # Simulate SQLite OperationalError on checkpoint read
-    failing_cp = MagicMock()
-    failing_cp.get_tuple.side_effect = sqlite3.OperationalError("database is locked")
-    failing_mgr = ConversationMemoryManager("ws-mem-err", checkpointer=failing_cp)
-    recorder.spans.clear()
-    with caplog.at_level(logging.ERROR, logger="memory.manager"):
-        caplog.clear()
-        with pytest.raises(sqlite3.OperationalError):
-            failing_mgr.load_snapshot("conv-err")
-        err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
-        assert len(err_logs) == 1
-        assert getattr(err_logs[0], "store", None) == "conversation_memory"
-        assert getattr(err_logs[0], "operation", None) == "load_snapshot"
-        assert getattr(err_logs[0], "workspace_id", None) == "ws-mem-err"
-        assert getattr(err_logs[0], "is_lock_error", None) is True
-    assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
+        # Simulate SQLite OperationalError on checkpoint read
+        failing_cp = MagicMock()
+        failing_cp.get_tuple.side_effect = sqlite3.OperationalError("database is locked")
+        failing_mgr = ConversationMemoryManager("ws-mem-err", checkpointer=failing_cp)
+        recorder.spans.clear()
+        with caplog.at_level(logging.ERROR, logger="memory.manager"):
+            caplog.clear()
+            with pytest.raises(sqlite3.OperationalError):
+                failing_mgr.load_snapshot("conv-err")
+            err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+            assert len(err_logs) == 1
+            assert getattr(err_logs[0], "store", None) == "conversation_memory"
+            assert getattr(err_logs[0], "operation", None) == "load_snapshot"
+            assert getattr(err_logs[0], "workspace_id", None) == "ws-mem-err"
+            assert getattr(err_logs[0], "is_lock_error", None) is True
+        assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
 
 
 def test_pending_action_store_emits_spans_and_logs_lock_errors(
@@ -406,53 +423,188 @@ def test_pending_action_store_emits_spans_and_logs_lock_errors(
 
     store = PendingActionStore(":memory:")
     try:
-        action = PendingAction(
-            action_id=new_action_id(),
-            workspace_id="ws-confirm",
-            conversation_id="conv-1",
-            tool_name="create_booking",
-            args={"date": "2026-12-28"},
-            summary="Dat lich",
-            proposed_turn=1,
-            proposed_at=datetime.now(UTC),
-        )
-        store.save(action)
-        loaded = store.get(action.action_id)
-        assert loaded is not None
-        updated = action.model_copy(update={"status": "confirmed"})
-        assert store.transition(updated, "pending") is True
-        assert len(store.history("ws-confirm", "conv-1")) == 1
-        assert store.latest("ws-confirm", "conv-1") is not None
+        with _bind_langfuse_trace_id("trace-pending-action-test"):
+            action = PendingAction(
+                action_id=new_action_id(),
+                workspace_id="ws-confirm",
+                conversation_id="conv-1",
+                tool_name="create_booking",
+                args={"date": "2026-12-28"},
+                summary="Dat lich",
+                proposed_turn=1,
+                proposed_at=datetime.now(UTC),
+            )
+            store.save(action)
+            loaded = store.get(action.action_id)
+            assert loaded is not None
+            updated = action.model_copy(update={"status": "confirmed"})
+            assert store.transition(updated, "pending") is True
+            assert len(store.history("ws-confirm", "conv-1")) == 1
+            assert store.latest("ws-confirm", "conv-1") is not None
 
-        span_names = [s["name"] for s in recorder.spans]
-        assert span_names == [
-            "sqlite.pending_actions.save",
-            "sqlite.pending_actions.get",
-            "sqlite.pending_actions.transition",
-            "sqlite.pending_actions.history",
-            "sqlite.pending_actions.latest",
-        ]
+            span_names = [s["name"] for s in recorder.spans]
+            assert span_names == [
+                "sqlite.pending_actions.save",
+                "sqlite.pending_actions.get",
+                "sqlite.pending_actions.transition",
+                "sqlite.pending_actions.history",
+                "sqlite.pending_actions.latest",
+            ]
+            get_span = recorder.spans[1]
+            assert get_span["name"] == "sqlite.pending_actions.get"
+            assert get_span["updates"][-1]["metadata"]["workspace_id"] == "ws-confirm"
 
-        # Simulate SQLite lock error
-        mock_db = MagicMock()
-        mock_db.__enter__.return_value = mock_db
-        mock_db.execute.side_effect = sqlite3.OperationalError("database is locked")
-        store._db = mock_db  # type: ignore[assignment]
-        recorder.spans.clear()
-        with caplog.at_level(logging.ERROR, logger="tools.confirmation"):
-            caplog.clear()
-            with pytest.raises(sqlite3.OperationalError):
-                store.save(action)
-            err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
-            assert len(err_logs) == 1
-            assert getattr(err_logs[0], "store", None) == "pending_actions"
-            assert getattr(err_logs[0], "operation", None) == "save"
-            assert getattr(err_logs[0], "workspace_id", None) == "ws-confirm"
-            assert getattr(err_logs[0], "is_lock_error", None) is True
-        assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
+            # Simulate SQLite lock error
+            mock_db = MagicMock()
+            mock_db.__enter__.return_value = mock_db
+            mock_db.execute.side_effect = sqlite3.OperationalError("database is locked")
+            store._db = mock_db  # type: ignore[assignment]
+            recorder.spans.clear()
+            with caplog.at_level(logging.ERROR, logger="tools.confirmation"):
+                caplog.clear()
+                with pytest.raises(sqlite3.OperationalError):
+                    store.save(action)
+                err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+                assert len(err_logs) == 1
+                assert getattr(err_logs[0], "store", None) == "pending_actions"
+                assert getattr(err_logs[0], "operation", None) == "save"
+                assert getattr(err_logs[0], "workspace_id", None) == "ws-confirm"
+                assert getattr(err_logs[0], "is_lock_error", None) is True
+            assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
     finally:
         if isinstance(store._db, sqlite3.Connection):
             store.close()
+
+
+def test_sqlite_operation_span_skips_orphan_spans_without_trace_but_keeps_logs(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _SpanRecorder()
+    monkeypatch.setattr(st_mod, "langfuse_observation", recorder.observe)
+    monkeypatch.setattr(st_mod, "update_langfuse_observation", recorder.update)
+    monkeypatch.setattr(st_mod, "has_active_langfuse_trace", lambda: False)
+
+    op_logger = logging.getLogger("observability.storage_telemetry.test_orphan")
+    with _bind_langfuse_trace_id(None):
+        with caplog.at_level(logging.DEBUG, logger=op_logger.name):
+            caplog.clear()
+            with st_mod.sqlite_operation_span(
+                "customer_profile", "get_profile", workspace_id="ws-orphan", op_logger=op_logger
+            ):
+                pass
+            debug_logs = [r for r in caplog.records if r.levelno == logging.DEBUG]
+            assert len(debug_logs) == 1
+            assert getattr(debug_logs[0], "workspace_id", None) == "ws-orphan"
+            assert recorder.spans == []
+
+            caplog.clear()
+            with pytest.raises(sqlite3.OperationalError):
+                with st_mod.sqlite_operation_span(
+                    "customer_profile",
+                    "delete_profile",
+                    workspace_id="ws-orphan",
+                    op_logger=op_logger,
+                ):
+                    raise sqlite3.OperationalError("database is locked")
+            err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+            assert len(err_logs) == 1
+            assert getattr(err_logs[0], "workspace_id", None) == "ws-orphan"
+            assert getattr(err_logs[0], "is_lock_error", None) is True
+            assert recorder.spans == []
+
+
+def test_sqlite_operation_span_treats_whitespace_trace_id_as_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _SpanRecorder()
+    active_trace_checks = {"count": 0}
+
+    def _no_active_trace() -> bool:
+        active_trace_checks["count"] += 1
+        return False
+
+    monkeypatch.setattr(st_mod, "langfuse_observation", recorder.observe)
+    monkeypatch.setattr(st_mod, "update_langfuse_observation", recorder.update)
+    monkeypatch.setattr(st_mod, "has_active_langfuse_trace", _no_active_trace)
+
+    with _bind_langfuse_trace_id("   \t\n  "):
+        with st_mod.sqlite_operation_span("conversation_memory", "load_snapshot", workspace_id="ws-blank"):
+            pass
+
+    assert active_trace_checks["count"] == 1
+    assert recorder.spans == []
+
+
+def test_sqlite_operation_span_emits_on_active_trace_and_short_circuits_ambient_trace_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _SpanRecorder()
+    active_trace_checks = {"count": 0}
+
+    def _active_trace() -> bool:
+        active_trace_checks["count"] += 1
+        return True
+
+    monkeypatch.setattr(st_mod, "langfuse_observation", recorder.observe)
+    monkeypatch.setattr(st_mod, "update_langfuse_observation", recorder.update)
+    monkeypatch.setattr(st_mod, "has_active_langfuse_trace", _active_trace)
+
+    # 1. Active Langfuse trace without ambient langfuse_trace_id_var emits span
+    with _bind_langfuse_trace_id(None):
+        with st_mod.sqlite_operation_span("customer_profile", "get_profile", workspace_id="ws-active"):
+            pass
+    assert active_trace_checks["count"] == 1
+    assert [s["name"] for s in recorder.spans] == ["sqlite.customer_profile.get_profile"]
+
+    # 2. Non-empty ambient langfuse_trace_id_var emits span without calling has_active_langfuse_trace()
+    recorder.spans.clear()
+    active_trace_checks["count"] = 0
+    with _bind_langfuse_trace_id("trace-ambient-123"):
+        with st_mod.sqlite_operation_span("customer_profile", "save_profile", workspace_id="ws-ambient"):
+            pass
+    assert active_trace_checks["count"] == 0
+    assert [s["name"] for s in recorder.spans] == ["sqlite.customer_profile.save_profile"]
+
+
+def test_sqlite_operation_span_syncs_post_yield_workspace_id_on_success_and_error(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _SpanRecorder()
+    monkeypatch.setattr(st_mod, "langfuse_observation", recorder.observe)
+    monkeypatch.setattr(st_mod, "update_langfuse_observation", recorder.update)
+
+    op_logger = logging.getLogger("observability.storage_telemetry.test_ws_sync")
+    with _bind_langfuse_trace_id("trace-ws-sync"):
+        # 1. Success path: workspace_id assigned inside with-block appears in final span metadata and debug log
+        with caplog.at_level(logging.DEBUG, logger=op_logger.name):
+            caplog.clear()
+            with st_mod.sqlite_operation_span("pending_actions", "get", op_logger=op_logger) as telemetry:
+                telemetry.workspace_id = "ws-post-ok"
+            debug_logs = [r for r in caplog.records if r.levelno == logging.DEBUG]
+            assert len(debug_logs) == 1
+            assert getattr(debug_logs[0], "workspace_id", None) == "ws-post-ok"
+        assert recorder.spans[-1]["metadata"].get("workspace_id") is None
+        assert recorder.spans[-1]["updates"][-1]["metadata"]["workspace_id"] == "ws-post-ok"
+        assert recorder.spans[-1]["updates"][-1]["output"]["ok"] is True
+
+        # 2. Error path: workspace_id assigned before raising appears in final span metadata and error log
+        recorder.spans.clear()
+        with caplog.at_level(logging.ERROR, logger=op_logger.name):
+            caplog.clear()
+            with pytest.raises(RuntimeError) as exc_info:
+                with st_mod.sqlite_operation_span("pending_actions", "get", op_logger=op_logger) as telemetry:
+                    telemetry.workspace_id = "ws-post-err"
+                    raise RuntimeError("boom")
+            assert str(exc_info.value) == "boom"
+            err_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+            assert len(err_logs) == 1
+            assert getattr(err_logs[0], "workspace_id", None) == "ws-post-err"
+        assert recorder.spans[-1]["metadata"].get("workspace_id") is None
+        assert recorder.spans[-1]["updates"][-1]["metadata"]["workspace_id"] == "ws-post-err"
+        assert recorder.spans[-1]["updates"][-1]["level"] == "ERROR"
+        assert recorder.spans[-1]["updates"][-1]["output"]["ok"] is False
 
 
 # --------------------------------------------------------------------------- 3. BusinessApiClient logging
