@@ -111,14 +111,17 @@ def test_log_consent_event_masks_pii_and_secrets_for_non_denied_decisions(tmp_pa
     raw_card = "9704151234567890"
     raw_secret = "sk-proj-consentsecret12345678"  # pragma: allowlist secret
 
-    for decision, msg in [
-        (ConsentDecision.PENDING, f"SĐT {raw_phone} CCCD {raw_cccd}"),
-        (ConsentDecision.GRANTED, f"Thẻ {raw_card} key {raw_secret}"),
-    ]:
+    for idx, msg in enumerate(
+        [
+            f"SĐT {raw_phone} CCCD {raw_cccd}",
+            f"Thẻ {raw_card} key {raw_secret}",
+        ],
+        start=1,
+    ):
         record = log_consent_event(
             workspace_id="iron-viet-fitness",
-            conversation_id=f"sess-{decision.value}",
-            decision=decision,
+            conversation_id=f"sess-granted-{idx}",
+            decision=ConsentDecision.GRANTED,
             health_terms=["đau khớp gối"],
             user_message=msg,
             base_dir=str(tmp_path),
@@ -133,6 +136,9 @@ def test_log_consent_event_masks_pii_and_secrets_for_non_denied_decisions(tmp_pa
             "policy_version",
             "user_message_sample",
         }
+        assert record["decision"] == "granted"
+        assert record["health_terms"] == ["đau khớp gối"]
+        assert len(record["user_message_sample"]) <= 50
         assert raw_phone not in record["user_message_sample"]
         assert raw_cccd not in record["user_message_sample"]
         assert raw_card not in record["user_message_sample"]
@@ -155,16 +161,7 @@ def test_log_consent_event_masks_pii_and_secrets_for_non_denied_decisions(tmp_pa
 
 def test_log_consent_event_denied_persists_zero_raw_health_terms_or_message(tmp_path):
     raw_message = "Không đồng ý lưu đâu, tôi bị đau khớp gối, SĐT 0912345678 CCCD 079201012345"
-    record = log_consent_event(
-        workspace_id="iron-viet-fitness",
-        conversation_id="sess-denied-01",
-        decision=ConsentDecision.DENIED,
-        health_terms=["đau khớp gối", "tiền sử tim mạch"],
-        user_message=raw_message,
-        base_dir=str(tmp_path),
-    )
-
-    assert set(record.keys()) == {
+    expected_keys = {
         "timestamp",
         "workspace_id",
         "conversation_id",
@@ -174,9 +171,26 @@ def test_log_consent_event_denied_persists_zero_raw_health_terms_or_message(tmp_
         "policy_version",
         "user_message_sample",
     }
-    assert record["decision"] == "denied"
-    assert record["health_terms"] == []
-    assert record["user_message_sample"] == ""
+    non_granted_decisions = [
+        ConsentDecision.PENDING,
+        ConsentDecision.DENIED,
+        ConsentDecision.NONE,
+    ]
+
+    for decision in non_granted_decisions:
+        record = log_consent_event(
+            workspace_id="iron-viet-fitness",
+            conversation_id=f"sess-{decision.value}-01",
+            decision=decision,
+            health_terms=["đau khớp gối", "tiền sử tim mạch"],
+            user_message=raw_message,
+            base_dir=str(tmp_path),
+        )
+
+        assert set(record.keys()) == expected_keys
+        assert record["decision"] == decision.value
+        assert record["health_terms"] == []
+        assert record["user_message_sample"] == ""
 
     audit_file = tmp_path / "iron-viet-fitness_consent_audit.jsonl"
     raw_disk = audit_file.read_text(encoding="utf-8")
@@ -185,3 +199,8 @@ def test_log_consent_event_denied_persists_zero_raw_health_terms_or_message(tmp_
     assert "Không đồng ý" not in raw_disk
     assert "0912345678" not in raw_disk
     assert "079201012345" not in raw_disk
+
+    lines = [json.loads(line) for line in raw_disk.strip().splitlines()]
+    assert [line["decision"] for line in lines] == [d.value for d in non_granted_decisions]
+    assert all(line["health_terms"] == [] for line in lines)
+    assert all(line["user_message_sample"] == "" for line in lines)
