@@ -803,6 +803,186 @@ def test_sse_delivery_worker_commit_batch_binds_full_correlation_envelope(captur
     assert err_log["langfuse_trace_id"] == "lf-sse-err"
 
 
+def test_sse_delivery_worker_coalesces_multi_client_workspace_batches_and_deduplicates() -> None:
+    from core.logging import CorrelationEnvelope, langfuse_trace_id_var
+    from services.sse_delivery_worker import SseDeliveryWorker
+
+    notif_flushes: list[tuple[str, list[tuple[str, str]], tuple[str | None, str | None, str | None, str | None]]] = []
+    review_flushes: list[tuple[str, list[str], tuple[str | None, str | None, str | None, str | None]]] = []
+
+    def _flush_notifs(ws: str, items: list[tuple[str, str]]) -> None:
+        notif_flushes.append(
+            (
+                ws,
+                list(items),
+                (request_id_var.get(), workspace_id_var.get(), trace_id_var.get(), langfuse_trace_id_var.get()),
+            )
+        )
+
+    def _flush_reviews(ws: str, review_ids: list[str]) -> None:
+        review_flushes.append(
+            (
+                ws,
+                list(review_ids),
+                (request_id_var.get(), workspace_id_var.get(), trace_id_var.get(), langfuse_trace_id_var.get()),
+            )
+        )
+
+    worker = SseDeliveryWorker(
+        auto_start=False,
+        flush_notifications_fn=_flush_notifs,
+        flush_reviews_fn=_flush_reviews,
+    )
+
+    # 5 distinct SSE connections in ws-1 with shared trace_id but distinct request_id and langfuse_trace_id
+    for idx in range(5):
+        env = CorrelationEnvelope(
+            request_id=f"req-client-{idx}",
+            workspace_id="ws-1",
+            trace_id="trace-shared",
+            langfuse_trace_id=f"lf-{idx}",
+        )
+        with env.bind():
+            worker.enqueue_notification("ws-1", f"s-{idx}", f"n-{idx}")
+            worker.enqueue_review("ws-1", f"r-{idx}")
+
+    # Duplicate items from a 6th connection must deduplicate across connections
+    with CorrelationEnvelope(
+        request_id="req-client-dup",
+        workspace_id="ws-1",
+        trace_id="trace-shared",
+        langfuse_trace_id="lf-dup",
+    ).bind():
+        worker.enqueue_notification("ws-1", "s-0", "n-0")
+        worker.enqueue_review("ws-1", "r-0")
+
+    assert worker.flush(timeout=2.0) is True
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None
+
+    assert len(notif_flushes) == 1
+    assert notif_flushes[0] == (
+        "ws-1",
+        [("s-0", "n-0"), ("s-1", "n-1"), ("s-2", "n-2"), ("s-3", "n-3"), ("s-4", "n-4")],
+        (None, "ws-1", "trace-shared", None),
+    )
+
+    assert len(review_flushes) == 1
+    assert review_flushes[0] == (
+        "ws-1",
+        ["r-0", "r-1", "r-2", "r-3", "r-4"],
+        (None, "ws-1", "trace-shared", None),
+    )
+
+    stats = worker.stats()
+    assert stats.enqueued == 12
+    assert stats.flushed == 12
+    assert stats.errors == 0
+
+
+def test_sse_delivery_worker_mixed_none_and_non_none_correlation_avoids_false_attribution() -> None:
+    from core.logging import CorrelationEnvelope, langfuse_trace_id_var
+    from services.sse_delivery_worker import SseDeliveryWorker
+
+    seen_ctx: list[tuple[str | None, str | None, str | None, str | None]] = []
+
+    def _flush_notifs(_ws: str, _items: list[tuple[str, str]]) -> None:
+        seen_ctx.append((request_id_var.get(), workspace_id_var.get(), trace_id_var.get(), langfuse_trace_id_var.get()))
+
+    worker = SseDeliveryWorker(
+        auto_start=False,
+        flush_notifications_fn=_flush_notifs,
+        flush_reviews_fn=lambda _ws, _ids: None,
+    )
+
+    with CorrelationEnvelope(
+        request_id="req-only-one",
+        workspace_id="ws-mixed",
+        trace_id="trace-only-one",
+        langfuse_trace_id="lf-shared",
+    ).bind():
+        worker.enqueue_notification("ws-mixed", "s1", "n1")
+
+    with CorrelationEnvelope(
+        request_id=None,
+        workspace_id="ws-mixed",
+        trace_id=None,
+        langfuse_trace_id="lf-shared",
+    ).bind():
+        worker.enqueue_notification("ws-mixed", "s2", "n2")
+
+    assert worker.flush(timeout=2.0) is True
+    assert seen_ctx == [(None, "ws-mixed", None, "lf-shared")]
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None
+
+
+def test_sse_delivery_worker_failure_warning_logs_bounded_request_ids(capture_json_logs: io.StringIO) -> None:
+    from core.logging import CorrelationEnvelope, langfuse_trace_id_var
+    from services.sse_delivery_worker import MAX_LOGGED_REQUEST_IDS, SseDeliveryWorker
+
+    def _fail_notifs(_ws: str, _items: list[tuple[str, str]]) -> None:
+        raise RuntimeError("sqlite busy notif")
+
+    def _fail_reviews(_ws: str, _ids: list[str]) -> None:
+        raise RuntimeError("sqlite busy review")
+
+    worker = SseDeliveryWorker(
+        auto_start=False,
+        flush_notifications_fn=_fail_notifs,
+        flush_reviews_fn=_fail_reviews,
+    )
+
+    total_clients = MAX_LOGGED_REQUEST_IDS + 4
+    for idx in range(total_clients):
+        with CorrelationEnvelope(
+            request_id=f"req-fail-{idx:02d}",
+            workspace_id="ws-fail-multi",
+            trace_id="trace-shared-fail",
+            langfuse_trace_id=None,
+        ).bind():
+            worker.enqueue_notification("ws-fail-multi", f"s-{idx}", f"n-{idx}")
+
+    # Repeat an existing request_id to confirm deduplication in logged request_ids
+    with CorrelationEnvelope(
+        request_id="req-fail-00",
+        workspace_id="ws-fail-multi",
+        trace_id="trace-shared-fail",
+        langfuse_trace_id=None,
+    ).bind():
+        worker.enqueue_notification("ws-fail-multi", "s-dup", "n-dup")
+
+    for rid in ("req-rev-1", "req-rev-2"):
+        with CorrelationEnvelope(request_id=rid, workspace_id="ws-fail-multi").bind():
+            worker.enqueue_review("ws-fail-multi", f"rev-{rid}")
+
+    assert worker.flush(timeout=2.0) is True
+    assert request_id_var.get() is None
+    assert workspace_id_var.get() is None
+    assert trace_id_var.get() is None
+    assert langfuse_trace_id_var.get() is None
+
+    records = _parse_json_lines(capture_json_logs)
+    notif_err = next(r for r in records if "notification delivery update(s)" in r["message"])
+    assert notif_err["workspace_id"] == "ws-fail-multi"
+    assert notif_err["request_id"] is None
+    assert notif_err["trace_id"] == "trace-shared-fail"
+    assert notif_err["request_ids"] == [f"req-fail-{i:02d}" for i in range(MAX_LOGGED_REQUEST_IDS)]
+    assert notif_err["request_id_count"] == total_clients
+    assert notif_err["request_ids_truncated"] is True
+
+    rev_err = next(r for r in records if "review delivery update(s)" in r["message"])
+    assert rev_err["workspace_id"] == "ws-fail-multi"
+    assert rev_err["request_id"] is None
+    assert rev_err["request_ids"] == ["req-rev-1", "req-rev-2"]
+    assert rev_err["request_id_count"] == 2
+    assert "request_ids_truncated" not in rev_err
+
+
 def test_approve_review_enqueues_messenger_delivery_with_review_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
     from api.deps import require_staff
     from api.v1.endpoints import staff_reviews as sr_ep

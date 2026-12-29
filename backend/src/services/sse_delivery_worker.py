@@ -37,6 +37,59 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_QUEUE_SIZE = 4096
 DEFAULT_BATCH_SIZE = 64
 DEFAULT_FLUSH_INTERVAL_SECONDS = 0.025
+MAX_LOGGED_REQUEST_IDS = 10
+
+
+def _normalize_correlation_field(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _shared_correlation_value(values: list[str | None]) -> str | None:
+    if not values:
+        return None
+    unique = {_normalize_correlation_field(value) for value in values}
+    if len(unique) == 1:
+        return next(iter(unique))
+    return None
+
+
+def _merge_correlation_envelopes(
+    workspace_id: str,
+    envelopes: list[CorrelationEnvelope],
+) -> CorrelationEnvelope:
+    """Merge correlation envelopes for one workspace bucket without false single-request attribution."""
+    return CorrelationEnvelope(
+        request_id=_shared_correlation_value([env.request_id for env in envelopes]),
+        workspace_id=workspace_id,
+        trace_id=_shared_correlation_value([env.trace_id for env in envelopes]),
+        langfuse_trace_id=_shared_correlation_value([env.langfuse_trace_id for env in envelopes]),
+    )
+
+
+def _bounded_request_ids(
+    envelopes: list[CorrelationEnvelope],
+    *,
+    limit: int = MAX_LOGGED_REQUEST_IDS,
+) -> tuple[list[str], int]:
+    """Return bounded distinct non-empty request IDs and the total distinct count."""
+    distinct = list(
+        dict.fromkeys(rid for env in envelopes if (rid := _normalize_correlation_field(env.request_id)) is not None)
+    )
+    return distinct[:limit], len(distinct)
+
+
+def _failure_log_extra(envelopes: list[CorrelationEnvelope]) -> dict[str, Any]:
+    request_ids, total_request_ids = _bounded_request_ids(envelopes)
+    extra: dict[str, Any] = {
+        "request_ids": request_ids,
+        "request_id_count": total_request_ids,
+    }
+    if total_request_ids > len(request_ids):
+        extra["request_ids_truncated"] = True
+    return extra
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,21 +422,26 @@ class SseDeliveryWorker:
                     self._cond.notify_all()
 
     def _commit_batch(self, batch: list[_DeliveryItem]) -> None:
-        notif_by_ctx: dict[tuple[str, CorrelationEnvelope], list[tuple[str, str]]] = defaultdict(list)
-        reviews_by_ctx: dict[tuple[str, CorrelationEnvelope], list[str]] = defaultdict(list)
+        notif_by_ws: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        notif_envelopes_by_ws: dict[str, list[CorrelationEnvelope]] = defaultdict(list)
+        reviews_by_ws: dict[str, list[str]] = defaultdict(list)
+        review_envelopes_by_ws: dict[str, list[CorrelationEnvelope]] = defaultdict(list)
 
         for item in batch:
-            key = (item.workspace_id, item.correlation)
             if item.kind == "notification":
-                notif_by_ctx[key].append((item.session_id, item.item_id))
+                notif_by_ws[item.workspace_id].append((item.session_id, item.item_id))
+                notif_envelopes_by_ws[item.workspace_id].append(item.correlation)
             else:
-                reviews_by_ctx[key].append(item.item_id)
+                reviews_by_ws[item.workspace_id].append(item.item_id)
+                review_envelopes_by_ws[item.workspace_id].append(item.correlation)
 
         flushed_items = 0
         errors = 0
 
-        for (workspace_id, correlation), notif_items in notif_by_ctx.items():
+        for workspace_id, notif_items in notif_by_ws.items():
             deduped = list(dict.fromkeys(notif_items))
+            envelopes = notif_envelopes_by_ws[workspace_id]
+            correlation = _merge_correlation_envelopes(workspace_id, envelopes)
             with correlation.bind():
                 try:
                     self._flush_notifications_fn(workspace_id, deduped)
@@ -395,10 +453,13 @@ class SseDeliveryWorker:
                         len(deduped),
                         workspace_id,
                         exc_info=True,
+                        extra=_failure_log_extra(envelopes),
                     )
 
-        for (workspace_id, correlation), rev_ids in reviews_by_ctx.items():
+        for workspace_id, rev_ids in reviews_by_ws.items():
             deduped_reviews = list(dict.fromkeys(rev_ids))
+            envelopes = review_envelopes_by_ws[workspace_id]
+            correlation = _merge_correlation_envelopes(workspace_id, envelopes)
             with correlation.bind():
                 try:
                     self._flush_reviews_fn(workspace_id, deduped_reviews)
@@ -410,6 +471,7 @@ class SseDeliveryWorker:
                         len(deduped_reviews),
                         workspace_id,
                         exc_info=True,
+                        extra=_failure_log_extra(envelopes),
                     )
 
         with self._cond:
