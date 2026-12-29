@@ -755,16 +755,20 @@ def _fold_record_into_state(state: dict[str, Any], rec: dict[str, Any]) -> None:
         _kind,
         _preview,
         _tool_result_status,
+        is_valid_langfuse_trace_id,
     )
 
     if state["n"] == 0:
         state["cid"] = str(rec.get("conversation_id") or "")
     state["n"] += 1
 
-    if not state["lf"]:
+    if not is_valid_langfuse_trace_id(state["lf"]):
+        state["lf"] = None
         raw_lf = rec.get("langfuse_trace_id")
-        if isinstance(raw_lf, str) and raw_lf.strip():
-            state["lf"] = raw_lf.strip()
+        if isinstance(raw_lf, str):
+            candidate_lf = raw_lf.strip()
+            if is_valid_langfuse_trace_id(candidate_lf):
+                state["lf"] = candidate_lf
 
     ts = str(rec.get("timestamp") or "")
     if state["ts"] is None or ts < state["ts"]:
@@ -987,6 +991,7 @@ def _state_to_run_row_params(state: dict[str, Any]) -> tuple[Any, ...]:
     """Derive ``trace_runs`` row parameters directly from compact incremental state."""
     from observability.tracer import run_id_to_langfuse_trace_id
     from schemas.ticket import conversation_channel
+    from services.trace_explorer import is_valid_langfuse_trace_id
 
     run_id = str(state["rid"])
     first_seq = int(state["fseq"])
@@ -1121,7 +1126,12 @@ def _state_to_run_row_params(state: dict[str, Any]) -> tuple[Any, ...]:
 
     conversation_id = str(state["cid"] or "")
     channel = str(conversation_channel(conversation_id))
-    langfuse_trace_id = str(state["lf"] or run_id_to_langfuse_trace_id(run_id))
+    raw_lf = state["lf"]
+    langfuse_trace_id = (
+        raw_lf.strip()
+        if isinstance(raw_lf, str) and is_valid_langfuse_trace_id(raw_lf)
+        else run_id_to_langfuse_trace_id(run_id)
+    )
     timestamp = str(state["ts"] if state["ts"] is not None else "")
     api_unavailable = int(state["api_u"])
     search_text = "\x00".join(
@@ -1819,7 +1829,7 @@ def query_runs(
 ) -> dict[str, Any]:
     """Indexed SQLite implementation of ``trace_explorer.list_runs``."""
     from observability.tracer import run_id_to_langfuse_trace_id
-    from services.trace_explorer import _load_langfuse_config, build_langfuse_trace_url
+    from services.trace_explorer import _load_langfuse_config, build_langfuse_trace_url, is_valid_langfuse_trace_id
 
     with _cached_read_connection(workspace_id, ws_dir) as conn:
         if conn is None:
@@ -1882,7 +1892,7 @@ def query_runs(
             raw_lf = row["langfuse_trace_id"]
             lf_trace_id = (
                 raw_lf.strip()
-                if isinstance(raw_lf, str) and raw_lf.strip()
+                if isinstance(raw_lf, str) and is_valid_langfuse_trace_id(raw_lf)
                 else run_id_to_langfuse_trace_id(str(row["run_id"]))
             )
             lf_url = build_langfuse_trace_url(lf_trace_id, config=lf_cfg)

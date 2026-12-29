@@ -141,8 +141,10 @@ def build_langfuse_trace_url(
 def _resolve_langfuse_trace_id(run_id: str, records: list[dict[str, Any]]) -> str:
     for rec in records:
         raw = rec.get("langfuse_trace_id")
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
+        if isinstance(raw, str):
+            candidate = raw.strip()
+            if is_valid_langfuse_trace_id(candidate):
+                return candidate
     return run_id_to_langfuse_trace_id(run_id)
 
 
