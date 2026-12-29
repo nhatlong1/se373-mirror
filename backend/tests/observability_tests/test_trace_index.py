@@ -2522,3 +2522,113 @@ def test_query_run_records_workspace_isolation_and_corrupt_json_resilience(
     assert records[1]["seq_tag"] == "legacy"
 
     assert trace_index.query_run_records(ws, ws_dir, "run-corrupt-only") is None
+
+
+def test_trace_index_validates_and_recovers_corrupted_langfuse_trace_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.config import AgentConfig
+    from observability.tracer import run_id_to_langfuse_trace_id
+
+    # Keep trace_index regex-free (no `re` import)
+    src = Path(trace_index.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(alias.name != "re" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module != "re"
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path))
+    cfg = AgentConfig(
+        langfuse_enabled=True,
+        langfuse_host="https://langfuse.example.com",
+        langfuse_project_id="proj_123",
+    )
+    monkeypatch.setattr(trace_explorer, "_load_langfuse_config", lambda ws=None: cfg)
+
+    ws = "ws-lf-recovery"
+    ws_dir = tmp_path / ws
+    now = datetime.now(UTC).isoformat()
+
+    # 1. Unit test _fold_record_into_state & _state_to_run_row_params with invalid cached state
+    state = trace_index._new_run_summary_state("run-fold-1", 1)
+    state["lf"] = "a1b2[TÀI KHOẢN]0123456789abcdef0"  # simulate legacy corrupted cached state
+    trace_index._fold_record_into_state(
+        state,
+        {
+            "run_id": "run-fold-1",
+            "node": "callback",
+            "timestamp": now,
+            "langfuse_trace_id": "a1b2[SĐT]0123456789abcdef0123456",
+        },
+    )
+    assert state["lf"] is None
+    fallback_row = trace_index._state_to_run_row_params(state)
+    assert fallback_row[1] == run_id_to_langfuse_trace_id("run-fold-1")
+
+    valid_tid = "f9704151234567890abcdef012345678"  # pragma: allowlist secret
+    trace_index._fold_record_into_state(
+        state,
+        {
+            "run_id": "run-fold-1",
+            "node": "workflow",
+            "timestamp": now,
+            "langfuse_trace_id": f"  {valid_tid}  ",
+        },
+    )
+    assert state["lf"] == valid_tid
+    valid_row = trace_index._state_to_run_row_params(state)
+    assert valid_row[1] == valid_tid
+
+    # 2. Indexing records with corrupted langfuse_trace_id recovers deterministic ID + non-null URL
+    corrupted_run_id = "run-idx-corrupt-1"
+    expected_corrupt_tid = run_id_to_langfuse_trace_id(corrupted_run_id)
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": corrupted_run_id,
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-1",
+            "timestamp": now,
+            "status": "success",
+            "langfuse_trace_id": "a1b2[TÀI KHOẢN]0123456789abcdef0",
+        },
+    )
+
+    # 3. Pre-existing SQLite row with a corrupted langfuse_trace_id recovers on read in query_runs
+    legacy_run_id = "run-idx-legacy-2"
+    expected_legacy_tid = run_id_to_langfuse_trace_id(legacy_run_id)
+    trace_index.append_trace_record(
+        ws,
+        ws_dir,
+        {
+            "run_id": legacy_run_id,
+            "node": "workflow",
+            "workspace_id": ws,
+            "conversation_id": "conv-2",
+            "timestamp": now,
+            "status": "success",
+        },
+    )
+    db_path = ws_dir / trace_index.INDEX_FILE
+    with trace_index._cached_connection(db_path) as (conn, _):
+        conn.execute(
+            "UPDATE trace_runs SET langfuse_trace_id = ? WHERE run_id = ?",
+            ("a1b2[TÀI KHOẢN]0123456789abcdef0", legacy_run_id),
+        )
+
+    listed = trace_index.query_runs(ws, ws_dir, limit=20)
+    by_run_id = {r["run_id"]: r for r in listed["runs"]}
+
+    assert by_run_id[corrupted_run_id]["langfuse_trace_id"] == expected_corrupt_tid
+    assert by_run_id[corrupted_run_id]["langfuse_url"] == (
+        f"https://langfuse.example.com/project/proj_123/traces/{expected_corrupt_tid}"
+    )
+    assert by_run_id[legacy_run_id]["langfuse_trace_id"] == expected_legacy_tid
+    assert by_run_id[legacy_run_id]["langfuse_url"] == (
+        f"https://langfuse.example.com/project/proj_123/traces/{expected_legacy_tid}"
+    )
