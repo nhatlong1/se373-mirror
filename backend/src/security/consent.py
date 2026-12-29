@@ -146,7 +146,7 @@ def log_consent_event(
     audit_dir = get_audit_dir(base_dir)
     audit_file = audit_dir / f"{clean_ws}_consent_audit.jsonl"
 
-    if decision == ConsentDecision.DENIED:
+    if decision != ConsentDecision.GRANTED:
         recorded_terms: list[str] = []
         message_sample = ""
     else:

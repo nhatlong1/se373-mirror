@@ -111,6 +111,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     sse_delivery_worker.start()
     app.state.shutting_down = False
     app.state.workers_started = True
+    from memory.config import get_checkpoint_base_dir
+
+    checkpoint_dir = get_checkpoint_base_dir()
+    try:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "Unable to create SQLite checkpoints directory %s: %s",
+            checkpoint_dir,
+            exc,
+        )
     if getattr(app.state, "readiness_registry", None) is None:
         app.state.readiness_registry = build_default_readiness_registry(
             settings,

@@ -362,6 +362,10 @@ def mask_payload_local(
                         redacted_vi = _mask_dict_value_by_key(vi_k_lower, vi_v)
                         if redacted_vi is not None:
                             cleaned_vi[vi_k] = redacted_vi
+                        elif vi_k_lower in STRUCTURED_ID_ALLOWLIST_KEYS and not isinstance(
+                            vi_v, dict | list | tuple | set | BaseMessage
+                        ):
+                            cleaned_vi[vi_k] = _apply_special_patterns(vi_v) if isinstance(vi_v, str) else vi_v
                         else:
                             cleaned_vi[vi_k] = mask_payload_local(
                                 vi_v,
@@ -373,6 +377,10 @@ def mask_payload_local(
             redacted = _mask_dict_value_by_key(key_lower, v)
             if redacted is not None:
                 cleaned[k] = redacted
+            elif key_lower in STRUCTURED_ID_ALLOWLIST_KEYS and not isinstance(
+                v, dict | list | tuple | set | BaseMessage
+            ):
+                cleaned[k] = _apply_special_patterns(v) if isinstance(v, str) else v
             else:
                 cleaned[k] = mask_payload_local(
                     v,

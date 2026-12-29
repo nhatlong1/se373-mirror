@@ -49,6 +49,7 @@ _MAX_CONFIG_CACHE_ENTRIES = 1024
 _DEFAULT_GET_CHECKPOINT_BASE_DIR = get_checkpoint_base_dir
 
 _ENV_CACHE_TTL_BYTES = WIDGET_SECURITY_CACHE_TTL_ENV.encode("ascii")
+_ENV_SESSION_TTL_BYTES = WIDGET_SESSION_TTL_ENV.encode("ascii")
 _ENV_WORKSPACE_CONFIG_DIR_STR = "WORKSPACE_CONFIG_DIR"
 _ENV_WORKSPACE_CONFIG_DIR_BYTES = b"WORKSPACE_CONFIG_DIR"
 _ENV_SESSION_SECRET_BYTES = WIDGET_SESSION_SECRET_ENV.encode("ascii")
@@ -70,6 +71,8 @@ _signing_key_cache: dict[tuple[str, str | bytes | None], tuple[float, bytes]] = 
 _warned_signing_key_paths: set[str] = set()
 _last_ttl_raw: str | bytes | None = None
 _last_ttl_value: float = DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
+_last_session_ttl_raw: str | bytes | None = None
+_last_session_ttl_value: int = DEFAULT_WIDGET_SESSION_TTL_SECONDS
 _last_env_secret_raw: str | bytes | None = None
 _last_env_secret_bytes: bytes = b""
 
@@ -111,9 +114,10 @@ def clean_domain(raw_domain: str | None) -> str:
         if scheme in ("http", "https"):
             d = rest
 
-    # Remove path if present
-    if "/" in d:
-        d = d.split("/", 1)[0]
+    # Remove path, query, or fragment if present
+    for sep in ("/", "?", "#"):
+        if sep in d:
+            d = d.split(sep, 1)[0]
 
     # Remove port if present
     if ":" in d:
@@ -149,6 +153,7 @@ def _log_widget_security_event(
     *,
     workspace_id: str | None = None,
     session_id: str | None = None,
+    detail: str | None = None,
     **metadata: Any,
 ) -> None:
     """Emit a structured security audit warning without raw tokens, signatures, keys, or query strings."""
@@ -163,13 +168,23 @@ def _log_widget_security_event(
     for key, value in metadata.items():
         if value is not None:
             extra[key] = value
-    logger.warning(
-        "Widget security audit event=%s reason_code=%s (workspace_id=%s)",
-        event,
-        reason_code,
-        workspace_id or "-",
-        extra=extra,
-    )
+    if detail:
+        logger.warning(
+            "Widget security audit event=%s reason_code=%s (workspace_id=%s): %s",
+            event,
+            reason_code,
+            workspace_id or "-",
+            detail,
+            extra=extra,
+        )
+    else:
+        logger.warning(
+            "Widget security audit event=%s reason_code=%s (workspace_id=%s)",
+            event,
+            reason_code,
+            workspace_id or "-",
+            extra=extra,
+        )
 
 
 def _widget_security_cache_ttl_seconds() -> float:
@@ -217,7 +232,7 @@ def invalidate_widget_security_cache(workspace_id: str) -> None:
 
 def clear_widget_security_caches() -> None:
     """Clear all cached widget security configs, local signing keys, and warning state."""
-    global _cache_generation, _last_ttl_raw, _last_ttl_value
+    global _cache_generation, _last_ttl_raw, _last_ttl_value, _last_session_ttl_raw, _last_session_ttl_value
     with _cache_lock:
         _cache_generation += 1
         _workspace_config_cache.clear()
@@ -225,6 +240,8 @@ def clear_widget_security_caches() -> None:
         _warned_signing_key_paths.clear()
         _last_ttl_raw = None
         _last_ttl_value = DEFAULT_WIDGET_SECURITY_CACHE_TTL_SECONDS
+        _last_session_ttl_raw = None
+        _last_session_ttl_value = DEFAULT_WIDGET_SESSION_TTL_SECONDS
 
 
 register_workspace_invalidation_hook(invalidate_widget_security_cache)
@@ -325,17 +342,22 @@ def verify_widget_access(
     """
     config = get_workspace_security_config(workspace_id)
     if config is None:
-        logger.warning(
-            "Widget access rejected: workspace not found or widget inactive (workspace_id=%s)",
-            workspace_id,
+        _log_widget_security_event(
+            "widget_access_rejected",
+            "access_workspace_inactive",
+            workspace_id=workspace_id,
+            detail="workspace not found or widget inactive",
         )
         raise ForbiddenError(detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget.")
 
     # 1. Verify public key (constant-time comparison)
     if not public_key or not hmac.compare_digest(public_key.strip(), config.public_key):
-        logger.warning(
-            "Widget access rejected: invalid public key (workspace_id=%s)",
-            workspace_id,
+        _log_widget_security_event(
+            "widget_access_rejected",
+            "access_invalid_public_key",
+            workspace_id=workspace_id,
+            public_key_present=bool(public_key and public_key.strip()),
+            detail="invalid public key",
         )
         raise UnauthorizedError(
             detail=(
@@ -355,9 +377,11 @@ def verify_widget_access(
     elif query_domain:
         domains_to_verify.append(query_domain)
     else:
-        logger.warning(
-            "Widget access rejected: missing embed domain (workspace_id=%s)",
-            workspace_id,
+        _log_widget_security_event(
+            "widget_access_rejected",
+            "access_missing_embed_domain",
+            workspace_id=workspace_id,
+            detail="missing embed domain",
         )
         raise ForbiddenError(
             detail=(
@@ -368,10 +392,12 @@ def verify_widget_access(
 
     for candidate in domains_to_verify:
         if not is_domain_allowed(candidate, config.allowed_domains):
-            logger.warning(
-                "Widget access rejected: disallowed embed domain (workspace_id=%s, domain=%s)",
-                workspace_id,
-                candidate,
+            _log_widget_security_event(
+                "widget_access_rejected",
+                "access_disallowed_embed_domain",
+                workspace_id=workspace_id,
+                domain=candidate,
+                detail=f"disallowed embed domain (domain={candidate})",
             )
             raise ForbiddenError(
                 detail=(
@@ -384,15 +410,36 @@ def verify_widget_access(
 
 
 def _widget_session_ttl_seconds() -> int:
-    raw = (os.getenv(WIDGET_SESSION_TTL_ENV) or "").strip()
-    if raw:
+    global _last_session_ttl_raw, _last_session_ttl_value
+    raw = _env_raw(WIDGET_SESSION_TTL_ENV, _ENV_SESSION_TTL_BYTES)
+    if raw is None:
+        return DEFAULT_WIDGET_SESSION_TTL_SECONDS
+    if raw == _last_session_ttl_raw:
+        return _last_session_ttl_value
+    text = raw.decode("utf-8", errors="ignore").strip() if isinstance(raw, bytes) else raw.strip()
+    value = DEFAULT_WIDGET_SESSION_TTL_SECONDS
+    if text:
         try:
-            parsed = int(raw)
+            parsed = int(text)
             if parsed > 0:
-                return parsed
-        except ValueError:  # logging-guardrail: ignore[silent-except]: invalid session TTL env falls back to default
-            pass
-    return DEFAULT_WIDGET_SESSION_TTL_SECONDS
+                value = parsed
+            else:
+                _log_widget_security_event(
+                    "widget_config_invalid",
+                    "invalid_session_ttl_config",
+                    env_var=WIDGET_SESSION_TTL_ENV,
+                    fallback_seconds=DEFAULT_WIDGET_SESSION_TTL_SECONDS,
+                )
+        except ValueError:
+            _log_widget_security_event(
+                "widget_config_invalid",
+                "invalid_session_ttl_config",
+                env_var=WIDGET_SESSION_TTL_ENV,
+                fallback_seconds=DEFAULT_WIDGET_SESSION_TTL_SECONDS,
+            )
+    _last_session_ttl_raw = raw
+    _last_session_ttl_value = value
+    return value
 
 
 def _signing_key_cache_key() -> tuple[str, str | bytes | None]:

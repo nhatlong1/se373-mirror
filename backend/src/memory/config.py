@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from core.config import WORKSPACE_ID_RE
+from core.config import REPO_ROOT, WORKSPACE_ID_RE
 
 # Base directory for storing SQLite checkpoints per workspace
-DEFAULT_CHECKPOINT_DIR = "data/checkpoints"
+DEFAULT_CHECKPOINT_DIR = REPO_ROOT / "data" / "checkpoints"
 
 
 def get_checkpoint_base_dir() -> Path:
