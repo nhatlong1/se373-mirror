@@ -133,9 +133,10 @@ def isolate_checkpoints_dir(tmp_path, monkeypatch):
     finally:
         from memory.checkpoint import close_all_checkpointers
         from observability.trace_index import close_cached_connections
-        from observability.trace_writer import flush_trace_writer
+        from observability.trace_writer import flush_trace_writer, reset_trace_writer_stats
 
         flush_trace_writer(timeout=5.0)
+        reset_trace_writer_stats()
         close_cached_connections()
         close_all_checkpointers()
 

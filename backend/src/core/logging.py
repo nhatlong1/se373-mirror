@@ -303,8 +303,41 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    if isinstance(obj, set):
+        return sorted(obj, key=str)
+    return str(obj)
+
+
+def _format_extra_value(value: Any) -> str:
+    """Serialize an extra log field value into a compact, single-line text representation."""
+    if isinstance(value, (Mapping, list, tuple, set)):
+        normalized: Any
+        if isinstance(value, Mapping) and not isinstance(value, dict):
+            normalized = dict(value)
+        elif isinstance(value, set):
+            normalized = sorted(value, key=str)
+        else:
+            normalized = value
+        return json.dumps(
+            normalized,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=_json_default,
+        )
+    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        return str(value)
+    text = str(value)
+    if not text or any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return json.dumps(text, ensure_ascii=False)
+    return text
+
+
 class TextFormatter(logging.Formatter):
-    """Emit concise, human-readable text logs with correlation IDs for local development."""
+    """Emit concise, human-readable text logs with correlation IDs and extra fields for local development."""
 
     def format(self, record: logging.LogRecord) -> str:
         timestamp = _format_utc_timestamp(record.created)
@@ -317,9 +350,16 @@ class TextFormatter(logging.Formatter):
                 ctx_parts.append(f"{field}={val}")
         ctx_segment = f" [{' '.join(ctx_parts)}]" if ctx_parts else ""
 
+        extra_parts = [
+            f"{key}={_format_extra_value(record.__dict__[key])}"
+            for key in sorted(record.__dict__)
+            if key not in _STANDARD_RECORD_ATTRS
+        ]
+        extra_segment = f" | {' '.join(extra_parts)}" if extra_parts else ""
+
         line = (
             f"{timestamp} [{record.levelname}] {record.name} "
-            f"[{record.filename}:{record.lineno}]{ctx_segment} - {message}"
+            f"[{record.filename}:{record.lineno}]{ctx_segment} - {message}{extra_segment}"
         )
 
         exc_text = record.exc_text

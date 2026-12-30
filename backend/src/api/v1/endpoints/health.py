@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request, Response, status
 from core.config import get_settings
 from observability.langfuse_client import get_langfuse_status
 from observability.readiness import ReadinessProbeRegistry
+from observability.trace_writer import get_trace_writer_stats
 from schemas.common import (
     DependencyHealth,
     HealthResponse,
@@ -16,6 +17,7 @@ from schemas.common import (
     MessengerQueueStatus,
     ReadinessResponse,
     SseDeliveryWorkerStatus,
+    TraceWriterStatus,
 )
 from services.messenger_queue import get_messenger_queue
 from services.sse_delivery_worker import get_sse_delivery_worker
@@ -86,6 +88,16 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
         pending=mq_stats.pending,
         failed=mq_stats.failed,
     )
+    tw_stats = get_trace_writer_stats()
+    trace_writer_status = TraceWriterStatus(
+        submitted=tw_stats.submitted,
+        completed=tw_stats.completed,
+        failed=tw_stats.failed,
+        dropped=tw_stats.dropped,
+        pending=tw_stats.pending,
+        sync_mode=tw_stats.sync_mode,
+        last_error=tw_stats.last_error,
+    )
 
     dependencies: dict[str, DependencyHealth] = {}
     registry: ReadinessProbeRegistry | None = getattr(request.app.state, "readiness_registry", None)
@@ -118,7 +130,10 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
     telemetry_degraded = bool(snapshot.get("degraded", False)) or (
         telemetry.enabled and telemetry.auth_verified is False
     )
-    any_degraded = telemetry_degraded or any(dep.status == "degraded" for dep in dependencies.values())
+    trace_writer_degraded = trace_writer_status.failed > 0 or trace_writer_status.dropped > 0
+    any_degraded = (
+        telemetry_degraded or trace_writer_degraded or any(dep.status == "degraded" for dep in dependencies.values())
+    )
 
     readiness_status: Literal["ok", "degraded", "unhealthy"]
     if any_unhealthy:
@@ -138,5 +153,6 @@ async def readiness_check(request: Request, response: Response) -> ReadinessResp
         telemetry=telemetry,
         sse_delivery_worker=sse_worker_status,
         messenger_queue=messenger_queue_status,
+        trace_writer=trace_writer_status,
         dependencies=dependencies,
     )

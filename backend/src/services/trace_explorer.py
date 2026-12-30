@@ -90,10 +90,22 @@ _CALLBACK_PRESERVE_FIELDS = (
 def _load_langfuse_config(workspace_id: str | None = None) -> AgentConfig | None:
     try:
         return load_agent_config(workspace_id)
-    except ConfigError:
+    except ConfigError as exc:
+        logger.warning(
+            "Failed to load Langfuse agent config for workspace %s; falling back to default config: %s",
+            workspace_id,
+            exc,
+            extra={"workspace_id": workspace_id},
+        )
         try:
             return load_agent_config()
-        except ConfigError:
+        except ConfigError as fallback_exc:
+            logger.error(
+                "Failed to load default Langfuse agent config for workspace %s: %s",
+                workspace_id,
+                fallback_exc,
+                extra={"workspace_id": workspace_id},
+            )
             return None
 
 
