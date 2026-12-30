@@ -79,6 +79,28 @@ function extractFilenameFromDisposition(disposition: string | null): string | nu
   return null;
 }
 
+const READINESS_STATUSES = new Set(["ok", "degraded", "unhealthy"]);
+
+function isReadinessResponse(data: unknown): data is ReadinessResponse {
+  if (!data || typeof data !== "object") return false;
+  const candidate = data as Record<string, unknown>;
+  if (typeof candidate.status !== "string" || !READINESS_STATUSES.has(candidate.status)) {
+    return false;
+  }
+  if (typeof candidate.version !== "string" || typeof candidate.timestamp !== "string") {
+    return false;
+  }
+  const telemetry = candidate.telemetry;
+  if (!telemetry || typeof telemetry !== "object") return false;
+  const t = telemetry as Record<string, unknown>;
+  return (
+    typeof t.enabled === "boolean" &&
+    typeof t.error_count === "number" &&
+    (t.auth_verified === null || typeof t.auth_verified === "boolean") &&
+    (t.last_error === null || typeof t.last_error === "string")
+  );
+}
+
 async function request<T>(
   workspaceId: string,
   path: string,
@@ -163,6 +185,16 @@ export const portalConfigService = {
     const response = await fetch(`${ENV.API_BASE_URL}/health/ready`, {
       cache: "no-store",
     });
+    if (response.status === 503) {
+      try {
+        const body: unknown = await response.clone().json();
+        if (isReadinessResponse(body)) {
+          return body;
+        }
+      } catch {
+        // Non-JSON 503 (e.g., upstream proxy/gateway HTML) — fall through to parseApiError.
+      }
+    }
     if (!response.ok) {
       throw new PortalApiError(
         await parseApiError(response, "Không tải được trạng thái hệ thống", PORTAL_ERROR_OPTIONS),

@@ -502,7 +502,15 @@ export interface MessengerQueueStatus {
   failed?: number;
 }
 
-export type ReadinessStatus = "ok" | "degraded";
+export type DependencyHealthStatus = "ok" | "degraded" | "unhealthy";
+
+export interface DependencyHealth {
+  status: DependencyHealthStatus;
+  latency_ms: number | null;
+  error: string | null;
+}
+
+export type ReadinessStatus = "ok" | "degraded" | "unhealthy";
 
 export interface ReadinessResponse {
   status: ReadinessStatus;
@@ -511,4 +519,5 @@ export interface ReadinessResponse {
   telemetry: LangfuseTelemetryStatus;
   sse_delivery_worker?: SseDeliveryWorkerStatus | null;
   messenger_queue?: MessengerQueueStatus | null;
+  dependencies?: Record<string, DependencyHealth>;
 }
