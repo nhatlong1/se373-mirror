@@ -351,6 +351,66 @@ def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[di
     return out
 
 
+def _summarize_uc01_output(out: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract compact, JSON-serializable guardrail and fallback summary fields from UC-01 output."""
+    trace = [e for e in (out.get("trace") or []) if isinstance(e, Mapping)]
+    profile = out.get("profile")
+    meta_fallback = bool(getattr(profile, "meta_unavailable", False)) or any(
+        e.get("node") == "prepare_fallback" for e in trace
+    )
+    prepare_error = any(e.get("node") == "prepare_error" for e in trace)
+    guard_flagged = bool(out.get("guard_flagged")) or any(
+        e.get("node") == "guard" and bool(e.get("injection")) for e in trace
+    )
+    cross_workspace_name = out.get("cross_workspace_name")
+    if not cross_workspace_name:
+        for e in trace:
+            if e.get("node") == "guard" and e.get("cross_workspace"):
+                cross_workspace_name = e.get("cross_workspace")
+                break
+
+    last_error = str(out.get("last_error") or "")
+    decline_reason: str | None = None
+    if (
+        cross_workspace_name
+        or last_error == "__cross_workspace__"
+        or any(e.get("node") == "route" and e.get("next") == "cross_workspace_no_info" for e in trace)
+    ):
+        decline_reason = "cross_workspace_no_info"
+    elif last_error == "__empty__" or any(e.get("node") == "route" and e.get("next") == "decline" for e in trace):
+        decline_reason = "decline"
+    blocked = decline_reason is not None
+
+    classification_failed = any(e.get("node") == "classification_failed" for e in trace)
+    invalid_fields = [str(f) for f in (out.get("invalid_fields") or [])]
+    dropped_fields = [str(f) for f in (out.get("dropped_fields") or [])]
+    attempts = out.get("attempts")
+    if isinstance(attempts, int) and attempts > 0:
+        repair_rounds = max(attempts - 1, 0)
+    else:
+        repair_rounds = sum(1 for e in trace if e.get("node") == "classify_error")
+
+    summary: dict[str, Any] = {
+        "blocked": blocked,
+        "guard_flagged": guard_flagged,
+        "meta_fallback": meta_fallback,
+        "repair_rounds": repair_rounds,
+    }
+    if decline_reason is not None:
+        summary["decline_reason"] = decline_reason
+    if cross_workspace_name:
+        summary["cross_workspace_name"] = str(cross_workspace_name)
+    if prepare_error:
+        summary["prepare_error"] = True
+    if classification_failed:
+        summary["classification_failed"] = True
+    if invalid_fields:
+        summary["invalid_fields"] = invalid_fields
+    if dropped_fields:
+        summary["dropped_fields"] = dropped_fields
+    return summary
+
+
 def _workflow_status_and_error(
     state: Mapping[str, Any],
     details: dict[str, Any],
@@ -386,11 +446,14 @@ def _workflow_status_and_error(
     if error_msg:
         return TraceStatus.ERROR, str(error_msg)
 
+    raw_uc01 = details.get("uc01")
+    uc01: Mapping[str, Any] = raw_uc01 if isinstance(raw_uc01, Mapping) else {}
     uc08 = details.get("uc08_review") or {}
     if (
         details.get("ungrounded_facts")
         or state.get("agent_halted")
         or uc08.get("final_verdict") not in (None, "approve")
+        or bool(uc01.get("blocked"))
     ):
         return TraceStatus.FLAGGED, None
 
@@ -400,7 +463,13 @@ def _workflow_status_and_error(
     has_compaction_rejected = isinstance(compaction, dict) and bool(compaction.get("rejected"))
     classify_ran = any(isinstance(n, dict) and n.get("node") == "classify" for n in (nodes or []))
     missing_intent = (classify_ran or bool(state.get("handler"))) and not intent.get("primary_intent")
-    if details.get("workspace_unavailable") or has_money_guard or missing_intent or has_compaction_rejected:
+    if (
+        details.get("workspace_unavailable")
+        or bool(uc01.get("meta_fallback"))
+        or has_money_guard
+        or missing_intent
+        or has_compaction_rejected
+    ):
         return TraceStatus.DEGRADED, None
 
     if paused:
@@ -1294,7 +1363,10 @@ class BizCareOrchestrator:
                     nodes = self._node_log.pop(run_id, [])
 
                     paused = self._is_paused(config)
-                    details = state.get("details") or {}
+                    details = dict(state.get("details") or {})
+                    uc01_summary = run_inputs.get("uc01_summary")
+                    if isinstance(uc01_summary, dict) and "uc01" not in details:
+                        details["uc01"] = uc01_summary
                     reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
                     intent_dict = dict(state.get("intent") or {})
                     intent_dict["entities"] = {k: v for k, v in (intent_dict.get("entities") or {}).items() if v}
@@ -1327,6 +1399,8 @@ class BizCareOrchestrator:
                         "status": trace_status.value,
                         "review_status": review_status,
                     }
+                    if isinstance(details.get("uc01"), dict):
+                        final_meta_extra["uc01"] = details["uc01"]
                     if masked_error is not None:
                         final_meta_extra["error"] = masked_error
                     update_langfuse_observation(
@@ -1346,13 +1420,14 @@ class BizCareOrchestrator:
                 self._part_callbacks.pop(run_id, None)
                 self._inputs.pop(run_id, None)
                 self._node_log.pop(run_id, None)
+            state_for_trace = {**state, "details": details} if details is not state.get("details") else state
             self._write_trace(
                 workflow_trace(
                     self.workspace_id,
                     session_id,
                     run_id,
                     message,
-                    state,
+                    state_for_trace,
                     paused=paused,
                     reply=reply,
                     latency_ms=round((time.perf_counter() - started) * 1000),
@@ -1554,7 +1629,10 @@ class BizCareOrchestrator:
                     nodes = self._node_log.pop(run_id, [])
 
                     paused = await self._ais_paused(config)
-                    details = state.get("details") or {}
+                    details = dict(state.get("details") or {})
+                    uc01_summary = run_inputs.get("uc01_summary")
+                    if isinstance(uc01_summary, dict) and "uc01" not in details:
+                        details["uc01"] = uc01_summary
                     reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
                     intent_dict = dict(state.get("intent") or {})
                     intent_dict["entities"] = {k: v for k, v in (intent_dict.get("entities") or {}).items() if v}
@@ -1587,6 +1665,8 @@ class BizCareOrchestrator:
                         "status": trace_status.value,
                         "review_status": review_status,
                     }
+                    if isinstance(details.get("uc01"), dict):
+                        final_meta_extra["uc01"] = details["uc01"]
                     if masked_error is not None:
                         final_meta_extra["error"] = masked_error
                     update_langfuse_observation(
@@ -1606,13 +1686,14 @@ class BizCareOrchestrator:
                 self._part_callbacks.pop(run_id, None)
                 self._inputs.pop(run_id, None)
                 self._node_log.pop(run_id, None)
+            state_for_trace = {**state, "details": details} if details is not state.get("details") else state
             self._write_trace(
                 workflow_trace(
                     self.workspace_id,
                     session_id,
                     run_id,
                     message,
-                    state,
+                    state_for_trace,
                     paused=paused,
                     reply=reply,
                     latency_ms=round((time.perf_counter() - started) * 1000),
@@ -1900,13 +1981,18 @@ class BizCareOrchestrator:
         if result is not None:
             result = {**result, "route": out.get("route", result.get("route"))}
         # Keep non-serializable TenantProfile + invalid_fields + UC-01 trace out of checkpoint TurnState.
+        uc01_summary = _summarize_uc01_output(out)
         inp["profile"] = out.get("profile")
         inp["invalid_fields"] = list(out.get("invalid_fields") or [])
         inp["uc01_trace"] = list(out.get("trace") or [])
+        inp["uc01_summary"] = uc01_summary
+        details = dict(state.get("details") or {})
+        details["uc01"] = uc01_summary
         return {
             "intent": result,
             "plan": list(out.get("plan") or []),
             "uc01_reply": out.get("response"),
+            "details": details,
         }
 
     def _can_fast_path(self, state: TurnState) -> bool:
@@ -2197,7 +2283,7 @@ class BizCareOrchestrator:
         self._input(state).setdefault("routing", []).append({"after": after, "route": route, "reason": reason})
 
     def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
-        details: dict[str, Any] = {}
+        details = dict(state.get("details") or {})
         reply = state["uc01_reply"] or ""
         self._mark_pending_confirmation(state, details)
         self._remember_turn(state, reply)
