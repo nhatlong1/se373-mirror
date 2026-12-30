@@ -761,3 +761,127 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
     assert all(r["level"] == "DEBUG" for r in debug_records)
     assert "GET /health -> 200" in debug_records[0]["message"]
     assert "GET /health/ready -> 200" in debug_records[1]["message"]
+
+
+# ---------------------------------------------------------------------------
+# Requirement 9: TextFormatter extra field rendering & PII fail-closed safety
+# ---------------------------------------------------------------------------
+
+
+def test_text_formatter_renders_extra_fields_deterministically_on_one_line(restore_logging):
+    """TextFormatter renders every non-standard extra key emitted by JsonFormatter in sorted single-line form."""
+    extra_payload = {
+        "zebra": "ok",
+        "alpha": {"b": 2, "a": "line1\nline2"},
+        "items": [1, "two\nthree"],
+        "multiline": "first\nsecond\r\nthird",
+        "count": 0,
+        "enabled": False,
+        "empty": "",
+        "nothing": None,
+    }
+
+    # Capture JSON output to verify key parity
+    json_buf = io.StringIO()
+    with patch("sys.stdout", json_buf):
+        setup_logging(level="INFO", log_format="json")
+        req_tok = request_id_var.set("req-extra-1")
+        ws_tok = workspace_id_var.set("ws-extra")
+        try:
+            logging.getLogger("bizcare.test.extra").info("structured event", extra=extra_payload)
+        finally:
+            workspace_id_var.reset(ws_tok)
+            request_id_var.reset(req_tok)
+    json_record = json.loads(json_buf.getvalue().strip())
+
+    # Capture Text output for the same event
+    text_buf = io.StringIO()
+    with patch("sys.stdout", text_buf):
+        setup_logging(level="INFO", log_format="text")
+        req_tok = request_id_var.set("req-extra-1")
+        ws_tok = workspace_id_var.set("ws-extra")
+        try:
+            logging.getLogger("bizcare.test.extra").info("structured event", extra=extra_payload)
+        finally:
+            workspace_id_var.reset(ws_tok)
+            request_id_var.reset(req_tok)
+
+    text_lines = [line for line in text_buf.getvalue().splitlines() if line.strip()]
+    assert len(text_lines) == 1
+    line = text_lines[0]
+
+    # Correlation IDs appear before extra fields
+    assert "[request_id=req-extra-1 workspace_id=ws-extra]" in line
+    assert " - structured event | " in line
+    _, extra_part = line.split(" - structured event | ", 1)
+
+    # Every non-standard key emitted by JsonFormatter is rendered in deterministic sorted order
+    for key in extra_payload:
+        assert key in json_record
+        assert f"{key}=" in extra_part
+
+    expected_order = sorted(extra_payload.keys())
+    positions = [extra_part.index(f"{k}=") for k in expected_order]
+    assert positions == sorted(positions)
+
+    # Nested mappings, lists, and multi-line strings are safely serialized on one line
+    assert 'alpha={"a":"line1\\nline2","b":2}' in extra_part
+    assert 'items=[1,"two\\nthree"]' in extra_part
+    assert 'multiline="first\\nsecond\\r\\nthird"' in extra_part
+    assert "count=0" in extra_part
+    assert "enabled=False" in extra_part
+    assert 'empty=""' in extra_part
+    assert "nothing=None" in extra_part
+    assert "zebra=ok" in extra_part
+
+
+def test_text_formatter_redacts_pii_in_extra_fields_and_omits_on_fail_closed(restore_logging):
+    """PiiRedactionFilter redacts PII in extra fields before TextFormatter formats them, and strips them on failure."""
+    # 1. Normal redaction path
+    buf = io.StringIO()
+    with (
+        patch("sys.stdout", buf),
+        patch("utils.pii_mask._get_client", side_effect=AssertionError("remote PII-Tracer must never be called")),
+        patch("utils.pii_mask.mask_text", side_effect=AssertionError("remote mask_text must never be called")),
+    ):
+        setup_logging(level="INFO", log_format="text")
+        logging.getLogger("bizcare.test.text.pii").info(
+            "processing customer",
+            extra={
+                "email": "bob@company.vn",
+                "phone": "0912345678",
+                "details": {"cccd": "079201012345", "note": "Contact alice@example.com"},
+            },
+        )
+
+    raw_output = buf.getvalue()
+    for forbidden in ("bob@company.vn", "0912345678", "079201012345", "alice@example.com"):
+        assert forbidden not in raw_output
+    assert f"email={REDACTED_EMAIL}" in raw_output
+    assert f"phone={REDACTED_PHONE}" in raw_output
+    assert REDACTED_CCCD in raw_output
+
+    # 2. Fail-closed path: PiiRedactionFilter raises -> extra fields must be stripped and omitted
+    fail_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with (
+        patch("sys.stdout", fail_buf),
+        patch("sys.stderr", err_buf),
+        patch("security.hook.mask_for_log", side_effect=RuntimeError("masker failure")),
+    ):
+        setup_logging(level="INFO", log_format="text")
+        logging.getLogger("bizcare.test.text.failclosed").error(
+            "raw secret message alice@example.com",
+            extra={"secret_email": "bob@company.vn", "customer_phone": "0912345678"},
+        )
+
+    fail_output = fail_buf.getvalue()
+    assert "[REDACTED: pii redaction error (RuntimeError)]" in fail_output
+    for forbidden in (
+        "alice@example.com",
+        "bob@company.vn",
+        "0912345678",
+        "secret_email=",
+        "customer_phone=",
+    ):
+        assert forbidden not in fail_output

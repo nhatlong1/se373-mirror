@@ -3366,3 +3366,49 @@ def test_uc03_standalone_pre_loop_and_post_loop_exceptions_mark_root_obs_and_jso
     assert "pre-loop inbound failure" in str(records["run-uc03-pre-err"].get("error", ""))
     assert records["run-uc03-post-err"]["status"] == "error"
     assert "post-loop save failure" in str(records["run-uc03-post-err"].get("error", ""))
+
+
+def test_load_langfuse_config_logs_fallback_and_terminal_config_errors(caplog: pytest.LogCaptureFixture):
+    """_load_langfuse_config logs workspace fallback warning and terminal error with workspace_id."""
+    import logging
+
+    from core.config import ConfigError
+    from services import trace_explorer
+
+    fallback_cfg = load_agent_config()
+
+    # 1. Workspace config fails, default fallback succeeds -> warning logged with workspace_id
+    def _fail_workspace_only(workspace_id: str | None = None):
+        if workspace_id is not None:
+            raise ConfigError("missing workspace yaml")
+        return fallback_cfg
+
+    with (
+        caplog.at_level(logging.WARNING, logger="services.trace_explorer"),
+        patch.object(trace_explorer, "load_agent_config", side_effect=_fail_workspace_only),
+    ):
+        caplog.clear()
+        result = trace_explorer._load_langfuse_config("ws-broken")
+
+    assert result is fallback_cfg
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+    assert "ws-broken" in caplog.records[0].getMessage()
+    assert getattr(caplog.records[0], "workspace_id", None) == "ws-broken"
+
+    # 2. Both workspace and default config fail -> warning + terminal error logged with workspace_id
+    with (
+        caplog.at_level(logging.WARNING, logger="services.trace_explorer"),
+        patch.object(trace_explorer, "load_agent_config", side_effect=ConfigError("broken config")),
+    ):
+        caplog.clear()
+        result = trace_explorer._load_langfuse_config("ws-terminal")
+
+    assert result is None
+    warn_recs = [r for r in caplog.records if r.levelno == logging.WARNING]
+    err_recs = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(warn_recs) == 1
+    assert len(err_recs) == 1
+    assert "ws-terminal" in warn_recs[0].getMessage()
+    assert "ws-terminal" in err_recs[0].getMessage()
+    assert getattr(err_recs[0], "workspace_id", None) == "ws-terminal"

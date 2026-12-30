@@ -6,6 +6,7 @@ verbatim quote matching/repair, and numerical grounding verification for RAG con
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 from typing import Any
@@ -19,6 +20,8 @@ from services.knowledge.schemas import (
     RetrievedChunk,
 )
 from utils.text import NUM, nfc, norm_num, numbers, squash, words
+
+logger = logging.getLogger(__name__)
 
 CITE_MARK = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
 _DATE = re.compile(
@@ -281,12 +284,29 @@ def check_citations(
     for c in draft.citations:
         if c.source not in by_num:
             errors.append(f"nguồn [{c.source}] không tồn tại")
+            logger.warning(
+                "Citation rejected: referenced source does not exist",
+                extra={
+                    "reason": "missing_source",
+                    "source": c.source,
+                    "available_sources": sorted(by_num.keys()),
+                },
+            )
             continue
         hit, clean = by_num[c.source]
         meta = hit.chunk_metadata
         quote = match_quote(c.quote, clean) or repair_quote(c.quote, answer, clean)
         if quote is None:
             errors.append(f"trích dẫn nguồn [{c.source}] không phải nguyên văn")
+            logger.warning(
+                "Citation rejected: quote could not be verified verbatim against source chunk",
+                extra={
+                    "reason": "unverified_quote",
+                    "source": c.source,
+                    "doc_id": meta.doc_id,
+                    "chunk_index": meta.chunk_index,
+                },
+            )
             continue
         key = (meta.doc_id, quote)
         if key in seen:
@@ -306,6 +326,10 @@ def check_citations(
         )
     if not cites and not errors:
         errors.append("không có trích dẫn nào")
+        logger.warning(
+            "Citation verification failed: draft contains no valid citations",
+            extra={"reason": "no_citations", "available_source_count": len(by_num)},
+        )
     return cites, texts, errors
 
 
@@ -332,6 +356,14 @@ def verify_draft(
     bad_numbers = unsupported_numbers(answer, cited_texts, question, current_date=current_date)
     if bad_numbers:
         errors.append(f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}")
+        logger.warning(
+            "Draft verification found unsupported numbers",
+            extra={
+                "reason": "unsupported_numbers",
+                "unsupported_number_count": len(bad_numbers),
+                "accepted_citation_count": len(cites),
+            },
+        )
     return CitationVerificationResult(
         is_valid=bool(cites and not bad_numbers and not errors),
         answer=answer,
