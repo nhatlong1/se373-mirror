@@ -57,6 +57,21 @@ class MessengerQueueStatus(BaseSchema):
     failed: int = Field(default=0, ge=0, description="Total jobs that raised an unhandled execution error.")
 
 
+class TraceWriterStatus(BaseSchema):
+    """Sanitized runtime counter snapshot for the managed local trace writer."""
+
+    submitted: int = Field(default=0, ge=0, description="Total trace write tasks submitted.")
+    completed: int = Field(default=0, ge=0, description="Total trace write tasks completed successfully.")
+    failed: int = Field(default=0, ge=0, description="Total trace write tasks that failed with an error.")
+    dropped: int = Field(default=0, ge=0, description="Total trace write tasks dropped before execution.")
+    pending: int = Field(default=0, ge=0, description="Current queued or in-flight trace write tasks.")
+    sync_mode: bool = Field(default=False, description="Whether synchronous trace writing mode is active.")
+    last_error: str | None = Field(
+        default=None,
+        description="Sanitized summary of the most recent trace write error (category and exception type only).",
+    )
+
+
 class DependencyHealth(BaseSchema):
     """Sanitized health probe result for a single dependency (never contains secrets, URLs, PII, or stack traces)."""
 
@@ -98,6 +113,10 @@ class ReadinessResponse(BaseSchema):
     messenger_queue: MessengerQueueStatus | None = Field(
         default=None,
         description="Sanitized runtime counter snapshot for the Messenger job queue.",
+    )
+    trace_writer: TraceWriterStatus | None = Field(
+        default=None,
+        description="Sanitized runtime counter snapshot for the managed local trace writer.",
     )
     dependencies: dict[str, DependencyHealth] = Field(
         default_factory=dict,
