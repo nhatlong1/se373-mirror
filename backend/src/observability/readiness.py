@@ -391,6 +391,37 @@ def _probe_sqlite(*, timeout: float) -> None:
         _check_single_sqlite_path(db_path, timeout=timeout)
 
 
+def _probe_local_trace_store(timeout: float) -> None:
+    """Verify trace root write access and existing workspace trace_index.db files without creating folders."""
+    from observability.storage import get_trace_root
+    from observability.trace_index import INDEX_FILE
+
+    trace_root = get_trace_root()
+    if not trace_root.exists():
+        ancestor = trace_root.resolve(strict=False).parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if not ancestor.exists():
+            raise FileNotFoundError(f"Trace root ancestor directory missing for {trace_root.name}")
+        if not ancestor.is_dir():
+            raise NotADirectoryError(f"Trace root ancestor is not a directory for {trace_root.name}")
+        if not os.access(ancestor, os.W_OK | os.X_OK):
+            raise PermissionError(f"Trace root ancestor directory not writable for {trace_root.name}")
+        return
+
+    if not trace_root.is_dir():
+        raise NotADirectoryError(f"Trace root is not a directory: {trace_root.name}")
+    if not os.access(trace_root, os.R_OK | os.W_OK | os.X_OK):
+        raise PermissionError(f"Trace root directory not readable/writable: {trace_root.name}")
+
+    for entry in sorted(trace_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        db_path = entry / INDEX_FILE
+        if db_path.exists():
+            _check_single_sqlite_path(str(db_path), timeout=timeout)
+
+
 def _probe_valkey(valkey_url: str, *, timeout: float) -> None:
     """Verify configured Valkey connectivity via PING within ``timeout`` seconds."""
     client = valkey.Valkey.from_url(
@@ -433,6 +464,12 @@ def build_default_readiness_registry(
         "sqlite",
         lambda: _probe_sqlite(timeout=timeout),
         critical=True,
+        timeout_seconds=timeout,
+    )
+    registry.register(
+        "local_trace_store",
+        lambda: _probe_local_trace_store(timeout=timeout),
+        critical=False,
         timeout_seconds=timeout,
     )
     valkey_url = (settings.valkey_url or "").strip()

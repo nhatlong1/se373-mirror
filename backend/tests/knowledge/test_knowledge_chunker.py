@@ -372,3 +372,27 @@ def test_chunker_soft_ceiling_default_and_metadata_decoupling():
 
     _, valid_meta = extract_and_strip_frontmatter("---\ntitle: Chinh Sach\n---\n# Body")
     assert valid_meta.get("title") == "Chinh Sach"
+
+
+def test_chunk_tabular_csv_logs_empty_and_header_only_inputs(caplog):
+    """chunk_tabular_csv emits warning logs when given empty or header-only CSV inputs."""
+    import logging
+
+    chunker = StructureAwareChunker()
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.chunker"):
+        caplog.clear()
+        assert chunker.chunk_tabular_csv("", section_name="EmptySheet") == []
+        assert chunker.chunk_tabular_csv("   \n  ", section_name="BlankSheet") == []
+        assert chunker.chunk_tabular_csv("sku,name,price\n", section_name="HeaderOnlySheet") == []
+
+    assert len(caplog.records) == 3
+    assert all(r.levelno == logging.WARNING for r in caplog.records)
+    assert getattr(caplog.records[0], "reason", None) == "empty_csv"
+    assert getattr(caplog.records[0], "section_name", None) == "EmptySheet"
+    assert getattr(caplog.records[1], "reason", None) == "empty_csv"
+    assert getattr(caplog.records[1], "section_name", None) == "BlankSheet"
+    assert getattr(caplog.records[2], "reason", None) == "header_only_csv"
+    assert getattr(caplog.records[2], "section_name", None) == "HeaderOnlySheet"
+    assert getattr(caplog.records[2], "row_count", None) == 1
+    assert "sku,name,price" not in caplog.records[2].getMessage()

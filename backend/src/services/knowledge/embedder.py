@@ -89,30 +89,31 @@ def _build_embedding_lf_metadata(
 def _compute_embedding_telemetry(
     model_name: str,
     usage: dict[str, int] | None,
-) -> tuple[int | None, int | None, float | None, bool, dict[str, int] | None]:
-    """Extract embedding token counts, estimated cost, unpriced flag, and Langfuse usage_details.
+) -> tuple[int | None, int | None, float | None, bool, dict[str, int] | None, dict[str, float] | None]:
+    """Extract embedding token counts, estimated cost, unpriced flag, usage_details, and cost_details.
 
     Always fails open so telemetry or pricing errors never block indexing or retrieval.
     """
     if not usage:
-        return None, None, None, False, None
+        return None, None, None, False, None, None
     try:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         total_tokens = int(usage.get("total_tokens") or prompt_tokens)
         if prompt_tokens == 0 and total_tokens > 0:
             prompt_tokens = total_tokens
         if prompt_tokens <= 0 and total_tokens <= 0:
-            return None, None, None, False, None
+            return None, None, None, False, None, None
         calc = calculate_cost_details(
             model_name=model_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=0,
         )
         usage_details = {"input": prompt_tokens, "total": total_tokens}
-        return prompt_tokens, total_tokens, calc.cost_usd, calc.unpriced_model, usage_details
+        cost_details = {"input": calc.cost_usd, "total": calc.cost_usd} if calc.is_priced else None
+        return prompt_tokens, total_tokens, calc.cost_usd, calc.unpriced_model, usage_details, cost_details
     except Exception:  # embedding telemetry must always fail open
         logger.debug("Failed to compute embedding token/cost telemetry for model=%s", model_name, exc_info=True)
-        return None, None, None, False, None
+        return None, None, None, False, None, None
 
 
 def _emit_embedding_trace(
@@ -153,6 +154,11 @@ def _emit_embedding_trace(
             if (prompt_tokens is not None or total_tokens is not None)
             else None
         )
+        cost_details = (
+            {"input": float(estimated_cost_usd), "total": float(estimated_cost_usd)}
+            if (estimated_cost_usd is not None and not unpriced_model and usage_details is not None)
+            else None
+        )
         with langfuse_observation(
             f"kb.embedding.{operation}",
             as_type="embedding",
@@ -166,6 +172,7 @@ def _emit_embedding_trace(
                 output={"status": status, "batch_size": batch_size},
                 metadata=lf_meta,
                 usage_details=usage_details,
+                cost_details=cost_details,
                 level="ERROR" if status == "error" or error is not None else None,
                 status_message=str(error) if error is not None else None,
             )
@@ -293,7 +300,7 @@ def _trace_embedding_call(
             return
         ctx.elapsed = time.perf_counter() - t0
         elapsed_ms = ctx.elapsed * 1000.0
-        prompt_tokens, total_tokens, cost_usd, is_unpriced, usage_details = _compute_embedding_telemetry(
+        prompt_tokens, total_tokens, cost_usd, is_unpriced, usage_details, cost_details = _compute_embedding_telemetry(
             model_name,
             ctx.usage,
         )
@@ -313,6 +320,7 @@ def _trace_embedding_call(
                 unpriced_model=is_unpriced,
             ),
             usage_details=usage_details,
+            cost_details=cost_details,
         )
         _emit_embedding_trace(
             trace_callback,

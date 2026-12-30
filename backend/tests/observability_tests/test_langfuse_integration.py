@@ -967,34 +967,167 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     ]
     assert all(obs["as_type"] == "embedding" for obs in embedding_observations)
 
-    # Raw chunk body must not appear in Langfuse embedding span attributes; usage_details and cost are recorded
+    # Raw chunk body must not appear in Langfuse embedding span attributes; usage_details and cost_details are recorded
     dense_batch_obs = embedding_observations[0]
     assert "Chunk body secret" not in str(dense_batch_obs)
     assert dense_batch_obs["model"] == "text-embedding-3-small"
     assert dense_batch_obs["metadata"]["batch_size"] == 2
     assert dense_batch_obs["metadata"]["status"] == "success"
     assert dense_batch_obs["usage_details"] == {"input": 200, "total": 200}
+    assert dense_batch_obs["cost_details"] == {"input": pytest.approx(0.000004), "total": pytest.approx(0.000004)}
     assert dense_batch_obs["metadata"]["prompt_tokens"] == 200
     assert dense_batch_obs["metadata"]["total_tokens"] == 200
     assert dense_batch_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.000004)
     assert not dense_batch_obs["metadata"].get("unpriced_model")
 
+    dense_query_obs = embedding_observations[1]
+    assert dense_query_obs["usage_details"] == {"input": 50, "total": 50}
+    assert dense_query_obs["cost_details"] == {"input": pytest.approx(0.000001), "total": pytest.approx(0.000001)}
+
     sparse_batch_obs = embedding_observations[2]
     assert sparse_batch_obs["model"] == "test-bm25"
     assert sparse_batch_obs["metadata"]["batch_size"] == 2
+    assert "cost_details" not in sparse_batch_obs
 
     # Masked error in Langfuse observation
     err_obs = embedding_observations[4]
     assert err_obs["level"] == "ERROR"
+    assert "cost_details" not in err_obs
     assert "0901234567" not in (err_obs["status_message"] or "")
     assert "sk-lf-secretkey12345678" not in (err_obs["status_message"] or "")  # pragma: allowlist secret
     assert REDACTED_PHONE in (err_obs["status_message"] or "")
     assert REDACTED_SECRET in (err_obs["status_message"] or "")
 
+    direct_no_usage_obs = embedding_observations[5]
+    assert "cost_details" not in direct_no_usage_obs
+
     # Backward-compatible callable hook & local JSONL handler both received events
     assert [ev["operation"] for ev in callable_events] == ["embed_query", "embed_sparse_query", "embed_query"]
     assert any(ev.get("operation") == "embed_texts" for ev in local_handler.embedding_calls)
     assert any(ev.get("operation") == "embed_sparse_texts" for ev in local_handler.embedding_calls)
+
+
+def test_embedder_cost_details_for_overrides_unpriced_direct_and_fail_open(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.langfuse_client import get_langfuse_status, langfuse_observation, reset_langfuse_client
+    from services.knowledge.embedder import KnowledgeEmbedder, _emit_embedding_trace
+
+    _enable_langfuse_env(monkeypatch)
+    monkeypatch.setenv("MODEL_PRICING_OVERRIDES", '{"custom-embed-v1": [0.5, 0.0]}')
+    lf_client = _RecordingLangfuseClient()
+
+    override_embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="custom-embed-v1",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=MagicMock(),
+        use_task_prompting=False,
+    )
+    override_embedder._client = MagicMock()
+    override_embedder._client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[0.1] * 768)],
+        usage=SimpleNamespace(prompt_tokens=1000, total_tokens=1000),
+    )
+
+    unpriced_embedder = KnowledgeEmbedder(
+        endpoint_url="http://localhost:8080/v1",
+        model_name="unknown-unpriced-embed",
+        api_key="mock-key",  # pragma: allowlist secret
+        sparse_model=MagicMock(),
+        use_task_prompting=False,
+    )
+    unpriced_embedder._client = MagicMock()
+    unpriced_embedder._client.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(index=0, embedding=[0.2] * 768)],
+        usage=SimpleNamespace(prompt_tokens=1000, total_tokens=1000),
+    )
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        with langfuse_observation("test.embedder.cost_details.parent"):
+            # 1. Custom model priced via MODEL_PRICING_OVERRIDES forwards native cost_details
+            override_embedder.embed_query("pricing override query")
+
+            # 2. Unpriced model omits cost_details to avoid writing a false $0.00 override
+            unpriced_embedder.embed_query("unpriced model query")
+
+            # 3. Direct _emit_embedding_trace: priced, unpriced, and tokenless
+            _emit_embedding_trace(
+                None,
+                operation="direct_priced",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="custom-embed-v1",
+                prompt_tokens=500,
+                total_tokens=500,
+                estimated_cost_usd=0.00025,
+                unpriced_model=False,
+            )
+            _emit_embedding_trace(
+                None,
+                operation="direct_unpriced",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="unknown-unpriced-embed",
+                prompt_tokens=500,
+                total_tokens=500,
+                estimated_cost_usd=0.0,
+                unpriced_model=True,
+            )
+            _emit_embedding_trace(
+                None,
+                operation="direct_no_tokens",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="custom-embed-v1",
+                estimated_cost_usd=0.00025,
+                unpriced_model=False,
+            )
+
+    embedding_observations = [obs for obs in lf_client.observations if obs["as_type"] == "embedding"]
+    assert len(embedding_observations) == 5
+
+    override_obs = embedding_observations[0]
+    assert override_obs["model"] == "custom-embed-v1"
+    assert override_obs["usage_details"] == {"input": 1000, "total": 1000}
+    assert override_obs["cost_details"] == {"input": pytest.approx(0.0005), "total": pytest.approx(0.0005)}
+    assert override_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.0005)
+    assert not override_obs["metadata"].get("unpriced_model")
+
+    unpriced_obs = embedding_observations[1]
+    assert unpriced_obs["model"] == "unknown-unpriced-embed"
+    assert unpriced_obs["usage_details"] == {"input": 1000, "total": 1000}
+    assert "cost_details" not in unpriced_obs
+    assert unpriced_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.0)
+    assert unpriced_obs["metadata"]["unpriced_model"] is True
+
+    direct_priced_obs = embedding_observations[2]
+    assert direct_priced_obs["usage_details"] == {"input": 500, "total": 500}
+    assert direct_priced_obs["cost_details"] == {"input": pytest.approx(0.00025), "total": pytest.approx(0.00025)}
+    assert direct_priced_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.00025)
+
+    direct_unpriced_obs = embedding_observations[3]
+    assert direct_unpriced_obs["usage_details"] == {"input": 500, "total": 500}
+    assert "cost_details" not in direct_unpriced_obs
+    assert direct_unpriced_obs["metadata"]["unpriced_model"] is True
+
+    direct_no_tokens_obs = embedding_observations[4]
+    assert "usage_details" not in direct_no_tokens_obs
+    assert "cost_details" not in direct_no_tokens_obs
+
+    # 4. Fail-open when observation.update() fails with cost_details
+    reset_langfuse_client()
+    failing_lf_client = _RecordingLangfuseClient(fail_on_update=True)
+    with patch("langfuse.Langfuse", return_value=failing_lf_client):
+        with langfuse_observation("test.embedder.cost_details.fail_open_parent"):
+            vec = override_embedder.embed_query("fail-open query")
+    assert len(vec) == 768
+    status = get_langfuse_status()
+    assert status["error_count"] >= 1
+    assert "observation_update" in (status["last_error"] or "")
 
 
 def test_retriever_emits_nested_langfuse_spans_for_query_and_read_chunks(
@@ -3553,3 +3686,49 @@ def test_external_io_wrappers_skip_langfuse_observation_without_active_trace(
         "business_api.GET",
     ]
     assert all(o["trace_id"] == parent["trace_id"] for o in lf_client.observations)
+
+
+def test_load_langfuse_config_logs_fallback_and_terminal_config_errors(caplog: pytest.LogCaptureFixture):
+    """_load_langfuse_config logs workspace fallback warning and terminal error with workspace_id."""
+    import logging
+
+    from core.config import ConfigError
+    from services import trace_explorer
+
+    fallback_cfg = load_agent_config()
+
+    # 1. Workspace config fails, default fallback succeeds -> warning logged with workspace_id
+    def _fail_workspace_only(workspace_id: str | None = None):
+        if workspace_id is not None:
+            raise ConfigError("missing workspace yaml")
+        return fallback_cfg
+
+    with (
+        caplog.at_level(logging.WARNING, logger="services.trace_explorer"),
+        patch.object(trace_explorer, "load_agent_config", side_effect=_fail_workspace_only),
+    ):
+        caplog.clear()
+        result = trace_explorer._load_langfuse_config("ws-broken")
+
+    assert result is fallback_cfg
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+    assert "ws-broken" in caplog.records[0].getMessage()
+    assert getattr(caplog.records[0], "workspace_id", None) == "ws-broken"
+
+    # 2. Both workspace and default config fail -> warning + terminal error logged with workspace_id
+    with (
+        caplog.at_level(logging.WARNING, logger="services.trace_explorer"),
+        patch.object(trace_explorer, "load_agent_config", side_effect=ConfigError("broken config")),
+    ):
+        caplog.clear()
+        result = trace_explorer._load_langfuse_config("ws-terminal")
+
+    assert result is None
+    warn_recs = [r for r in caplog.records if r.levelno == logging.WARNING]
+    err_recs = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(warn_recs) == 1
+    assert len(err_recs) == 1
+    assert "ws-terminal" in warn_recs[0].getMessage()
+    assert "ws-terminal" in err_recs[0].getMessage()
+    assert getattr(err_recs[0], "workspace_id", None) == "ws-terminal"

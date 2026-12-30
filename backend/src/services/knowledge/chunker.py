@@ -10,12 +10,15 @@ Implements structural splitting rules:
 
 import csv
 import io
+import logging
 
 import mistletoe
 from mistletoe.block_token import Heading, SetextHeading
 from mistletoe.token import Token
 
 from services.knowledge.schemas import RawChunk
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_text(node) -> str:
@@ -230,12 +233,24 @@ class StructureAwareChunker:
             List of RawChunk objects, each embedding the header row.
         """
         if not csv_text or not csv_text.strip():
+            logger.warning(
+                "Skipping tabular CSV chunking: input is empty",
+                extra={"section_name": section_name, "reason": "empty_csv"},
+            )
             return []
 
         reader = list(csv.reader(io.StringIO(csv_text)))
         while reader and not any(cell.strip() for cell in reader[0]):
             reader.pop(0)
         if not reader or len(reader) < 2:
+            logger.warning(
+                "Skipping tabular CSV chunking: input has no data rows",
+                extra={
+                    "section_name": section_name,
+                    "reason": "header_only_csv" if len(reader) == 1 else "empty_csv",
+                    "row_count": len(reader),
+                },
+            )
             return []
 
         header = reader[0]
