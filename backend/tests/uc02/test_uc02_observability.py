@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from langchain_core.messages import AIMessage
 from opentelemetry import context as otel_context
+from opentelemetry import trace as otel_trace
 
 from agents.uc02_faq.agent import (
     _CATALOG_CACHE,
@@ -43,16 +45,36 @@ if TYPE_CHECKING:
 WS = "moc-mien-florist"
 
 
+class _FakeOtelSpan(otel_trace.NonRecordingSpan):
+    """Minimal OTel Span stub accepted by ``opentelemetry.trace.get_current_span``."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(otel_trace.INVALID_SPAN_CONTEXT)
+        self.name = name
+
+
 class _FakeLangfuseObservation:
-    """In-memory Langfuse observation recording start and update payloads."""
+    """In-memory Langfuse observation recording start, update, and end-timestamp payloads."""
 
     def __init__(self, start_kwargs: dict[str, Any]) -> None:
         self.start_kwargs = dict(start_kwargs)
         self.updates: list[dict[str, Any]] = []
+        self.start_time_ns: int = time.time_ns()
+        self.end_time_ns: int | None = None
         self.exited = False
+        self._otel_span = _FakeOtelSpan(str(start_kwargs.get("name") or ""))
 
     def update(self, **kwargs: Any) -> None:
         self.updates.append(dict(kwargs))
+
+    def end(self, *, end_time: int | None = None) -> None:
+        self.end_time_ns = end_time if end_time is not None else time.time_ns()
+        self.exited = True
+
+    @property
+    def duration_ms(self) -> float:
+        assert self.end_time_ns is not None
+        return (self.end_time_ns - self.start_time_ns) / 1_000_000
 
     @property
     def last_update(self) -> dict[str, Any]:
@@ -65,6 +87,11 @@ class _FakeLangfuseClient:
     def __init__(self) -> None:
         self.observations: list[_FakeLangfuseObservation] = []
 
+    def start_observation(self, **kwargs: Any) -> _FakeLangfuseObservation:
+        obs = _FakeLangfuseObservation(kwargs)
+        self.observations.append(obs)
+        return obs
+
     def start_as_current_observation(self, **kwargs: Any) -> Any:
         obs = _FakeLangfuseObservation(kwargs)
         self.observations.append(obs)
@@ -74,7 +101,7 @@ class _FakeLangfuseClient:
             try:
                 yield obs
             finally:
-                obs.exited = True
+                obs.end()
 
         return _cm()
 
@@ -722,12 +749,22 @@ class _NestedFakeLangfuseClient(_FakeLangfuseClient):
         self.parent_by_obs: dict[int, str | None] = {}
 
     def current_name(self) -> str | None:
-        return self._active_var.get()
+        active = self._active_var.get()
+        if active is not None:
+            return active
+        otel_name = getattr(otel_trace.get_current_span(), "name", None)
+        return str(otel_name) if isinstance(otel_name, str) and otel_name else None
+
+    def start_observation(self, **kwargs: Any) -> _FakeLangfuseObservation:
+        obs = _FakeLangfuseObservation(kwargs)
+        self.observations.append(obs)
+        self.parent_by_obs[id(obs)] = self.current_name()
+        return obs
 
     def start_as_current_observation(self, **kwargs: Any) -> Any:
         obs = _FakeLangfuseObservation(kwargs)
         self.observations.append(obs)
-        self.parent_by_obs[id(obs)] = self._active_var.get()
+        self.parent_by_obs[id(obs)] = self.current_name()
 
         @contextmanager
         def _cm():
@@ -736,7 +773,7 @@ class _NestedFakeLangfuseClient(_FakeLangfuseClient):
                 yield obs
             finally:
                 self._active_var.reset(token)
-                obs.exited = True
+                obs.end()
 
         return _cm()
 
@@ -967,12 +1004,17 @@ async def test_uc02_parallel_fast_tool_latency_excludes_slow_sibling(
     tool_obs_by_name = {
         o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
     }
-    slow_update = tool_obs_by_name["uc02.tool.search_kb"].last_update
-    fast_update = tool_obs_by_name["uc02.tool.read_chunks"].last_update
+    slow_obs = tool_obs_by_name["uc02.tool.search_kb"]
+    fast_obs = tool_obs_by_name["uc02.tool.read_chunks"]
+    slow_update = slow_obs.last_update
+    fast_update = fast_obs.last_update
     slow_lf_ms = slow_update["metadata"]["latency_ms"]
     fast_lf_ms = fast_update["metadata"]["latency_ms"]
     assert slow_lf_ms == slow_local_ms
     assert fast_lf_ms == fast_local_ms
+    assert slow_obs.duration_ms >= 100.0
+    assert fast_obs.duration_ms < 80.0
+    assert fast_obs.duration_ms < slow_obs.duration_ms * 0.5
     assert slow_update["output"] == outcomes[0][2].observation
     assert fast_update["output"] == outcomes[1][2].observation
     assert slow_update["metadata"]["added_count"] == 1
@@ -1046,8 +1088,10 @@ async def test_uc02_parallel_ordered_pool_commit_records_duplicate_counts_determ
     tool_obs_by_name = {
         o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
     }
-    search_update = tool_obs_by_name["uc02.tool.search_kb"].last_update
-    read_update = tool_obs_by_name["uc02.tool.read_chunks"].last_update
+    search_obs = tool_obs_by_name["uc02.tool.search_kb"]
+    read_obs = tool_obs_by_name["uc02.tool.read_chunks"]
+    search_update = search_obs.last_update
+    read_update = read_obs.last_update
 
     # Item 0 (search_kb) committed first -> added=1, duplicate=0
     assert search_update["output"] == outcomes[0][2].observation
@@ -1059,6 +1103,195 @@ async def test_uc02_parallel_ordered_pool_commit_records_duplicate_counts_determ
     assert read_update["metadata"]["added_count"] == 0
     assert read_update["metadata"]["duplicate_count"] == 1
     assert read_update["metadata"]["latency_ms"] < search_update["metadata"]["latency_ms"] * 0.5
+    assert search_obs.duration_ms >= 90.0
+    assert read_obs.duration_ms < 60.0
+    assert read_obs.duration_ms < search_obs.duration_ms * 0.5
+
+
+@pytest.mark.asyncio
+async def test_uc02_semaphore_contention_excludes_queue_wait_and_avoids_deadlock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Under Semaphore(1), queued tool spans open after acquiring the slot and release it before commit wait."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    shared_hit = _make_hit("01-policy.md", 0, "Giao hàng nội thành trong 2 giờ.", title="Chính sách")
+
+    class _ContendedRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+            await asyncio.sleep(0.12)
+            return KnowledgeQueryResult(
+                workspace_id=workspace_id,
+                status=QueryStatus.RETRIEVED,
+                relevance_threshold=0.05,
+                chunks=[shared_hit],
+            )
+
+        async def aread_chunks(
+            self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10, **kwargs: Any
+        ) -> ChunkReadResult:
+            await asyncio.sleep(0.005)
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=1,
+                chunks=[shared_hit],
+            )
+
+    handler = HelpdeskTraceCallbackHandler(
+        workspace_id=WS,
+        conversation_id="conv-sem-contention",
+        base_dir=str(tmp_path),
+        async_save=False,
+    )
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_ContendedRetriever())
+    pool = _EvidencePool()
+    segment = [
+        (0, {"id": "slow", "name": "search_kb", "args": {"query": "giao hàng"}}),
+        (1, {"id": "fast", "name": "read_chunks", "args": {"doc_id": "01-policy.md", "start_chunk": 0, "limit": 1}}),
+    ]
+
+    outcomes = await asyncio.wait_for(
+        agent._aexecute_read_segment(
+            segment,
+            pool,
+            step=0,
+            enabled_tools=("search_kb", "read_chunks"),
+            trace_callback=handler,
+            semaphore=asyncio.Semaphore(1),
+        ),
+        timeout=2.0,
+    )
+
+    assert [name for _, name, _ in outcomes] == ["search_kb", "read_chunks"]
+    tool_obs_by_name = {
+        o.start_kwargs["name"]: o for o in fake_lf.observations if o.start_kwargs.get("as_type") == "tool"
+    }
+    search_obs = tool_obs_by_name["uc02.tool.search_kb"]
+    read_obs = tool_obs_by_name["uc02.tool.read_chunks"]
+
+    assert search_obs.exited is True
+    assert read_obs.exited is True
+    # read_chunks queued behind search_kb on Semaphore(1), so its span opened after search_kb finished I/O
+    assert read_obs.start_time_ns >= (search_obs.end_time_ns or 0) - 5_000_000
+    assert search_obs.duration_ms >= 90.0
+    assert read_obs.duration_ms < 60.0
+    assert read_obs.duration_ms < search_obs.duration_ms * 0.5
+    # Deterministic pool commit counts still recorded on the spans
+    assert search_obs.last_update["metadata"]["added_count"] == 1
+    assert search_obs.last_update["metadata"]["duplicate_count"] == 0
+    assert read_obs.last_update["metadata"]["added_count"] == 0
+    assert read_obs.last_update["metadata"]["duplicate_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_uc02_cancel_before_semaphore_skips_span_and_cancel_after_io_uses_io_end_time(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Cancellation before semaphore skips opening a span; cancellation during commit wait keeps I/O end_time."""
+    fake_lf = _FakeLangfuseClient()
+    monkeypatch.setattr("observability.langfuse_client.get_langfuse_client", lambda: fake_lf)
+
+    search_started = asyncio.Event()
+    read_finished_io = asyncio.Event()
+    release_search = asyncio.Event()
+
+    class _CancelPhaseRetriever:
+        def query(self, *args: Any, **kwargs: Any) -> KnowledgeQueryResult:
+            raise AssertionError("expected async aquery")
+
+        def read_chunks(self, *args: Any, **kwargs: Any) -> ChunkReadResult:
+            raise AssertionError("expected async aread_chunks")
+
+        async def aquery(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+            search_started.set()
+            await release_search.wait()
+            return KnowledgeQueryResult(
+                workspace_id=workspace_id,
+                status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+                relevance_threshold=0.05,
+                chunks=[],
+            )
+
+        async def aread_chunks(
+            self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10, **kwargs: Any
+        ) -> ChunkReadResult:
+            await asyncio.sleep(0.005)
+            read_finished_io.set()
+            return ChunkReadResult(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                start_chunk=start_chunk,
+                limit=limit,
+                total_chunks=0,
+                chunks=[],
+            )
+
+    agent = FaqAgent(WS, llm=_ScriptedLLM([]), retriever=_CancelPhaseRetriever())
+    pool = _EvidencePool()
+    # Case A: Semaphore(1) already held -> item 0 cancelled before acquiring semaphore -> no span opened.
+    sem_blocked = asyncio.Semaphore(1)
+    await sem_blocked.acquire()
+    task_blocked = asyncio.create_task(
+        agent._aexecute_read_segment(
+            [(0, {"id": "c0", "name": "search_kb", "args": {"query": "blocked"}})],
+            pool,
+            step=0,
+            enabled_tools=("search_kb",),
+            trace_callback=None,
+            semaphore=sem_blocked,
+        )
+    )
+    await asyncio.sleep(0.02)
+    task_blocked.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task_blocked
+    assert fake_lf.observations == []
+    sem_blocked.release()
+
+    # Case B: Item 1 finishes I/O fast (~5ms) then waits on prev_event for ~100ms before cancellation.
+    task_post_io = asyncio.create_task(
+        agent._aexecute_read_segment(
+            [
+                (0, {"id": "c1", "name": "search_kb", "args": {"query": "slow"}}),
+                (
+                    1,
+                    {
+                        "id": "c2",
+                        "name": "read_chunks",
+                        "args": {"doc_id": "01-policy.md", "start_chunk": 0, "limit": 1},
+                    },
+                ),
+            ],
+            pool,
+            step=0,
+            enabled_tools=("search_kb", "read_chunks"),
+            trace_callback=None,
+            semaphore=asyncio.Semaphore(2),
+        )
+    )
+    await asyncio.wait_for(search_started.wait(), timeout=1.0)
+    await asyncio.wait_for(read_finished_io.wait(), timeout=1.0)
+    await asyncio.sleep(0.1)
+    task_post_io.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task_post_io
+
+    read_obs = next(o for o in fake_lf.observations if o.start_kwargs.get("name") == "uc02.tool.read_chunks")
+    assert read_obs.exited is True
+    assert read_obs.last_update["level"] == "ERROR"
+    # Even though cancelled ~100ms after I/O finished, span ended with the captured I/O timestamp (~5ms)
+    assert read_obs.duration_ms < 60.0
 
 
 @pytest.mark.asyncio
