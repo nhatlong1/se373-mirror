@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any, TypedDict
@@ -24,6 +25,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from core.config import configured_workspaces, load_agent_config
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from observability.middleware import propagate_config, supports_kwarg
 from schemas.ticket import Category, Priority, TicketDraft
 from tools.ticket_rules import SUMMARY_MAX_CHARS
@@ -106,6 +108,7 @@ class UC01State(TypedDict, total=False):
     profile: TenantProfile
     safe_message: str
     guard_flagged: bool
+    guard_removed: list[str]
     cross_workspace_name: str | None
     llm: dict[str, Any]
     attempts: int
@@ -225,61 +228,166 @@ class UC01Workflow:
         )
 
     # ------------------------------------------------------------------ nodes
-    def _prepare(self, state: UC01State):
+    def _prepare(self, state: UC01State, config: RunnableConfig):
         trace = list(state["trace"])
-        try:
-            profile = self.profile_loader(state["workspace"])
-        except WorkspaceUnavailable as exc:
-            # The workspace exists but its /meta cannot be read this turn (API down, or not connected yet):
-            # keep routing with a minimal profile so FAQ/RAG (UC-02) and tickets (UC-04) still answer.
-            if state["workspace"] not in configured_workspaces():
+        workspace = state["workspace"]
+        conversation_id = state.get("conversation_id")
+        with langfuse_observation(
+            "bizcare.uc01.profile_load",
+            as_type="span",
+            input={"workspace_id": workspace, "conversation_id": conversation_id},
+            metadata={"workspace_id": workspace, "conversation_id": conversation_id},
+            trace_callback=config,
+        ) as profile_obs:
+            t0 = time.perf_counter()
+            try:
+                profile = self.profile_loader(workspace)
+            except WorkspaceUnavailable as exc:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+                # The workspace exists but its /meta cannot be read this turn (API down, or not connected yet):
+                # keep routing with a minimal profile so FAQ/RAG (UC-02) and tickets (UC-04) still answer.
+                if workspace not in configured_workspaces():
+                    logger.error(
+                        "UC-01 prepare failed (workspace unconfigured): workspace=%s conversation_id=%s error=%s",
+                        workspace,
+                        conversation_id,
+                        exc,
+                        extra={
+                            "uc01_event": "prepare_error",
+                            "conversation_id": conversation_id,
+                        },
+                    )
+                    trace_event(trace, "prepare_error", error=str(exc))
+                    update_langfuse_observation(
+                        profile_obs,
+                        output={"error": str(exc), "unconfigured_workspace": True},
+                        metadata={
+                            "workspace_id": workspace,
+                            "conversation_id": conversation_id,
+                            "fallback": False,
+                            "unconfigured_workspace": True,
+                            "latency_ms": latency_ms,
+                        },
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
+                    return {
+                        "trace": trace,
+                        "last_error": f"workspace unavailable: {exc}",
+                    }
+                logger.warning("UC-01 uses the minimal profile of %s: %s", workspace, exc)
+                trace_event(trace, "prepare_fallback", error=str(exc))
+                profile = dataclasses.replace(TenantProfile.from_meta(minimal_meta(workspace)), meta_unavailable=True)
+                update_langfuse_observation(
+                    profile_obs,
+                    output={
+                        "workspace_id": profile.workspace_id,
+                        "meta_unavailable": True,
+                        "fallback": True,
+                        "error": str(exc),
+                    },
+                    metadata={
+                        "workspace_id": workspace,
+                        "conversation_id": conversation_id,
+                        "meta_unavailable": True,
+                        "fallback": True,
+                        "latency_ms": latency_ms,
+                    },
+                    level="WARNING",
+                    status_message=str(exc),
+                )
+            except Exception as exc:  # tiệm chưa cấu hình / /meta lỗi
+                latency_ms = round((time.perf_counter() - t0) * 1000, 3)
                 logger.error(
-                    "UC-01 prepare failed (workspace unconfigured): workspace=%s conversation_id=%s error=%s",
-                    state["workspace"],
-                    state.get("conversation_id"),
+                    "UC-01 prepare failed: workspace=%s conversation_id=%s error=%s",
+                    workspace,
+                    conversation_id,
                     exc,
+                    exc_info=True,
                     extra={
                         "uc01_event": "prepare_error",
-                        "conversation_id": state.get("conversation_id"),
+                        "conversation_id": conversation_id,
                     },
                 )
                 trace_event(trace, "prepare_error", error=str(exc))
-                return {
-                    "trace": trace,
-                    "last_error": f"workspace unavailable: {exc}",
-                }
-            logger.warning("UC-01 uses the minimal profile of %s: %s", state["workspace"], exc)
-            trace_event(trace, "prepare_fallback", error=str(exc))
-            profile = dataclasses.replace(
-                TenantProfile.from_meta(minimal_meta(state["workspace"])), meta_unavailable=True
-            )
-        except Exception as exc:  # tiệm chưa cấu hình / /meta lỗi
-            logger.error(
-                "UC-01 prepare failed: workspace=%s conversation_id=%s error=%s",
-                state["workspace"],
-                state.get("conversation_id"),
-                exc,
-                exc_info=True,
-                extra={
-                    "uc01_event": "prepare_error",
-                    "conversation_id": state.get("conversation_id"),
-                },
-            )
-            trace_event(trace, "prepare_error", error=str(exc))
-            return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
+                update_langfuse_observation(
+                    profile_obs,
+                    output={"error": str(exc)},
+                    metadata={
+                        "workspace_id": workspace,
+                        "conversation_id": conversation_id,
+                        "fallback": False,
+                        "latency_ms": latency_ms,
+                    },
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
+            else:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+                update_langfuse_observation(
+                    profile_obs,
+                    output={
+                        "workspace_id": profile.workspace_id,
+                        "meta_unavailable": bool(profile.meta_unavailable),
+                        "fallback": False,
+                    },
+                    metadata={
+                        "workspace_id": workspace,
+                        "conversation_id": conversation_id,
+                        "meta_unavailable": bool(profile.meta_unavailable),
+                        "fallback": False,
+                        "latency_ms": latency_ms,
+                    },
+                )
         guard = sanitize(state["message"])
         if guard.flagged:
             trace_event(trace, "guard", injection=True, removed=guard.removed)
-        other = cross_workspace_mention(state["message"], state["workspace"])
+        other = cross_workspace_mention(state["message"], workspace)
         if other:
             trace_event(trace, "guard", cross_workspace=other)
             last_error = "__cross_workspace__"
         else:
             last_error = "" if not guard.empty else "__empty__"
+        if guard.flagged and not (other or guard.empty):
+            with langfuse_observation(
+                "bizcare.uc01.input_guard",
+                as_type="guardrail",
+                input={
+                    "workspace_id": workspace,
+                    "conversation_id": conversation_id,
+                    "message": state["message"],
+                },
+                metadata={
+                    "workspace_id": workspace,
+                    "conversation_id": conversation_id,
+                    "guard_flagged": True,
+                    "removed": list(guard.removed),
+                    "removed_count": len(guard.removed),
+                    "cross_workspace_name": None,
+                    "blocked": False,
+                    "decline_reason": None,
+                },
+                trace_callback=config,
+            ) as guard_obs:
+                update_langfuse_observation(
+                    guard_obs,
+                    output={
+                        "guard_flagged": True,
+                        "removed": list(guard.removed),
+                        "cross_workspace_name": None,
+                        "blocked": False,
+                        "decline_reason": None,
+                        "safe_message": guard.text,
+                    },
+                    level="WARNING",
+                    status_message="prompt_injection_sanitized",
+                )
         return {
             "profile": profile,
             "safe_message": guard.text,
             "guard_flagged": guard.flagged,
+            "guard_removed": list(guard.removed),
             "cross_workspace_name": other,
             "invalid_fields": [],
             "dropped_fields": [],
@@ -294,10 +402,47 @@ class UC01Workflow:
             return "blocked"
         return "classify"
 
-    def _blocked_input(self, state: UC01State):
+    def _blocked_input(self, state: UC01State, config: RunnableConfig):
         """Deterministic decline: a cross-workspace question, or a whole-message injection command."""
         trace = list(state["trace"])
+        workspace = state["workspace"]
+        conversation_id = state.get("conversation_id")
         other = state.get("cross_workspace_name")
+        guard_flagged = bool(state.get("guard_flagged"))
+        removed = list(state.get("guard_removed") or [])
+        decline_reason = "cross_workspace_no_info" if other else "decline"
+        with langfuse_observation(
+            "bizcare.uc01.input_guard",
+            as_type="guardrail",
+            input={
+                "workspace_id": workspace,
+                "conversation_id": conversation_id,
+                "message": state["message"],
+            },
+            metadata={
+                "workspace_id": workspace,
+                "conversation_id": conversation_id,
+                "guard_flagged": guard_flagged,
+                "removed": removed,
+                "removed_count": len(removed),
+                "cross_workspace_name": other,
+                "blocked": True,
+                "decline_reason": decline_reason,
+            },
+            trace_callback=config,
+        ) as guard_obs:
+            update_langfuse_observation(
+                guard_obs,
+                output={
+                    "guard_flagged": guard_flagged,
+                    "removed": removed,
+                    "cross_workspace_name": other,
+                    "blocked": True,
+                    "decline_reason": decline_reason,
+                },
+                level="WARNING",
+                status_message=decline_reason,
+            )
         if other:
             result = IntentResult(
                 intents=[Intent.OUT_OF_SCOPE],
@@ -353,83 +498,172 @@ class UC01Workflow:
 
     def _classify(self, state: UC01State, config: RunnableConfig):
         attempts = state.get("attempts", 0)
+        attempt_num = attempts + 1
+        repair_round = attempts
+        max_repairs = state.get("max_repairs", self.max_repairs)
         trace = list(state["trace"])
         child_config = propagate_config(config)
         clf_kwargs: dict[str, Any] = {}
         if child_config is not None and supports_kwarg(self.classifier.classify, "config"):
             clf_kwargs["config"] = child_config
-        try:
-            out = self.classifier.classify(
-                state["safe_message"],
-                state["profile"],
-                history=state.get("history"),
-                previous=state.get("previous_output"),
-                errors=[state["last_error"]] if attempts and state.get("last_error") else None,
-                **clf_kwargs,
-            )
-        except ClassificationFailure as exc:
-            logger.warning(
-                "UC-01 classification failed on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
-                attempts + 1,
-                attempts,
-                state["workspace"],
-                state.get("conversation_id"),
-                exc,
-                extra={
-                    "uc01_event": "classify_error",
-                    "attempt": attempts + 1,
-                    "repair_round": attempts,
+        with langfuse_observation(
+            "bizcare.uc01.classify_attempt",
+            as_type="span",
+            input={
+                "workspace_id": state["workspace"],
+                "conversation_id": state.get("conversation_id"),
+                "attempt": attempt_num,
+                "repair_round": repair_round,
+                "message": state["safe_message"],
+            },
+            metadata={
+                "workspace_id": state["workspace"],
+                "conversation_id": state.get("conversation_id"),
+                "attempt": attempt_num,
+                "repair_round": repair_round,
+                "max_repairs": max_repairs,
+            },
+            trace_callback=child_config,
+        ) as attempt_obs:
+            t0 = time.perf_counter()
+            try:
+                out = self.classifier.classify(
+                    state["safe_message"],
+                    state["profile"],
+                    history=state.get("history"),
+                    previous=state.get("previous_output"),
+                    errors=[state["last_error"]] if attempts and state.get("last_error") else None,
+                    **clf_kwargs,
+                )
+            except ClassificationFailure as exc:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+                will_retry = attempt_num <= max_repairs
+                logger.warning(
+                    "UC-01 classification failed on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
+                    attempt_num,
+                    repair_round,
+                    state["workspace"],
+                    state.get("conversation_id"),
+                    exc,
+                    extra={
+                        "uc01_event": "classify_error",
+                        "attempt": attempt_num,
+                        "repair_round": repair_round,
+                        "conversation_id": state.get("conversation_id"),
+                    },
+                )
+                trace_event(
+                    trace,
+                    "classify_error",
+                    attempt=attempt_num,
+                    repair_round=repair_round,
+                    error=str(exc),
+                )
+                update_langfuse_observation(
+                    attempt_obs,
+                    output={
+                        "ok": False,
+                        "error": str(exc),
+                        "error_type": "ClassificationFailure",
+                        "will_retry": will_retry,
+                    },
+                    metadata={
+                        "workspace_id": state["workspace"],
+                        "conversation_id": state.get("conversation_id"),
+                        "attempt": attempt_num,
+                        "repair_round": repair_round,
+                        "max_repairs": max_repairs,
+                        "latency_ms": latency_ms,
+                        "will_retry": will_retry,
+                        "error_type": "ClassificationFailure",
+                    },
+                    level="WARNING",
+                    status_message=str(exc),
+                )
+                return {
+                    "attempts": attempt_num,
+                    "last_error": str(exc),
+                    "previous_output": exc.raw,
+                    "llm": None,
+                    "trace": trace,
+                }
+            except Exception as exc:  # lỗi hạ tầng của model cũng đi vòng retry
+                latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+                will_retry = attempt_num <= max_repairs
+                logger.warning(
+                    "UC-01 classifier error on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
+                    attempt_num,
+                    repair_round,
+                    state["workspace"],
+                    state.get("conversation_id"),
+                    exc,
+                    exc_info=True,
+                    extra={
+                        "uc01_event": "classify_error",
+                        "attempt": attempt_num,
+                        "repair_round": repair_round,
+                        "conversation_id": state.get("conversation_id"),
+                    },
+                )
+                trace_event(trace, "classify_error", attempt=attempt_num, error=str(exc))
+                update_langfuse_observation(
+                    attempt_obs,
+                    output={
+                        "ok": False,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "will_retry": will_retry,
+                    },
+                    metadata={
+                        "workspace_id": state["workspace"],
+                        "conversation_id": state.get("conversation_id"),
+                        "attempt": attempt_num,
+                        "repair_round": repair_round,
+                        "max_repairs": max_repairs,
+                        "latency_ms": latency_ms,
+                        "will_retry": will_retry,
+                        "error_type": type(exc).__name__,
+                    },
+                    level="WARNING",
+                    status_message=str(exc),
+                )
+                return {
+                    "attempts": attempt_num,
+                    "last_error": str(exc),
+                    "llm": None,
+                    "trace": trace,
+                }
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+            update_langfuse_observation(
+                attempt_obs,
+                output={
+                    "ok": True,
+                    "primary_intent": out.primary_intent.value,
+                    "intents": [i.value for i in out.intents],
+                    "confidence": out.confidence,
+                },
+                metadata={
+                    "workspace_id": state["workspace"],
                     "conversation_id": state.get("conversation_id"),
+                    "attempt": attempt_num,
+                    "repair_round": repair_round,
+                    "max_repairs": max_repairs,
+                    "latency_ms": latency_ms,
+                    "primary_intent": out.primary_intent.value,
+                    "confidence": out.confidence,
                 },
             )
-            trace_event(
-                trace,
-                "classify_error",
-                attempt=attempts + 1,
-                repair_round=attempts,
-                error=str(exc),
-            )
-            return {
-                "attempts": attempts + 1,
-                "last_error": str(exc),
-                "previous_output": exc.raw,
-                "llm": None,
-                "trace": trace,
-            }
-        except Exception as exc:  # lỗi hạ tầng của model cũng đi vòng retry
-            logger.warning(
-                "UC-01 classifier error on attempt %d (repair_round=%d, workspace=%s, conversation_id=%s): %s",
-                attempts + 1,
-                attempts,
-                state["workspace"],
-                state.get("conversation_id"),
-                exc,
-                exc_info=True,
-                extra={
-                    "uc01_event": "classify_error",
-                    "attempt": attempts + 1,
-                    "repair_round": attempts,
-                    "conversation_id": state.get("conversation_id"),
-                },
-            )
-            trace_event(trace, "classify_error", attempt=attempts + 1, error=str(exc))
-            return {
-                "attempts": attempts + 1,
-                "last_error": str(exc),
-                "llm": None,
-                "trace": trace,
-            }
         trace_event(
             trace,
             "classify",
-            attempt=attempts + 1,
-            repair_rounds=attempts,
+            attempt=attempt_num,
+            repair_rounds=repair_round,
             primary_intent=out.primary_intent.value,
             intents=[i.value for i in out.intents],
             confidence=out.confidence,
         )
         return {
-            "attempts": attempts + 1,
+            "attempts": attempt_num,
             "llm": out.model_dump(mode="json"),
             "last_error": "",
             "trace": trace,
@@ -443,7 +677,7 @@ class UC01Workflow:
             return "retry"
         return "failure"
 
-    def _resolve(self, state: UC01State):
+    def _resolve(self, state: UC01State, config: RunnableConfig):
         from .schemas import LLMIntentOutput
 
         out = LLMIntentOutput.model_validate(state["llm"])
@@ -487,6 +721,42 @@ class UC01Workflow:
                 invalid_format=report.invalid,
                 dropped_not_in_message=report.ungrounded,
             )
+            reasons: list[str] = []
+            if report.invalid:
+                reasons.append(f"invalid={','.join(report.invalid)}")
+            if report.ungrounded:
+                reasons.append(f"ungrounded={','.join(report.ungrounded)}")
+            with langfuse_observation(
+                "bizcare.uc01.entity_guard",
+                as_type="guardrail",
+                input={
+                    "workspace_id": state["workspace"],
+                    "conversation_id": state.get("conversation_id"),
+                    "primary_intent": out.primary_intent.value,
+                    "message": state["safe_message"],
+                },
+                metadata={
+                    "workspace_id": state["workspace"],
+                    "conversation_id": state.get("conversation_id"),
+                    "primary_intent": out.primary_intent.value,
+                    "invalid_fields": list(report.invalid),
+                    "dropped_fields": list(report.ungrounded),
+                    "invalid_count": len(report.invalid),
+                    "dropped_count": len(report.ungrounded),
+                },
+                trace_callback=config,
+            ) as entity_obs:
+                update_langfuse_observation(
+                    entity_obs,
+                    output={
+                        "invalid_fields": list(report.invalid),
+                        "dropped_fields": list(report.ungrounded),
+                        "route": route.value,
+                        "missing_fields": list(missing),
+                    },
+                    level="WARNING",
+                    status_message="; ".join(reasons),
+                )
         trace_event(
             trace,
             "route",
@@ -645,77 +915,113 @@ class UC01Workflow:
             "trace": trace,
         }
 
-    def _failure(self, state: UC01State):
+    def _failure(self, state: UC01State, config: RunnableConfig):
         """Self-repair attempts exhausted (or /meta unreadable): log the error + create a ticket for staff."""
         trace = list(state["trace"])
         error = state.get("last_error", "")
         repair_rounds = max(state.get("attempts", 1) - 1, 0)
-        logger.error(
-            "UC-01 classification failed after %d repair round(s) (workspace=%s, conversation_id=%s): %s",
-            repair_rounds,
-            state["workspace"],
-            state.get("conversation_id"),
-            mask_phones(error),
-            extra={
-                "uc01_event": "classification_failed",
-                "repair_rounds": repair_rounds,
+        with langfuse_observation(
+            "bizcare.uc01.classification_failed",
+            as_type="span",
+            input={
+                "workspace_id": state["workspace"],
                 "conversation_id": state.get("conversation_id"),
+                "message": state["message"],
             },
-        )
-        trace_event(
-            trace,
-            "classification_failed",
-            repair_rounds=repair_rounds,
-            error=error,
-        )
-        phone = ""
-        m = _PHONE_IN_TEXT.search(state["message"])
-        if m:
-            try:
-                phone = normalize_phone(m.group())
-            except ValueError:
-                phone = ""
-        ticket: dict[str, Any] = {"status": "pending_phone", "ok": False}
-        if phone:
-            draft = TicketDraft(
-                category=Category.OTHER,
-                priority=Priority.NORMAL,
-                priority_reason="Hệ thống không phân loại được tin nhắn sau các lần tự sửa",
-                summary=(
-                    "Hệ thống tự phân loại tin nhắn của khách thất bại sau các lần tự sửa; cần nhân viên đọc và xử lý."
-                ),
-                details=f"Tin nhắn: {mask_phones(state['message'])[:500]} | Lỗi: {mask_phones(error)[:300]}",
+            metadata={
+                "workspace_id": state["workspace"],
+                "conversation_id": state.get("conversation_id"),
+                "repair_rounds": repair_rounds,
+                "attempts": state.get("attempts", 0),
+            },
+            trace_callback=config,
+        ) as failure_obs:
+            logger.error(
+                "UC-01 classification failed after %d repair round(s) (workspace=%s, conversation_id=%s): %s",
+                repair_rounds,
+                state["workspace"],
+                state.get("conversation_id"),
+                mask_phones(error),
+                extra={
+                    "uc01_event": "classification_failed",
+                    "repair_rounds": repair_rounds,
+                    "conversation_id": state.get("conversation_id"),
+                },
             )
-            try:
-                ticket = self.ticket_creator(
-                    state["workspace"],
-                    phone,
-                    draft,
-                    state["conversation_id"],
-                    state["message"],
-                    {},
+            trace_event(
+                trace,
+                "classification_failed",
+                repair_rounds=repair_rounds,
+                error=error,
+            )
+            phone = ""
+            m = _PHONE_IN_TEXT.search(state["message"])
+            if m:
+                try:
+                    phone = normalize_phone(m.group())
+                except ValueError:
+                    phone = ""
+            ticket: dict[str, Any] = {"status": "pending_phone", "ok": False}
+            if phone:
+                draft = TicketDraft(
+                    category=Category.OTHER,
+                    priority=Priority.NORMAL,
+                    priority_reason="Hệ thống không phân loại được tin nhắn sau các lần tự sửa",
+                    summary=(
+                        "Hệ thống tự phân loại tin nhắn của khách thất bại sau các lần tự sửa; "
+                        "cần nhân viên đọc và xử lý."
+                    ),
+                    details=f"Tin nhắn: {mask_phones(state['message'])[:500]} | Lỗi: {mask_phones(error)[:300]}",
                 )
-            except Exception as exc:
-                logger.error(
-                    "UC-01 fallback ticket creation failed (workspace=%s, conversation_id=%s): %s",
-                    state["workspace"],
-                    state.get("conversation_id"),
-                    exc,
-                    exc_info=True,
-                    extra={
-                        "uc01_event": "ticket_error",
-                        "conversation_id": state.get("conversation_id"),
-                    },
-                )
-                ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
-        trace_event(
-            trace,
-            "ticket",
-            ok=ticket.get("ok"),
-            ticket_id=ticket.get("ticket_id"),
-            status=ticket.get("status"),
-        )
-        trace_event(trace, "route", route="ticket", next="handoff_staff")
+                try:
+                    ticket = self.ticket_creator(
+                        state["workspace"],
+                        phone,
+                        draft,
+                        state["conversation_id"],
+                        state["message"],
+                        {},
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "UC-01 fallback ticket creation failed (workspace=%s, conversation_id=%s): %s",
+                        state["workspace"],
+                        state.get("conversation_id"),
+                        exc,
+                        exc_info=True,
+                        extra={
+                            "uc01_event": "ticket_error",
+                            "conversation_id": state.get("conversation_id"),
+                        },
+                    )
+                    ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
+            trace_event(
+                trace,
+                "ticket",
+                ok=ticket.get("ok"),
+                ticket_id=ticket.get("ticket_id"),
+                status=ticket.get("status"),
+            )
+            trace_event(trace, "route", route="ticket", next="handoff_staff")
+            update_langfuse_observation(
+                failure_obs,
+                output={
+                    "error": error,
+                    "repair_rounds": repair_rounds,
+                    "ticket_status": ticket.get("status"),
+                    "ticket_id": ticket.get("ticket_id"),
+                },
+                metadata={
+                    "workspace_id": state["workspace"],
+                    "conversation_id": state.get("conversation_id"),
+                    "repair_rounds": repair_rounds,
+                    "attempts": state.get("attempts", 0),
+                    "ticket_ok": bool(ticket.get("ok")),
+                    "ticket_status": ticket.get("status"),
+                },
+                level="ERROR",
+                status_message=error or "classification_failed",
+            )
         if ticket.get("ticket_id"):
             response = (
                 f"Mình chưa xử lý tự động được yêu cầu này, đã chuyển nhân viên hỗ trợ (mã {ticket['ticket_id']})."
