@@ -697,3 +697,47 @@ def test_token_usage_counter_concurrent_end_error_and_as_dict():
         "custom-unpriced-chat-alpha",
         "custom-unpriced-chat-beta",
     ]
+
+
+def test_token_usage_counter_logs_unpriced_model_warning_and_llm_error(caplog):
+    """TokenUsageCounter logs a warning once per new unpriced model and an error on on_llm_error."""
+    import logging
+
+    counter = TokenUsageCounter()
+    run_id_1 = uuid.uuid4()
+    run_id_2 = uuid.uuid4()
+    run_id_err = uuid.uuid4()
+
+    with caplog.at_level(logging.WARNING, logger="observability.token_counter"):
+        caplog.clear()
+        for rid in (run_id_1, run_id_2):
+            counter.on_chat_model_start(
+                serialized={},
+                messages=[],
+                run_id=rid,
+                metadata={"ls_model_name": "custom-unpriced-model-x"},
+            )
+            counter.on_llm_end(_make_chat_result(input_tokens=120, output_tokens=30), run_id=rid)
+
+        counter.on_chat_model_start(
+            serialized={},
+            messages=[],
+            run_id=run_id_err,
+            metadata={"ls_model_name": "gpt-4o-mini"},
+        )
+        counter.on_llm_error(
+            RuntimeError("sensitive prompt snippet sk-secret-12345"),
+            run_id=run_id_err,
+        )
+
+    warnings = [r for r in caplog.records if r.name == "observability.token_counter" and r.levelno == logging.WARNING]
+    errors = [r for r in caplog.records if r.name == "observability.token_counter" and r.levelno == logging.ERROR]
+    assert len(warnings) == 1
+    assert getattr(warnings[0], "model", None) == "custom-unpriced-model-x"
+    assert getattr(warnings[0], "run_id", None) == str(run_id_1)
+
+    assert len(errors) == 1
+    assert getattr(errors[0], "model", None) == "gpt-4o-mini"
+    assert getattr(errors[0], "run_id", None) == str(run_id_err)
+    assert getattr(errors[0], "error_type", None) == "RuntimeError"
+    assert "sk-secret-12345" not in errors[0].getMessage()

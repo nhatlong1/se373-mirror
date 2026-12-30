@@ -176,3 +176,39 @@ def test_verify_draft_rejects_mixed_valid_and_non_verbatim_quote():
     )
     assert res.is_valid is False
     assert any("nguyên văn" in err for err in res.errors)
+
+
+def test_citation_verification_logs_rejections_and_unsupported_numbers(caplog):
+    """check_citations and verify_draft log structured warnings for rejections without raw customer text."""
+    import logging
+
+    src = "BH01,Bó Nắng Sớm,350000"
+    src_other = "Cửa hàng mở cửa vào sáng thứ hai."
+    hit = _hit("25-bang-gia-san-pham.csv", "Bảng giá sản phẩm", "Bảng giá sản phẩm", src)
+    hit_other = _hit("hours.md", "Giờ mở cửa", "Giờ mở cửa", src_other)
+    by_num = {1: (hit, src), 2: (hit_other, src_other)}
+
+    draft = CitedAnswerDraft(
+        answerable=True,
+        answer="Dạ bó Nắng Sớm giá 999999đ ạ.",
+        citations=[
+            DraftCitation(source=1, quote="BH01,Bó Nắng Sớm,350000"),
+            DraftCitation(source=42, quote="secret customer quote text"),
+            DraftCitation(source=2, quote="fabricated non-verbatim quote"),
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.citation"):
+        caplog.clear()
+        res = CitationVerifier().verify_draft(draft, by_num, question="Giá bao nhiêu?")
+
+    assert res.is_valid is False
+    reasons = [getattr(r, "reason", None) for r in caplog.records if r.name == "services.knowledge.citation"]
+    assert "missing_source" in reasons
+    assert "unverified_quote" in reasons
+    assert "unsupported_numbers" in reasons
+    for rec in caplog.records:
+        msg = rec.getMessage()
+        assert "secret customer quote text" not in msg
+        assert "fabricated non-verbatim quote" not in msg
+        assert "999999" not in msg
