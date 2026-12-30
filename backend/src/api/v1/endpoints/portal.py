@@ -213,7 +213,7 @@ def subscribe_fanpage(owner: Owner, tenant: Tenant) -> FanpageCheckResult:
     summary="S9: thử đường dẫn webhook",
 )
 def self_test_webhook(owner: Owner, tenant: Tenant) -> ConnectionCheck:
-    return fanpage.self_test_webhook()
+    return fanpage.self_test_webhook(workspace_id=tenant.workspace_id)
 
 
 # ---------------------------------------------------------------------------------------------- S10

@@ -761,3 +761,64 @@ def test_access_log_middleware_logs_healthy_health_probe_at_debug_and_errors_at_
     assert all(r["level"] == "DEBUG" for r in debug_records)
     assert "GET /health -> 200" in debug_records[0]["message"]
     assert "GET /health/ready -> 200" in debug_records[1]["message"]
+
+
+# ---------------------------------------------------------------------------
+# Outbound correlation header helper
+# ---------------------------------------------------------------------------
+
+
+def test_build_correlation_headers_maps_bound_contextvars_and_omits_blank():
+    from core.logging import (
+        HEADER_LANGFUSE_TRACE_ID,
+        HEADER_REQUEST_ID,
+        HEADER_TRACE_ID,
+        HEADER_WORKSPACE_ID,
+        CorrelationEnvelope,
+        build_correlation_headers,
+    )
+
+    # Unset ContextVars produce no headers
+    assert build_correlation_headers() == {}
+
+    # Blank / whitespace-only ContextVars produce no headers
+    with CorrelationEnvelope(
+        request_id="   ",
+        workspace_id="",
+        trace_id="\t",
+        langfuse_trace_id="  ",
+    ).bind():
+        assert build_correlation_headers() == {}
+
+    # All four bound ContextVars map to their canonical outbound header names
+    with CorrelationEnvelope(
+        request_id="req-hdr-01",
+        workspace_id="ws-hdr-01",
+        trace_id="run-hdr-01",
+        langfuse_trace_id="lf-hdr-01",
+    ).bind():
+        assert build_correlation_headers() == {
+            HEADER_REQUEST_ID: "req-hdr-01",
+            HEADER_WORKSPACE_ID: "ws-hdr-01",
+            HEADER_TRACE_ID: "run-hdr-01",
+            HEADER_LANGFUSE_TRACE_ID: "lf-hdr-01",
+        }
+        # Explicit workspace_id override replaces ambient workspace_id_var
+        assert build_correlation_headers(workspace_id="ws-override") == {
+            HEADER_REQUEST_ID: "req-hdr-01",
+            HEADER_WORKSPACE_ID: "ws-override",
+            HEADER_TRACE_ID: "run-hdr-01",
+            HEADER_LANGFUSE_TRACE_ID: "lf-hdr-01",
+        }
+        # Blank explicit workspace_id falls back to ambient workspace_id_var
+        assert build_correlation_headers(workspace_id="   ") == {
+            HEADER_REQUEST_ID: "req-hdr-01",
+            HEADER_WORKSPACE_ID: "ws-hdr-01",
+            HEADER_TRACE_ID: "run-hdr-01",
+            HEADER_LANGFUSE_TRACE_ID: "lf-hdr-01",
+        }
+        # include_trace_headers=False emits only request and workspace headers
+        assert build_correlation_headers(include_trace_headers=False) == {
+            HEADER_REQUEST_ID: "req-hdr-01",
+            HEADER_WORKSPACE_ID: "ws-hdr-01",
+        }
