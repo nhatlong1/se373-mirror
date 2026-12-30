@@ -872,7 +872,7 @@ def test_text_formatter_redacts_pii_in_extra_fields_and_omits_on_fail_closed(res
         setup_logging(level="INFO", log_format="text")
         logging.getLogger("bizcare.test.text.failclosed").error(
             "raw secret message alice@example.com",
-            extra={"secret_email": "bob@company.vn", "customer_phone": "0912345678"},
+            extra={"customer_email": "bob@company.vn", "customer_phone": "0912345678"},
         )
 
     fail_output = fail_buf.getvalue()
@@ -881,7 +881,7 @@ def test_text_formatter_redacts_pii_in_extra_fields_and_omits_on_fail_closed(res
         "alice@example.com",
         "bob@company.vn",
         "0912345678",
-        "secret_email=",
+        "customer_email=",
         "customer_phone=",
     ):
         assert forbidden not in fail_output
