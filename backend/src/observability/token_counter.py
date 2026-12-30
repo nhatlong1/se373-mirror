@@ -7,6 +7,7 @@ never twice. The trace explorer adds both lines of a run (de_tai_03 §4.4: token
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from typing import Any
@@ -16,6 +17,8 @@ from langchain_core.outputs import LLMResult
 
 from core.config import load_agent_config
 from observability.cost_calculator import calculate_cost_details
+
+logger = logging.getLogger(__name__)
 
 
 def _usage(response: LLMResult) -> tuple[int, int]:
@@ -97,6 +100,7 @@ class TokenUsageCounter(BaseCallbackHandler):
             remembered_model = self._models.pop(str(run_id), None)
         model = remembered_model or response_model or load_agent_config().llm_model
         calc = calculate_cost_details(model, prompt, completion)
+        newly_unpriced_model: str | None = None
         with self._lock:
             self.llm_calls += 1
             self.prompt_tokens += prompt
@@ -104,6 +108,17 @@ class TokenUsageCounter(BaseCallbackHandler):
             self.cost_usd += calc.cost_usd
             if calc.unpriced_model and calc.model_name not in self.unpriced_models:
                 self.unpriced_models.append(calc.model_name)
+                newly_unpriced_model = calc.model_name
+        if newly_unpriced_model is not None:
+            logger.warning(
+                "Recorded unpriced LLM model; cost will be reported as 0",
+                extra={
+                    "run_id": str(run_id),
+                    "model": newly_unpriced_model,
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                },
+            )
 
     def on_llm_error(
         self,
@@ -114,7 +129,17 @@ class TokenUsageCounter(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         with self._lock:
-            self._models.pop(str(run_id), None)
+            model = self._models.pop(str(run_id), None)
+        logger.error(
+            "LLM call failed (%s)",
+            type(error).__name__,
+            extra={
+                "run_id": str(run_id),
+                "parent_run_id": str(parent_run_id) if parent_run_id is not None else None,
+                "model": model,
+                "error_type": type(error).__name__,
+            },
+        )
 
     def as_dict(self) -> dict[str, Any]:
         with self._lock:

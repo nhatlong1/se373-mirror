@@ -695,6 +695,7 @@ def update_langfuse_observation(
     status_message: str | None = None,
     model: str | None = None,
     usage_details: dict[str, int] | None = None,
+    cost_details: dict[str, float] | None = None,
 ) -> None:
     """Safely update an active Langfuse SDK v3 observation with PII-masked payloads."""
     if observation is None:
@@ -718,6 +719,8 @@ def update_langfuse_observation(
             kwargs["model"] = model
         if usage_details is not None:
             kwargs["usage_details"] = usage_details
+        if cost_details is not None:
+            kwargs["cost_details"] = cost_details
         if not kwargs:
             return
         update_fn(**kwargs)
