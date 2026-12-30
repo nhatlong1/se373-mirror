@@ -797,6 +797,7 @@ def langfuse_observation(
     trace_metadata: dict[str, Any] | None = None,
     trace_input: Any = None,
     only_if_no_active_trace: bool = False,
+    require_active_trace: bool = False,
     record_exception_as_error: bool = True,
 ) -> Generator[Any | None, None, None]:
     """Open a fail-open Langfuse SDK v3 observation bound to the current OpenTelemetry context.
@@ -805,18 +806,47 @@ def langfuse_observation(
     input/metadata masking to the client's central SDK mask hook when registered (falling back
     to single-pass eager masking for custom/test clients without the hook). If Langfuse is
     disabled or raises any error during enter/exit, yields ``None`` (or swallows telemetry exit
-    errors) without affecting callers. When ``record_exception_as_error`` is ``True`` (default),
-    any unhandled ``Exception`` raised inside the ``with`` block automatically marks the
-    observation with ``level="ERROR"`` unless an explicit level was already recorded.
+    errors) without affecting callers. When ``require_active_trace`` is ``True``, skips opening
+    an observation unless an active Langfuse trace or fallback trace ID (from ``trace_callback``
+    or ``langfuse_trace_id_var``) exists in context. When ``record_exception_as_error`` is
+    ``True`` (default), any unhandled ``Exception`` raised inside the ``with`` block
+    automatically marks the observation with ``level="ERROR"`` unless an explicit level was
+    already recorded.
     """
+    if only_if_no_active_trace and require_active_trace:
+        yield None
+        return
+
     client = get_langfuse_client()
     if client is None:
         yield None
         return
 
-    if only_if_no_active_trace and has_active_langfuse_trace(client):
+    active_trace = has_active_langfuse_trace(client)
+    if only_if_no_active_trace and active_trace:
         yield None
         return
+
+    fallback_ctx: dict[str, Any] | None = None
+    if not active_trace:
+        try:
+            fallback_ctx = _extract_trace_context_from_callback(trace_callback)
+            if fallback_ctx is None:
+                ambient_trace_id = langfuse_trace_id_var.get()
+                if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+                    fallback_ctx = {"trace_id": ambient_trace_id.strip()}
+        except Exception as exc:  # noqa: BLE001 - fail open on trace context resolution errors
+            # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+            record_langfuse_error(
+                "trace_context_extract",
+                exc,
+                message=f"Failed to resolve fallback Langfuse trace context for '{name}'",
+            )
+            fallback_ctx = None
+
+        if require_active_trace and fallback_ctx is None:
+            yield None
+            return
 
     start_fn = getattr(client, "start_as_current_observation", None)
     if not callable(start_fn):
@@ -843,15 +873,8 @@ def langfuse_observation(
             start_kwargs["metadata"] = prepared_metadata
         if model is not None:
             start_kwargs["model"] = model
-
-        if not has_active_langfuse_trace(client):
-            fallback_ctx = _extract_trace_context_from_callback(trace_callback)
-            if fallback_ctx is None:
-                ambient_trace_id = langfuse_trace_id_var.get()
-                if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
-                    fallback_ctx = {"trace_id": ambient_trace_id.strip()}
-            if fallback_ctx is not None:
-                start_kwargs["trace_context"] = fallback_ctx
+        if fallback_ctx is not None:
+            start_kwargs["trace_context"] = fallback_ctx
 
         cm = start_fn(**start_kwargs)
         observation = cm.__enter__()

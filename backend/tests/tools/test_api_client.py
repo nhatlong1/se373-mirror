@@ -505,20 +505,35 @@ def test_request_attaches_ambient_langfuse_trace_id_and_workspace_host_metadata(
     assert "secret_q" not in serialized
     assert "token=abc" not in serialized
 
-    # 2. Fallback to workspace_id_var when client workspace_id is not set
+    # 2. Fallback to workspace_id_var when client workspace_id is not set (inside an active trace)
     started_spans.clear()
     updated_spans.clear()
     api_no_ws, _ = client_with(lambda req, n: httpx.Response(200, json={"ok": True}))
     ws_tok = workspace_id_var.set("iron-viet-fitness")
+    trace_tok2 = langfuse_trace_id_var.set("fedcba9876543210fedcba9876543210")
     try:
         resp2 = api_no_ws.get("/meta")
     finally:
+        langfuse_trace_id_var.reset(trace_tok2)
         workspace_id_var.reset(ws_tok)
         api_no_ws.close()
 
     assert resp2.ok is True
     assert started_spans[0]["metadata"]["workspace_id"] == "iron-viet-fitness"
     assert started_spans[0]["metadata"]["host"] == "mock"
+
+    # 3. Without an active trace or ambient trace_id, no observation is started
+    started_spans.clear()
+    updated_spans.clear()
+    api_untraced, _ = client_with(lambda req, n: httpx.Response(200, json={"ok": True}))
+    try:
+        resp3 = api_untraced.get("/meta")
+    finally:
+        api_untraced.close()
+
+    assert resp3.ok is True
+    assert started_spans == []
+    assert updated_spans == []
 
 
 def test_request_finalizes_observation_on_unexpected_exception(monkeypatch):

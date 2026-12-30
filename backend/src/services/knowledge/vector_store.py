@@ -77,6 +77,7 @@ def _retry_transport_call[R](
         as_type="span",
         metadata=span_meta,
         record_exception_as_error=False,
+        require_active_trace=True,
     ) as lf_obs:
         try:
             try:
@@ -150,6 +151,38 @@ def _retry_transport_call[R](
                         "duration_ms": duration_ms,
                     },
                 )
+            raise
+        except (ResponseHandlingException, httpx.TimeoutException):
+            raise
+        except Exception as exc:
+            duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+            logger.error(
+                "Qdrant operation error (op=%s, target=%s, attempts=%d, duration_ms=%.2f): %s",
+                operation_name,
+                target_label,
+                attempts,
+                duration_ms,
+                exc,
+                exc_info=True,
+                extra={
+                    "operation": operation_name,
+                    "target": target_label,
+                    "attempts": attempts,
+                    "duration_ms": duration_ms,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            update_langfuse_observation(
+                lf_obs,
+                level="ERROR",
+                status_message=f"{type(exc).__name__}: {exc}",
+                metadata={
+                    **span_meta,
+                    "attempts": attempts,
+                    "duration_ms": duration_ms,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise
 
         duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)

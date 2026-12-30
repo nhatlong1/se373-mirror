@@ -389,6 +389,7 @@ class BusinessApiClient:
             as_type="span",
             input={"method": method_upper, "path": clean_path},
             metadata=obs_metadata,
+            require_active_trace=True,
         ) as obs:
             attempt = 0
             try:
@@ -637,6 +638,7 @@ class BusinessApiClient:
             as_type="span",
             input={"method": method_upper, "path": clean_path},
             metadata=obs_metadata,
+            require_active_trace=True,
         ) as obs:
             attempt = 0
             try:
