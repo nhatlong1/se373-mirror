@@ -10,8 +10,12 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.logging import workspace_id_var
-from observability.langfuse_client import langfuse_observation, update_langfuse_observation
+from core.logging import langfuse_trace_id_var, workspace_id_var
+from observability.langfuse_client import (
+    has_active_langfuse_trace,
+    langfuse_observation,
+    update_langfuse_observation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +106,14 @@ def log_sqlite_retry(
     )
 
 
+def _has_trace_context() -> bool:
+    """Return True when an ambient or active Langfuse trace exists for child spans."""
+    ambient_trace_id = langfuse_trace_id_var.get()
+    if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+        return True
+    return has_active_langfuse_trace()
+
+
 @contextmanager
 def sqlite_operation_span(
     store: str,
@@ -136,7 +148,7 @@ def sqlite_operation_span(
             input={"store": store, "operation": operation},
             metadata=obs_metadata,
         )
-        if emit_span
+        if emit_span and _has_trace_context()
         else nullcontext(None)
     )
     with span_cm as obs:
@@ -171,6 +183,14 @@ def sqlite_operation_span(
                 exc_info=True,
                 extra=err_extra,
             )
+            err_metadata: dict[str, Any] = {
+                **obs_metadata,
+                "attempts": telemetry.attempts,
+                "retries": telemetry.retries,
+                "latency_ms": latency_ms,
+            }
+            if telemetry.workspace_id:
+                err_metadata["workspace_id"] = telemetry.workspace_id
             update_langfuse_observation(
                 obs,
                 output={
@@ -182,12 +202,7 @@ def sqlite_operation_span(
                     "error_type": error_type,
                     "is_lock_error": lock_error,
                 },
-                metadata={
-                    **obs_metadata,
-                    "attempts": telemetry.attempts,
-                    "retries": telemetry.retries,
-                    "latency_ms": latency_ms,
-                },
+                metadata=err_metadata,
                 level="ERROR",
                 status_message=error_type,
             )
@@ -212,6 +227,14 @@ def sqlite_operation_span(
             latency_ms,
             extra=done_extra,
         )
+        done_metadata: dict[str, Any] = {
+            **obs_metadata,
+            "attempts": telemetry.attempts,
+            "retries": telemetry.retries,
+            "latency_ms": latency_ms,
+        }
+        if telemetry.workspace_id:
+            done_metadata["workspace_id"] = telemetry.workspace_id
         update_langfuse_observation(
             obs,
             output={
@@ -221,11 +244,6 @@ def sqlite_operation_span(
                 "retries": telemetry.retries,
                 "latency_ms": latency_ms,
             },
-            metadata={
-                **obs_metadata,
-                "attempts": telemetry.attempts,
-                "retries": telemetry.retries,
-                "latency_ms": latency_ms,
-            },
+            metadata=done_metadata,
             level="WARNING" if telemetry.retries > 0 else "DEFAULT",
         )
