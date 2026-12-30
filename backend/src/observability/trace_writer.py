@@ -15,14 +15,29 @@ import time
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from core.logging import with_current_context
+from observability.readiness import sanitize_dependency_error
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+@dataclass(frozen=True, slots=True)
+class TraceWriterStats:
+    """Thread-safe snapshot of managed trace writer counters."""
+
+    submitted: int
+    completed: int
+    failed: int
+    dropped: int
+    pending: int
+    sync_mode: bool
+    last_error: str | None
 
 
 def _default_sync_mode_from_env() -> bool:
@@ -39,13 +54,41 @@ class ManagedTraceWriter:
         self._executor: ThreadPoolExecutor | None = None
         self._pending: set[Future[Any]] = set()
         self._sync_mode: bool = _default_sync_mode_from_env()
+        self._submitted: int = 0
+        self._completed: int = 0
+        self._failed: int = 0
+        self._dropped: int = 0
+        self._last_error: str | None = None
 
     @property
     def sync_mode(self) -> bool:
         return self._sync_mode
 
     def set_sync_mode(self, enabled: bool) -> None:
-        self._sync_mode = bool(enabled)
+        with self._lock:
+            self._sync_mode = bool(enabled)
+
+    def stats(self) -> TraceWriterStats:
+        """Return a thread-safe snapshot of trace writer runtime counters."""
+        with self._lock:
+            return TraceWriterStats(
+                submitted=self._submitted,
+                completed=self._completed,
+                failed=self._failed,
+                dropped=self._dropped,
+                pending=len(self._pending),
+                sync_mode=self._sync_mode,
+                last_error=self._last_error,
+            )
+
+    def reset_stats(self) -> None:
+        """Reset cumulative runtime counters and last error (intended for tests)."""
+        with self._lock:
+            self._submitted = 0
+            self._completed = 0
+            self._failed = 0
+            self._dropped = 0
+            self._last_error = None
 
     def _get_or_create_executor(self) -> ThreadPoolExecutor:
         if self._executor is None:
@@ -69,25 +112,48 @@ class ManagedTraceWriter:
         signaling callers to fall back to inline execution if desired.
         """
         if sync or self._sync_mode:
-            fn(*args, **kwargs)
+            with self._lock:
+                self._submitted += 1
+            try:
+                fn(*args, **kwargs)
+            except Exception as exc:
+                sanitized = sanitize_dependency_error("trace_write", exc)
+                with self._lock:
+                    self._failed += 1
+                    self._last_error = sanitized
+                raise
+            with self._lock:
+                self._completed += 1
             return True
 
         if sys.is_finalizing():
+            with self._lock:
+                self._dropped += 1
             return False
 
         def _run_safely() -> None:
             try:
                 fn(*args, **kwargs)
             except Exception as exc:  # trace persistence must never crash workers
-                logger.warning("Background trace write failed: %s", exc, exc_info=True)
+                sanitized = sanitize_dependency_error("trace_write", exc)
+                with self._lock:
+                    self._failed += 1
+                    self._last_error = sanitized
+                logger.warning("Background trace write failed: %s", sanitized, exc_info=True)
+            else:
+                with self._lock:
+                    self._completed += 1
 
         wrapped_task = with_current_context(_run_safely)
         with self._lock:
             try:
                 executor = self._get_or_create_executor()
                 future = executor.submit(wrapped_task)
-            except RuntimeError:
+            except RuntimeError as exc:
+                self._dropped += 1
+                self._last_error = sanitize_dependency_error("trace_write", exc)
                 return False
+            self._submitted += 1
             self._pending.add(future)
 
         def _discard(done_future: Future[Any]) -> None:
@@ -167,6 +233,16 @@ def flush_trace_writer(timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> boo
 def shutdown_trace_writer(timeout: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS) -> bool:
     """Drain queued local trace writes and shut down the managed worker pool."""
     return _default_writer.shutdown(timeout=timeout)
+
+
+def get_trace_writer_stats() -> TraceWriterStats:
+    """Return a thread-safe runtime counter snapshot for the default trace writer."""
+    return _default_writer.stats()
+
+
+def reset_trace_writer_stats() -> None:
+    """Reset runtime counters on the process-wide managed trace writer."""
+    _default_writer.reset_stats()
 
 
 @contextmanager

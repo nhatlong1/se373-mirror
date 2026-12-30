@@ -420,7 +420,7 @@ def test_readiness_default_probes_detect_sqlite_and_valkey_failures(tmp_path, mo
     fake_kb = MagicMock()
     settings = get_settings()
     registry = build_default_readiness_registry(settings, knowledge_service=fake_kb)
-    assert set(registry.registered_names()) == {"qdrant", "s3", "sqlite", "valkey"}
+    assert set(registry.registered_names()) == {"qdrant", "s3", "sqlite", "local_trace_store", "valkey"}
 
     app = FastAPI()
     app.include_router(health_router)
@@ -823,4 +823,276 @@ def test_lifespan_handles_unwritable_checkpoints_dir_gracefully(tmp_path, monkey
 
         assert any("Unable to create SQLite checkpoints directory" in rec.message for rec in caplog.records)
     finally:
+        reset_langfuse_client()
+
+
+def test_managed_trace_writer_stats_counters_and_sanitized_errors(monkeypatch):
+    """Verify ManagedTraceWriter.stats() tracks success, failure, sync, and drop paths with sanitized errors."""
+    import sys
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from observability.trace_writer import ManagedTraceWriter
+
+    secret_val = "sk-trace-super-secret-token-777"  # pragma: allowlist secret
+    pii_phone = "0912345678"
+
+    writer = ManagedTraceWriter(max_workers=1, thread_name_prefix="test-tw-stats")
+    try:
+        initial = writer.stats()
+        assert initial.submitted == 0
+        assert initial.completed == 0
+        assert initial.failed == 0
+        assert initial.dropped == 0
+        assert initial.pending == 0
+        assert initial.last_error is None
+
+        # 1. Async success
+        assert writer.submit(lambda: "ok") is True
+        assert writer.flush(timeout=2.0) is True
+        after_ok = writer.stats()
+        assert after_ok.submitted == 1
+        assert after_ok.completed == 1
+        assert after_ok.failed == 0
+        assert after_ok.dropped == 0
+        assert after_ok.pending == 0
+        assert after_ok.last_error is None
+
+        # 2. Async exception with secret + PII -> sanitized last_error
+        def _boom_async() -> None:
+            raise RuntimeError(f"disk write error token={secret_val} phone={pii_phone}")
+
+        assert writer.submit(_boom_async) is True
+        assert writer.flush(timeout=2.0) is True
+        after_err = writer.stats()
+        assert after_err.submitted == 2
+        assert after_err.completed == 1
+        assert after_err.failed == 1
+        assert after_err.pending == 0
+        assert after_err.last_error == "trace_write: RuntimeError"
+        assert secret_val not in (after_err.last_error or "")
+        assert pii_phone not in (after_err.last_error or "")
+
+        # 3. Sync mode success and exception (updates counters before re-raising)
+        writer.set_sync_mode(True)
+        assert writer.stats().sync_mode is True
+        assert writer.submit(lambda: "sync-ok") is True
+        after_sync_ok = writer.stats()
+        assert after_sync_ok.submitted == 3
+        assert after_sync_ok.completed == 2
+        assert after_sync_ok.failed == 1
+
+        def _boom_sync() -> None:
+            raise ValueError(f"bad payload secret={secret_val} phone={pii_phone}")
+
+        with pytest.raises(ValueError, match="bad payload"):
+            writer.submit(_boom_sync)
+
+        after_sync_err = writer.stats()
+        assert after_sync_err.submitted == 4
+        assert after_sync_err.completed == 2
+        assert after_sync_err.failed == 2
+        assert after_sync_err.last_error == "trace_write: ValueError"
+
+        # 4. Drop paths: sys.is_finalizing() and executor.submit RuntimeError
+        writer.set_sync_mode(False)
+        monkeypatch.setattr(sys, "is_finalizing", lambda: True)
+        assert writer.submit(lambda: None) is False
+        monkeypatch.setattr(sys, "is_finalizing", lambda: False)
+        assert writer.stats().dropped == 1
+        assert writer.stats().submitted == 4
+
+        broken_executor = MagicMock()
+        broken_executor.submit.side_effect = RuntimeError(f"pool shutdown secret={secret_val}")
+        monkeypatch.setattr(writer, "_get_or_create_executor", lambda: broken_executor)
+        assert writer.submit(lambda: None) is False
+        after_drop = writer.stats()
+        assert after_drop.dropped == 2
+        assert after_drop.submitted == 4
+        assert after_drop.last_error == "trace_write: RuntimeError"
+        assert secret_val not in (after_drop.last_error or "")
+
+        # 5. reset_stats clears cumulative counters and last_error
+        writer.reset_stats()
+        reset_snap = writer.stats()
+        assert reset_snap.submitted == 0
+        assert reset_snap.completed == 0
+        assert reset_snap.failed == 0
+        assert reset_snap.dropped == 0
+        assert reset_snap.last_error is None
+    finally:
+        writer.shutdown(timeout=2.0)
+
+
+def test_readiness_endpoint_degrades_on_trace_writer_errors_and_drops(monkeypatch):
+    """Verify /health/ready exposes trace_writer stats and degrades (HTTP 200) on failures or drops."""
+    import sys
+
+    from observability.trace_writer import (
+        flush_trace_writer,
+        reset_trace_writer_stats,
+        submit_trace_task,
+    )
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+    reset_trace_writer_stats()
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    client = TestClient(app)
+
+    secret_val = "sk-tw-ready-secret-12345"  # pragma: allowlist secret
+    pii_phone = "0988776655"
+
+    try:
+        # 1. Clean state -> HTTP 200 ok
+        resp_ok = client.get("/health/ready")
+        assert resp_ok.status_code == 200
+        data_ok = resp_ok.json()
+        assert data_ok["status"] == "ok"
+        assert data_ok["trace_writer"] == {
+            "submitted": 0,
+            "completed": 0,
+            "failed": 0,
+            "dropped": 0,
+            "pending": 0,
+            "sync_mode": False,
+            "last_error": None,
+        }
+
+        # 2. Background write failure -> HTTP 200 degraded (not 503), sanitized error only
+        def _failing_write() -> None:
+            raise OSError(f"write failed key={secret_val} phone={pii_phone}")
+
+        assert submit_trace_task(_failing_write) is True
+        assert flush_trace_writer(timeout=2.0) is True
+
+        resp_err = client.get("/health/ready")
+        assert resp_err.status_code == 200
+        data_err = resp_err.json()
+        assert data_err["status"] == "degraded"
+        assert data_err["trace_writer"]["submitted"] == 1
+        assert data_err["trace_writer"]["completed"] == 0
+        assert data_err["trace_writer"]["failed"] == 1
+        assert data_err["trace_writer"]["dropped"] == 0
+        assert data_err["trace_writer"]["last_error"] == "trace_write: OSError"
+        assert secret_val not in resp_err.text
+        assert pii_phone not in resp_err.text
+
+        # 3. Dropped task -> HTTP 200 degraded (not 503)
+        reset_trace_writer_stats()
+        monkeypatch.setattr(sys, "is_finalizing", lambda: True)
+        assert submit_trace_task(lambda: None) is False
+        monkeypatch.setattr(sys, "is_finalizing", lambda: False)
+
+        resp_drop = client.get("/health/ready")
+        assert resp_drop.status_code == 200
+        data_drop = resp_drop.json()
+        assert data_drop["status"] == "degraded"
+        assert data_drop["trace_writer"]["dropped"] == 1
+        assert data_drop["trace_writer"]["failed"] == 0
+    finally:
+        reset_trace_writer_stats()
+        reset_langfuse_client()
+
+
+def test_probe_local_trace_store_and_readiness_degradation(tmp_path, monkeypatch):
+    """Verify local_trace_store probe handles missing dirs without creating them and degrades on errors without 503."""
+    import sqlite3
+    from unittest.mock import MagicMock
+
+    import observability.readiness as readiness_mod
+    from core.config import get_settings
+    from observability.readiness import _probe_local_trace_store, build_default_readiness_registry
+    from observability.trace_writer import reset_trace_writer_stats
+
+    reset_langfuse_client()
+    set_langfuse_auth_verified(False)
+    reset_trace_writer_stats()
+
+    # 1. Fresh deployment: missing nested LOCAL_TRACE_DIR checks nearest writable parent without creating folders
+    fresh_trace_dir = tmp_path / "fresh" / "nested" / "traces"
+    assert not fresh_trace_dir.exists()
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(fresh_trace_dir))
+    _probe_local_trace_store(timeout=1.0)
+    assert not fresh_trace_dir.exists()
+    assert not (tmp_path / "fresh").exists()
+
+    # 2. Valid workspace trace_index.db -> ok
+    ws_dir = tmp_path / "traces_ok" / "ws-alpha"
+    ws_dir.mkdir(parents=True)
+    valid_db = ws_dir / "trace_index.db"
+    conn = sqlite3.connect(str(valid_db))
+    try:
+        conn.execute("CREATE TABLE trace_records (seq INTEGER PRIMARY KEY)")
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces_ok"))
+    _probe_local_trace_store(timeout=1.0)
+
+    # Prepare default registry with stubbed critical probes so only local_trace_store varies
+    monkeypatch.delenv("VALKEY_URL", raising=False)
+    monkeypatch.setattr(readiness_mod, "_probe_qdrant", lambda *args, **kwargs: None)
+    monkeypatch.setattr(readiness_mod, "_probe_s3", lambda *args, **kwargs: None)
+    monkeypatch.setattr(readiness_mod, "_probe_sqlite", lambda *args, **kwargs: None)
+    get_settings.cache_clear()
+
+    fake_kb = MagicMock()
+    settings = get_settings()
+    registry = build_default_readiness_registry(settings, knowledge_service=fake_kb)
+
+    app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
+    app.include_router(health_router)
+    app.state.readiness_registry = registry
+    client = TestClient(app)
+
+    try:
+        # Healthy trace store -> HTTP 200 ok
+        resp_ok = client.get("/health/ready")
+        assert resp_ok.status_code == 200
+        data_ok = resp_ok.json()
+        assert data_ok["status"] == "ok"
+        assert data_ok["dependencies"]["local_trace_store"]["status"] == "ok"
+        assert data_ok["dependencies"]["local_trace_store"]["error"] is None
+
+        # 3. Corrupted workspace trace_index.db -> HTTP 200 degraded (NOT 503)
+        corrupt_ws = tmp_path / "traces_corrupt" / "ws-broken"
+        corrupt_ws.mkdir(parents=True)
+        (corrupt_ws / "trace_index.db").write_bytes(b"corrupted-sqlite-header")
+        monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces_corrupt"))
+        registry.clear_cache()
+
+        resp_corrupt = client.get("/health/ready")
+        assert resp_corrupt.status_code == 200
+        data_corrupt = resp_corrupt.json()
+        assert data_corrupt["status"] == "degraded"
+        assert data_corrupt["dependencies"]["local_trace_store"]["status"] == "degraded"
+        assert data_corrupt["dependencies"]["local_trace_store"]["error"] == "probe_failed: DatabaseError"
+
+        # 4. Unreadable/unwritable LOCAL_TRACE_DIR -> HTTP 200 degraded (NOT 503)
+        unreadable_dir = tmp_path / "traces_unreadable"
+        unreadable_dir.mkdir()
+        monkeypatch.setenv("LOCAL_TRACE_DIR", str(unreadable_dir))
+        orig_access = readiness_mod.os.access
+        monkeypatch.setattr(
+            readiness_mod.os,
+            "access",
+            lambda path, mode: False if str(path) == str(unreadable_dir) else orig_access(path, mode),
+        )
+        registry.clear_cache()
+
+        resp_perm = client.get("/health/ready")
+        assert resp_perm.status_code == 200
+        data_perm = resp_perm.json()
+        assert data_perm["status"] == "degraded"
+        assert data_perm["dependencies"]["local_trace_store"]["status"] == "degraded"
+        assert data_perm["dependencies"]["local_trace_store"]["error"] == "probe_failed: PermissionError"
+    finally:
+        get_settings.cache_clear()
+        reset_trace_writer_stats()
         reset_langfuse_client()
