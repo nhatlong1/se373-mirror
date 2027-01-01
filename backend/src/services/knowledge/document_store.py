@@ -371,6 +371,7 @@ class DocumentStore:
             as_type="span",
             metadata=span_meta,
             record_exception_as_error=False,
+            require_active_trace=True,
         ) as lf_obs:
             method = getattr(self._s3, operation)
             try:

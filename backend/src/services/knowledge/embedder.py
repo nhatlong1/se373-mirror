@@ -165,6 +165,7 @@ def _emit_embedding_trace(
             model=model_name,
             metadata=lf_meta,
             trace_callback=trace_callback,
+            require_active_trace=True,
         ) as lf_obs:
             update_langfuse_observation(
                 lf_obs,
@@ -261,6 +262,7 @@ def _trace_embedding_call(
         model=model_name,
         metadata=start_meta,
         trace_callback=trace_callback,
+        require_active_trace=True,
     ) as lf_obs:
         try:
             yield ctx

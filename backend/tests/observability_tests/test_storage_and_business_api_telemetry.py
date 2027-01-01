@@ -247,6 +247,90 @@ def test_vector_store_logs_latency_slow_queries_and_non_404_errors_while_preserv
     assert "qdrant._hybrid_query" in span_names
 
 
+def test_retry_transport_call_records_error_level_on_unexpected_exceptions_and_leaves_404_unflagged(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _SpanRecorder()
+    monkeypatch.setattr(vs_mod, "langfuse_observation", recorder.observe)
+    monkeypatch.setattr(vs_mod, "update_langfuse_observation", recorder.update)
+    monkeypatch.setattr(vs_mod, "RETRY_DELAY_SECONDS", 0.0)
+
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.vector_store"):
+        # 1. httpx.ConnectError -> logs ERROR with exc_info and marks span ERROR before re-raising
+        caplog.clear()
+        with pytest.raises(httpx.ConnectError, match="connection refused"):
+            vs_mod._retry_transport_call(
+                "query_points",
+                MagicMock(side_effect=httpx.ConnectError("connection refused")),
+                target_label="ws_col",
+            )
+        connect_logs = [
+            r for r in caplog.records if r.levelno == logging.ERROR and "Qdrant operation error" in r.getMessage()
+        ]
+        assert len(connect_logs) == 1
+        assert connect_logs[0].exc_info is not None
+        assert getattr(connect_logs[0], "error_type", None) == "ConnectError"
+        connect_span = recorder.spans[-1]
+        assert connect_span["name"] == "qdrant.query_points"
+        assert len(connect_span["updates"]) == 1
+        assert connect_span["updates"][0]["level"] == "ERROR"
+        assert "ConnectError" in connect_span["updates"][0]["status_message"]
+
+        # 2. RuntimeError -> logs ERROR with exc_info and marks span ERROR before re-raising
+        caplog.clear()
+        with pytest.raises(RuntimeError, match="unexpected qdrant crash"):
+            vs_mod._retry_transport_call(
+                "upsert",
+                MagicMock(side_effect=RuntimeError("unexpected qdrant crash")),
+                target_label="ws_col",
+            )
+        rt_logs = [
+            r for r in caplog.records if r.levelno == logging.ERROR and "Qdrant operation error" in r.getMessage()
+        ]
+        assert len(rt_logs) == 1
+        assert rt_logs[0].exc_info is not None
+        assert getattr(rt_logs[0], "error_type", None) == "RuntimeError"
+        rt_span = recorder.spans[-1]
+        assert rt_span["name"] == "qdrant.upsert"
+        assert len(rt_span["updates"]) == 1
+        assert rt_span["updates"][0]["level"] == "ERROR"
+        assert "RuntimeError" in rt_span["updates"][0]["status_message"]
+
+        # 3. HTTP 404 UnexpectedResponse -> stays unflagged (no ERROR log, no ERROR span update)
+        caplog.clear()
+        not_found = UnexpectedResponse(
+            status_code=404,
+            reason_phrase="Not Found",
+            content=b"Collection not found",
+            headers=httpx.Headers(),
+        )
+        with pytest.raises(UnexpectedResponse):
+            vs_mod._retry_transport_call(
+                "get_collection",
+                MagicMock(side_effect=not_found),
+                target_label="ws_col",
+            )
+        assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+        assert recorder.spans[-1]["updates"] == []
+
+        # 4. Retry-exhausted TimeoutException -> logged and marked ERROR exactly once (no double-handling)
+        caplog.clear()
+        with pytest.raises(httpx.ReadTimeout):
+            vs_mod._retry_transport_call(
+                "scroll",
+                MagicMock(side_effect=httpx.ReadTimeout("timed out")),
+                target_label="ws_col",
+            )
+        timeout_logs = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(timeout_logs) == 1
+        assert "retry exhausted" in timeout_logs[0].getMessage()
+        timeout_span = recorder.spans[-1]
+        assert len(timeout_span["updates"]) == 1
+        assert timeout_span["updates"][0]["level"] == "ERROR"
+        assert "ReadTimeout" in timeout_span["updates"][0]["status_message"]
+
+
 # --------------------------------------------------------------------------- DocumentStore telemetry
 
 

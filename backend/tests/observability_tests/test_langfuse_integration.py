@@ -928,31 +928,35 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     )
     callable_events: list[dict[str, Any]] = []
 
+    from observability.langfuse_client import langfuse_observation
+
     with patch("langfuse.Langfuse", return_value=lf_client):
-        embedder.embed_texts(["Chunk body secret 0901234567", "Chunk 2"], trace_callback=local_handler)
-        embedder.embed_query("Gọi 0901234567 để đặt hoa", trace_callback=callable_events.append)
-        embedder.embed_sparse_texts(["Chunk A", "Chunk B"], trace_callback=local_handler)
-        embedder.embed_sparse_query("hoa hồng", trace_callback=callable_events.append)
+        with langfuse_observation("test.embedder.parent"):
+            embedder.embed_texts(["Chunk body secret 0901234567", "Chunk 2"], trace_callback=local_handler)
+            embedder.embed_query("Gọi 0901234567 để đặt hoa", trace_callback=callable_events.append)
+            embedder.embed_sparse_texts(["Chunk A", "Chunk B"], trace_callback=local_handler)
+            embedder.embed_sparse_query("hoa hồng", trace_callback=callable_events.append)
 
-        # Error path masks PII/secrets in Langfuse observation
-        embedder._client.embeddings.create.side_effect = RuntimeError(
-            "Upstream failed for 0901234567 with sk-lf-secretkey12345678"  # pragma: allowlist secret
-        )
-        with pytest.raises(RuntimeError):
-            embedder.embed_query("test error", trace_callback=callable_events.append)
+            # Error path masks PII/secrets in Langfuse observation
+            embedder._client.embeddings.create.side_effect = RuntimeError(
+                "Upstream failed for 0901234567 with sk-lf-secretkey12345678"  # pragma: allowlist secret
+            )
+            with pytest.raises(RuntimeError):
+                embedder.embed_query("test error", trace_callback=callable_events.append)
 
-        # Direct _emit_embedding_trace without trace_callback still emits Langfuse observation
-        _emit_embedding_trace(
-            None,
-            operation="custom_embed",
-            batch_size=3,
-            latency_ms=12.5,
-            status="success",
-            model_name="text-embedding-3-small",
-        )
+            # Direct _emit_embedding_trace without trace_callback still emits Langfuse observation inside active trace
+            _emit_embedding_trace(
+                None,
+                operation="custom_embed",
+                batch_size=3,
+                latency_ms=12.5,
+                status="success",
+                model_name="text-embedding-3-small",
+            )
 
-    assert len(lf_client.observations) == 6
-    by_name = [obs["name"] for obs in lf_client.observations]
+    embedding_observations = [obs for obs in lf_client.observations if obs["as_type"] == "embedding"]
+    assert len(embedding_observations) == 6
+    by_name = [obs["name"] for obs in embedding_observations]
     assert by_name == [
         "kb.embedding.embed_texts",
         "kb.embedding.embed_query",
@@ -961,10 +965,10 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
         "kb.embedding.embed_query",
         "kb.embedding.custom_embed",
     ]
-    assert all(obs["as_type"] == "embedding" for obs in lf_client.observations)
+    assert all(obs["as_type"] == "embedding" for obs in embedding_observations)
 
     # Raw chunk body must not appear in Langfuse embedding span attributes; usage_details and cost_details are recorded
-    dense_batch_obs = lf_client.observations[0]
+    dense_batch_obs = embedding_observations[0]
     assert "Chunk body secret" not in str(dense_batch_obs)
     assert dense_batch_obs["model"] == "text-embedding-3-small"
     assert dense_batch_obs["metadata"]["batch_size"] == 2
@@ -976,17 +980,17 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     assert dense_batch_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.000004)
     assert not dense_batch_obs["metadata"].get("unpriced_model")
 
-    dense_query_obs = lf_client.observations[1]
+    dense_query_obs = embedding_observations[1]
     assert dense_query_obs["usage_details"] == {"input": 50, "total": 50}
     assert dense_query_obs["cost_details"] == {"input": pytest.approx(0.000001), "total": pytest.approx(0.000001)}
 
-    sparse_batch_obs = lf_client.observations[2]
+    sparse_batch_obs = embedding_observations[2]
     assert sparse_batch_obs["model"] == "test-bm25"
     assert sparse_batch_obs["metadata"]["batch_size"] == 2
     assert "cost_details" not in sparse_batch_obs
 
     # Masked error in Langfuse observation
-    err_obs = lf_client.observations[4]
+    err_obs = embedding_observations[4]
     assert err_obs["level"] == "ERROR"
     assert "cost_details" not in err_obs
     assert "0901234567" not in (err_obs["status_message"] or "")
@@ -994,7 +998,7 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
     assert REDACTED_PHONE in (err_obs["status_message"] or "")
     assert REDACTED_SECRET in (err_obs["status_message"] or "")
 
-    direct_no_usage_obs = lf_client.observations[5]
+    direct_no_usage_obs = embedding_observations[5]
     assert "cost_details" not in direct_no_usage_obs
 
     # Backward-compatible callable hook & local JSONL handler both received events
@@ -1006,7 +1010,7 @@ def test_embedder_emits_langfuse_observations_masks_errors_and_preserves_hooks(
 def test_embedder_cost_details_for_overrides_unpriced_direct_and_fail_open(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from observability.langfuse_client import get_langfuse_status, reset_langfuse_client
+    from observability.langfuse_client import get_langfuse_status, langfuse_observation, reset_langfuse_client
     from services.knowledge.embedder import KnowledgeEmbedder, _emit_embedding_trace
 
     _enable_langfuse_env(monkeypatch)
@@ -1040,75 +1044,77 @@ def test_embedder_cost_details_for_overrides_unpriced_direct_and_fail_open(
     )
 
     with patch("langfuse.Langfuse", return_value=lf_client):
-        # 1. Custom model priced via MODEL_PRICING_OVERRIDES forwards native cost_details
-        override_embedder.embed_query("pricing override query")
+        with langfuse_observation("test.embedder.cost_details.parent"):
+            # 1. Custom model priced via MODEL_PRICING_OVERRIDES forwards native cost_details
+            override_embedder.embed_query("pricing override query")
 
-        # 2. Unpriced model omits cost_details to avoid writing a false $0.00 override
-        unpriced_embedder.embed_query("unpriced model query")
+            # 2. Unpriced model omits cost_details to avoid writing a false $0.00 override
+            unpriced_embedder.embed_query("unpriced model query")
 
-        # 3. Direct _emit_embedding_trace: priced, unpriced, and tokenless
-        _emit_embedding_trace(
-            None,
-            operation="direct_priced",
-            batch_size=2,
-            latency_ms=10.0,
-            status="success",
-            model_name="custom-embed-v1",
-            prompt_tokens=500,
-            total_tokens=500,
-            estimated_cost_usd=0.00025,
-            unpriced_model=False,
-        )
-        _emit_embedding_trace(
-            None,
-            operation="direct_unpriced",
-            batch_size=2,
-            latency_ms=10.0,
-            status="success",
-            model_name="unknown-unpriced-embed",
-            prompt_tokens=500,
-            total_tokens=500,
-            estimated_cost_usd=0.0,
-            unpriced_model=True,
-        )
-        _emit_embedding_trace(
-            None,
-            operation="direct_no_tokens",
-            batch_size=2,
-            latency_ms=10.0,
-            status="success",
-            model_name="custom-embed-v1",
-            estimated_cost_usd=0.00025,
-            unpriced_model=False,
-        )
+            # 3. Direct _emit_embedding_trace: priced, unpriced, and tokenless
+            _emit_embedding_trace(
+                None,
+                operation="direct_priced",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="custom-embed-v1",
+                prompt_tokens=500,
+                total_tokens=500,
+                estimated_cost_usd=0.00025,
+                unpriced_model=False,
+            )
+            _emit_embedding_trace(
+                None,
+                operation="direct_unpriced",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="unknown-unpriced-embed",
+                prompt_tokens=500,
+                total_tokens=500,
+                estimated_cost_usd=0.0,
+                unpriced_model=True,
+            )
+            _emit_embedding_trace(
+                None,
+                operation="direct_no_tokens",
+                batch_size=2,
+                latency_ms=10.0,
+                status="success",
+                model_name="custom-embed-v1",
+                estimated_cost_usd=0.00025,
+                unpriced_model=False,
+            )
 
-    assert len(lf_client.observations) == 5
+    embedding_observations = [obs for obs in lf_client.observations if obs["as_type"] == "embedding"]
+    assert len(embedding_observations) == 5
 
-    override_obs = lf_client.observations[0]
+    override_obs = embedding_observations[0]
     assert override_obs["model"] == "custom-embed-v1"
     assert override_obs["usage_details"] == {"input": 1000, "total": 1000}
     assert override_obs["cost_details"] == {"input": pytest.approx(0.0005), "total": pytest.approx(0.0005)}
     assert override_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.0005)
     assert not override_obs["metadata"].get("unpriced_model")
 
-    unpriced_obs = lf_client.observations[1]
+    unpriced_obs = embedding_observations[1]
     assert unpriced_obs["model"] == "unknown-unpriced-embed"
     assert unpriced_obs["usage_details"] == {"input": 1000, "total": 1000}
     assert "cost_details" not in unpriced_obs
     assert unpriced_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.0)
     assert unpriced_obs["metadata"]["unpriced_model"] is True
 
-    direct_priced_obs = lf_client.observations[2]
+    direct_priced_obs = embedding_observations[2]
     assert direct_priced_obs["usage_details"] == {"input": 500, "total": 500}
     assert direct_priced_obs["cost_details"] == {"input": pytest.approx(0.00025), "total": pytest.approx(0.00025)}
     assert direct_priced_obs["metadata"]["estimated_cost_usd"] == pytest.approx(0.00025)
 
-    direct_unpriced_obs = lf_client.observations[3]
+    direct_unpriced_obs = embedding_observations[3]
     assert direct_unpriced_obs["usage_details"] == {"input": 500, "total": 500}
     assert "cost_details" not in direct_unpriced_obs
     assert direct_unpriced_obs["metadata"]["unpriced_model"] is True
 
-    direct_no_tokens_obs = lf_client.observations[4]
+    direct_no_tokens_obs = embedding_observations[4]
     assert "usage_details" not in direct_no_tokens_obs
     assert "cost_details" not in direct_no_tokens_obs
 
@@ -1116,7 +1122,8 @@ def test_embedder_cost_details_for_overrides_unpriced_direct_and_fail_open(
     reset_langfuse_client()
     failing_lf_client = _RecordingLangfuseClient(fail_on_update=True)
     with patch("langfuse.Langfuse", return_value=failing_lf_client):
-        vec = override_embedder.embed_query("fail-open query")
+        with langfuse_observation("test.embedder.cost_details.fail_open_parent"):
+            vec = override_embedder.embed_query("fail-open query")
     assert len(vec) == 768
     status = get_langfuse_status()
     assert status["error_count"] >= 1
@@ -3496,6 +3503,189 @@ def test_uc03_standalone_pre_loop_and_post_loop_exceptions_mark_root_obs_and_jso
     assert "pre-loop inbound failure" in str(records["run-uc03-pre-err"].get("error", ""))
     assert records["run-uc03-post-err"]["status"] == "error"
     assert "post-loop save failure" in str(records["run-uc03-post-err"].get("error", ""))
+
+
+def test_langfuse_observation_require_active_trace_guard_and_conflict_short_circuit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from core.logging import langfuse_trace_id_var
+    from observability.langfuse_client import langfuse_observation
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        # 1. No active trace, no callback, no ambient trace_id -> yields None and skips start_as_current_observation
+        with langfuse_observation("test.guard.skipped", require_active_trace=True) as obs:
+            assert obs is None
+        assert lf_client.observations == []
+
+        # 2. Whitespace-only ambient trace_id is treated as absent
+        ws_tok = langfuse_trace_id_var.set("   ")
+        try:
+            with langfuse_observation("test.guard.whitespace", require_active_trace=True) as obs:
+                assert obs is None
+        finally:
+            langfuse_trace_id_var.reset(ws_tok)
+        assert lf_client.observations == []
+
+        # 3. Conflicting flags short-circuit both without and with an active trace
+        with langfuse_observation(
+            "test.guard.conflict_no_trace",
+            only_if_no_active_trace=True,
+            require_active_trace=True,
+        ) as obs:
+            assert obs is None
+        assert lf_client.observations == []
+
+        with langfuse_observation("test.guard.parent") as parent_obs:
+            assert parent_obs is not None
+            # 4. Inside an active trace -> child observation opens normally
+            with langfuse_observation("test.guard.child_active", require_active_trace=True) as child_obs:
+                assert child_obs is not None
+            # Conflicting flags still short-circuit inside an active trace
+            with langfuse_observation(
+                "test.guard.conflict_with_trace",
+                only_if_no_active_trace=True,
+                require_active_trace=True,
+            ) as conflict_obs:
+                assert conflict_obs is None
+
+        # 5. Fallback via trace_callback opens child observation with trace_context
+        cb_cfg = {"metadata": {"langfuse_trace_id": "11111111111111111111111111111111"}}
+        with langfuse_observation(
+            "test.guard.child_callback",
+            trace_callback=cb_cfg,
+            require_active_trace=True,
+        ) as cb_obs:
+            assert cb_obs is not None
+
+        # 6. Fallback via ambient langfuse_trace_id_var opens child observation with trace_context
+        amb_tok = langfuse_trace_id_var.set("22222222222222222222222222222222")
+        try:
+            with langfuse_observation("test.guard.child_ambient", require_active_trace=True) as amb_obs:
+                assert amb_obs is not None
+        finally:
+            langfuse_trace_id_var.reset(amb_tok)
+
+    by_name = {o["name"]: o for o in lf_client.observations}
+    assert set(by_name) == {
+        "test.guard.parent",
+        "test.guard.child_active",
+        "test.guard.child_callback",
+        "test.guard.child_ambient",
+    }
+    assert by_name["test.guard.child_active"]["parent_id"] == by_name["test.guard.parent"]["id"]
+    assert by_name["test.guard.child_callback"]["trace_id"] == "11111111111111111111111111111111"
+    assert by_name["test.guard.child_ambient"]["trace_id"] == "22222222222222222222222222222222"
+
+
+def test_external_io_wrappers_skip_langfuse_observation_without_active_trace(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import asyncio
+
+    import httpx
+
+    from observability.langfuse_client import langfuse_observation
+    from services.knowledge.document_store import DocumentStore
+    from services.knowledge.embedder import _emit_embedding_trace, _trace_embedding_call
+    from services.knowledge.vector_store import _retry_transport_call
+    from tools.api_client import BusinessApiClient
+
+    _enable_langfuse_env(monkeypatch)
+    lf_client = _RecordingLangfuseClient()
+
+    fake_s3 = MagicMock()
+    fake_s3.get_object.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+    doc_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    doc_store._s3 = fake_s3
+
+    sync_http = httpx.Client(
+        base_url="https://api.example.com",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+    )
+    async_http = httpx.AsyncClient(
+        base_url="https://api.example.com",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+    )
+    api_client = BusinessApiClient(
+        "https://api.example.com",
+        http_client=sync_http,
+        async_http_client=async_http,
+        sleep=lambda _: None,
+    )
+    callable_events: list[dict[str, Any]] = []
+
+    async def _run_arequest() -> Any:
+        return await api_client.arequest("GET", "/meta")
+
+    try:
+        with patch("langfuse.Langfuse", return_value=lf_client):
+            # All 6 external I/O wrapper entrypoints skip creating observations when no trace is active
+            doc_store._call_s3("get_object", Bucket="kb-bucket", Key="doc.json")
+            assert _retry_transport_call("scroll", lambda: ["point"], target_label="kb-col") == ["point"]
+            _emit_embedding_trace(
+                callable_events.append,
+                operation="embed_query",
+                batch_size=1,
+                latency_ms=4.2,
+                status="success",
+                model_name="text-embedding-3-small",
+            )
+            with _trace_embedding_call(
+                operation="embed_texts",
+                model_name="text-embedding-3-small",
+                batch_size=2,
+                trace_callback=callable_events.append,
+            ):
+                pass
+            assert api_client.request("GET", "/meta").ok is True
+            assert asyncio.run(_run_arequest()).ok is True
+
+            assert lf_client.observations == []
+            assert [ev["operation"] for ev in callable_events] == ["embed_query", "embed_texts"]
+
+            # Inside an active parent trace, all 6 attach child observations normally
+            with langfuse_observation("test.io.parent"):
+                doc_store._call_s3("get_object", Bucket="kb-bucket", Key="doc.json")
+                _retry_transport_call("scroll", lambda: ["point"], target_label="kb-col")
+                _emit_embedding_trace(
+                    None,
+                    operation="embed_query",
+                    batch_size=1,
+                    latency_ms=4.2,
+                    status="success",
+                    model_name="text-embedding-3-small",
+                )
+                with _trace_embedding_call(
+                    operation="embed_texts",
+                    model_name="text-embedding-3-small",
+                    batch_size=2,
+                ):
+                    pass
+                assert api_client.request("GET", "/meta").ok is True
+                assert asyncio.run(_run_arequest()).ok is True
+    finally:
+        api_client.close()
+        asyncio.run(async_http.aclose())
+
+    parent = next(o for o in lf_client.observations if o["name"] == "test.io.parent")
+    child_names = [o["name"] for o in lf_client.observations if o["name"] != "test.io.parent"]
+    assert child_names == [
+        "s3.get_object",
+        "qdrant.scroll",
+        "kb.embedding.embed_query",
+        "kb.embedding.embed_texts",
+        "business_api.GET",
+        "business_api.GET",
+    ]
+    assert all(o["trace_id"] == parent["trace_id"] for o in lf_client.observations)
 
 
 def test_load_langfuse_config_logs_fallback_and_terminal_config_errors(caplog: pytest.LogCaptureFixture):
