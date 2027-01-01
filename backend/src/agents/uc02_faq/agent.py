@@ -48,6 +48,8 @@ from core.config import UC02_TOOL_NAMES, current_date, load_agent_config, load_b
 from core.llm import build_chat_model
 from core.logging import with_current_context
 from observability.langfuse_client import (
+    DeferredLangfuseObservation,
+    langfuse_deferred_observation,
     langfuse_observation,
     run_with_otel_context,
     update_langfuse_observation,
@@ -270,6 +272,49 @@ def _safe_langfuse_observation(
                 cm.__exit__(*exc_info)
             except Exception:  # telemetry failures must never break FAQ turns
                 logger.debug("UC-02 Langfuse observation '%s' failed to close", name, exc_info=True)
+
+
+@contextmanager
+def _safe_langfuse_deferred_observation(
+    name: str,
+    *,
+    as_type: Literal["span", "tool"] = "span",
+    input: Any = None,
+    metadata: dict[str, Any] | None = None,
+    trace_callback: Any = None,
+) -> Generator[DeferredLangfuseObservation, None, None]:
+    """Open a fail-open deferred-end Langfuse observation that swallows masking or wrapper errors."""
+    cm: Any | None = None
+    handle: DeferredLangfuseObservation | None = None
+    try:
+        cm = langfuse_deferred_observation(
+            name,
+            as_type=as_type,
+            input=input,
+            metadata=metadata,
+            trace_callback=trace_callback,
+        )
+        handle = cm.__enter__()
+    except Exception:  # telemetry and masking failures must never break FAQ turns
+        logger.debug("UC-02 deferred Langfuse observation '%s' failed to start", name, exc_info=True)
+        cm = None
+        handle = None
+
+    if handle is None:
+        handle = DeferredLangfuseObservation(None, name=name)
+
+    exc_info: tuple[Any, Any, Any] = (None, None, None)
+    try:
+        yield handle
+    except BaseException as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+        raise
+    finally:
+        if cm is not None:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception:  # telemetry failures must never break FAQ turns
+                logger.debug("UC-02 deferred Langfuse observation '%s' failed to close", name, exc_info=True)
 
 
 def _safe_update_langfuse_observation(
@@ -1980,75 +2025,90 @@ class FaqAgent:
             input_payload = raw_args if raw_args is not None else {}
             kind = item["kind"]
 
+            sem_acquired = False
             try:
-                with _safe_langfuse_observation(
+                await semaphore.acquire()
+                sem_acquired = True
+
+                with _safe_langfuse_deferred_observation(
                     f"uc02.tool.{tool_name}",
                     as_type="tool",
                     input=input_payload,
                     metadata={"workspace_id": self.workspace_id, "tool_name": tool_name},
                     trace_callback=trace_callback,
-                ) as lf_obs:
+                ) as lf_handle:
+                    lf_obs = lf_handle.observation
                     io_res: Any = None
                     io_exc: Exception | None = None
                     t0: float | None = None
                     elapsed_ms: float | None = None
+                    io_end_time_ns: int | None = None
                     try:
-                        async with semaphore:
-                            t0 = time.perf_counter()
-                            item["t0"] = t0
-                            try:
-                                if kind == "search_kb":
-                                    parsed = item["parsed"]
-                                    aquery = getattr(self.retriever, "aquery", None)
-                                    target_fn = aquery if inspect.iscoroutinefunction(aquery) else self.retriever.query
-                                    retriever_kwargs: dict[str, Any] = (
-                                        {"doc_ids": parsed.doc_ids} if parsed.doc_ids is not None else {}
-                                    )
-                                    if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
-                                        retriever_kwargs["trace_callback"] = trace_callback
-                                    io_res = await acall_maybe_async(
-                                        aquery,
-                                        self.retriever.query,
-                                        workspace_id=self.namespace,
-                                        query_text=parsed.query,
-                                        top_k=self.top_k,
-                                        relevance_threshold=self.relevance_threshold,
-                                        coalesce=self.coalesce,
-                                        max_chunks_per_doc=self.max_chunks_per_doc,
-                                        **retriever_kwargs,
-                                    )
-                                elif kind == "read_chunks":
-                                    parsed = item["parsed"]
-                                    aread = getattr(self.retriever, "aread_chunks", None)
-                                    target_fn = (
-                                        aread if inspect.iscoroutinefunction(aread) else self.retriever.read_chunks
-                                    )
-                                    read_kwargs: dict[str, Any] = {}
-                                    if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
-                                        read_kwargs["trace_callback"] = trace_callback
-                                    io_res = await acall_maybe_async(
-                                        aread,
-                                        self.retriever.read_chunks,
-                                        workspace_id=self.namespace,
-                                        doc_id=parsed.doc_id,
-                                        start_chunk=parsed.start_chunk,
-                                        limit=item["effective_limit"],
-                                        **read_kwargs,
-                                    )
-                                elif kind == "list_documents":
-                                    catalog_kwargs: dict[str, Any] = {"trace_callback": trace_callback}
-                                    if supports_kwarg(self._load_document_catalog, "raise_on_error"):
-                                        catalog_kwargs["raise_on_error"] = True
-                                    io_res = await asyncio.to_thread(self._load_document_catalog, **catalog_kwargs)
-                                elif kind == "query_table":
-                                    io_res = await asyncio.to_thread(
-                                        item["table_svc"].query, self.namespace, item["parsed"]
-                                    )
-                            except Exception as exc:  # noqa: BLE001 - deferred to ordered commit outcome
-                                # logging-guardrail: ignore[broad-except]: logged in _commit_scheduled_tool_result
-                                io_exc = exc
-                            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-                            item["latency_ms"] = elapsed_ms
+                        try:
+                            with lf_handle.activate():
+                                t0 = time.perf_counter()
+                                item["t0"] = t0
+                                try:
+                                    if kind == "search_kb":
+                                        parsed = item["parsed"]
+                                        aquery = getattr(self.retriever, "aquery", None)
+                                        target_fn = (
+                                            aquery if inspect.iscoroutinefunction(aquery) else self.retriever.query
+                                        )
+                                        retriever_kwargs: dict[str, Any] = (
+                                            {"doc_ids": parsed.doc_ids} if parsed.doc_ids is not None else {}
+                                        )
+                                        if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
+                                            retriever_kwargs["trace_callback"] = trace_callback
+                                        io_res = await acall_maybe_async(
+                                            aquery,
+                                            self.retriever.query,
+                                            workspace_id=self.namespace,
+                                            query_text=parsed.query,
+                                            top_k=self.top_k,
+                                            relevance_threshold=self.relevance_threshold,
+                                            coalesce=self.coalesce,
+                                            max_chunks_per_doc=self.max_chunks_per_doc,
+                                            **retriever_kwargs,
+                                        )
+                                    elif kind == "read_chunks":
+                                        parsed = item["parsed"]
+                                        aread = getattr(self.retriever, "aread_chunks", None)
+                                        target_fn = (
+                                            aread if inspect.iscoroutinefunction(aread) else self.retriever.read_chunks
+                                        )
+                                        read_kwargs: dict[str, Any] = {}
+                                        if trace_callback is not None and supports_kwarg(target_fn, "trace_callback"):
+                                            read_kwargs["trace_callback"] = trace_callback
+                                        io_res = await acall_maybe_async(
+                                            aread,
+                                            self.retriever.read_chunks,
+                                            workspace_id=self.namespace,
+                                            doc_id=parsed.doc_id,
+                                            start_chunk=parsed.start_chunk,
+                                            limit=item["effective_limit"],
+                                            **read_kwargs,
+                                        )
+                                    elif kind == "list_documents":
+                                        catalog_kwargs: dict[str, Any] = {"trace_callback": trace_callback}
+                                        if supports_kwarg(self._load_document_catalog, "raise_on_error"):
+                                            catalog_kwargs["raise_on_error"] = True
+                                        io_res = await asyncio.to_thread(self._load_document_catalog, **catalog_kwargs)
+                                    elif kind == "query_table":
+                                        io_res = await asyncio.to_thread(
+                                            item["table_svc"].query, self.namespace, item["parsed"]
+                                        )
+                                except Exception as exc:  # noqa: BLE001 - deferred to ordered commit outcome
+                                    # logging-guardrail: ignore[broad-except]: logged in _commit_scheduled_tool_result
+                                    io_exc = exc
+                                io_end_time_ns = time.time_ns()
+                                elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+                                item["latency_ms"] = elapsed_ms
+                                lf_handle.set_end_time(io_end_time_ns)
+                        finally:
+                            if sem_acquired:
+                                semaphore.release()
+                                sem_acquired = False
 
                         if prev_event is not None:
                             await prev_event.wait()
@@ -2066,6 +2126,9 @@ class FaqAgent:
                             latency_ms=elapsed_ms,
                         )
                     except BaseException as exc:
+                        if io_end_time_ns is None:
+                            io_end_time_ns = time.time_ns()
+                        lf_handle.set_end_time(io_end_time_ns)
                         if elapsed_ms is None:
                             elapsed_ms = round((time.perf_counter() - t0) * 1000, 2) if t0 is not None else 0.0
                             item["latency_ms"] = elapsed_ms
@@ -2088,6 +2151,9 @@ class FaqAgent:
                         )
                         raise
             finally:
+                if sem_acquired:
+                    semaphore.release()
+                    sem_acquired = False
                 done_event.set()
 
         if scheduled_indices:

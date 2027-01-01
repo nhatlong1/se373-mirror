@@ -3542,3 +3542,122 @@ def test_load_langfuse_config_logs_fallback_and_terminal_config_errors(caplog: p
     assert "ws-terminal" in warn_recs[0].getMessage()
     assert "ws-terminal" in err_recs[0].getMessage()
     assert getattr(err_recs[0], "workspace_id", None) == "ws-terminal"
+
+
+def test_langfuse_deferred_observation_activates_otel_span_and_ends_with_custom_timestamp(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from opentelemetry import trace as otel_trace
+
+    from observability.langfuse_client import (
+        langfuse_deferred_observation,
+        update_langfuse_observation,
+    )
+
+    _enable_langfuse_env(monkeypatch)
+
+    started_calls: list[dict[str, Any]] = []
+    ended_calls: list[int | None] = []
+    updates: list[dict[str, Any]] = []
+
+    class _FakeOtelSpan(otel_trace.NonRecordingSpan):
+        def __init__(self, name: str) -> None:
+            super().__init__(otel_trace.INVALID_SPAN_CONTEXT)
+            self.name = name
+
+    class _DeferredObs:
+        def __init__(self, name: str) -> None:
+            self._otel_span = _FakeOtelSpan(name)
+
+        def update(self, **kwargs: Any) -> None:
+            updates.append(dict(kwargs))
+
+        def end(self, *, end_time: int | None = None) -> None:
+            ended_calls.append(end_time)
+
+    class _DeferredClient:
+        def get_current_trace_id(self) -> str | None:
+            return None
+
+        def start_observation(self, **kwargs: Any) -> _DeferredObs:
+            started_calls.append(dict(kwargs))
+            return _DeferredObs(str(kwargs["name"]))
+
+    fake_cb = SimpleNamespace(last_trace_id="trace-deferred-123")
+    custom_end_ns = 1_760_000_000_123_456_789
+
+    with patch("langfuse.Langfuse", return_value=_DeferredClient()):
+        with langfuse_deferred_observation(
+            "uc02.tool.search_kb",
+            as_type="tool",
+            input={"phone": "0901234567"},
+            metadata={"workspace_id": "moc-mien-florist"},
+            trace_callback=fake_cb,
+        ) as handle:
+            assert handle.observation is not None
+            # Span is NOT active in OTel context outside activate()
+            assert getattr(otel_trace.get_current_span(), "name", None) is None
+            with handle.activate() as active_obs:
+                assert active_obs is handle.observation
+                assert getattr(otel_trace.get_current_span(), "name", None) == "uc02.tool.search_kb"
+            # Span is deactivated immediately after activate(), still not ended
+            assert getattr(otel_trace.get_current_span(), "name", None) is None
+            assert ended_calls == []
+
+            update_langfuse_observation(handle.observation, output="ok", metadata={"added_count": 1})
+            handle.set_end_time(custom_end_ns)
+
+    assert len(started_calls) == 1
+    assert started_calls[0]["name"] == "uc02.tool.search_kb"
+    assert started_calls[0]["as_type"] == "tool"
+    assert started_calls[0]["trace_context"] == {"trace_id": "trace-deferred-123"}
+    assert started_calls[0]["input"]["phone"] == REDACTED_PHONE
+    assert len(updates) == 1
+    assert updates[0]["output"] == "ok"
+    assert ended_calls == [custom_end_ns]
+
+
+def test_langfuse_deferred_observation_falls_back_to_start_as_current_and_handles_errors(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from observability.langfuse_client import get_langfuse_status, langfuse_deferred_observation
+
+    _enable_langfuse_env(monkeypatch)
+
+    # 1. Client stub without start_observation falls back to start_as_current_observation
+    lf_client = _RecordingLangfuseClient()
+    with patch("langfuse.Langfuse", return_value=lf_client):
+        with pytest.raises(RuntimeError, match="deferred boom"):
+            with langfuse_deferred_observation("test.deferred_fallback", as_type="tool") as handle:
+                assert handle.observation is not None
+                with handle.activate() as active_obs:
+                    assert active_obs is handle.observation
+                handle.set_end_time(123_456_789)
+                raise RuntimeError("deferred boom")
+
+    assert len(lf_client.observations) == 1
+    assert lf_client.observations[0]["name"] == "test.deferred_fallback"
+    assert lf_client.observations[0]["level"] == "ERROR"
+    assert lf_client.observations[0]["status_message"] == "RuntimeError"
+
+    # 2. Fail-open when start_observation or end raises
+    reset_langfuse_client()
+
+    class _FailingEndObs:
+        def end(self, *, end_time: int | None = None) -> None:
+            raise RuntimeError("end exploded")
+
+    class _FailingEndClient:
+        def get_current_trace_id(self) -> str | None:
+            return None
+
+        def start_observation(self, **kwargs: Any) -> _FailingEndObs:
+            return _FailingEndObs()
+
+    with patch("langfuse.Langfuse", return_value=_FailingEndClient()):
+        with langfuse_deferred_observation("test.deferred_end_fail") as handle:
+            handle.set_end_time(987_654_321)
+
+    status = get_langfuse_status()
+    assert status["error_count"] >= 1
+    assert status["last_error"] == "observation_exit: RuntimeError"
