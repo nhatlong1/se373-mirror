@@ -572,3 +572,118 @@ def test_api_client_for_sets_workspace_id(monkeypatch):
         assert client.workspace_id == "moc-mien-florist"
     finally:
         client.close()
+
+
+def test_sync_request_propagates_correlation_headers_without_mutating_client_defaults():
+    from core.logging import CorrelationEnvelope
+
+    calls: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"ok": True})
+
+    http = httpx.Client(
+        base_url="http://mock",
+        headers={"X-Api-Key": "biz-api-key-1"},  # pragma: allowlist secret
+        transport=httpx.MockTransport(handler),
+    )
+    api = BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None)
+
+    with CorrelationEnvelope(
+        request_id="req-sync-01",
+        workspace_id="ws-ambient",
+        trace_id="run-sync-01",
+        langfuse_trace_id="lf-sync-01",
+    ).bind():
+        resp = api.get("/orders")
+        assert resp.ok
+
+    assert len(calls) == 1
+    sent = calls[0].headers
+    assert sent["X-Api-Key"] == "biz-api-key-1"  # pragma: allowlist secret
+    assert sent["X-Request-ID"] == "req-sync-01"
+    assert sent["X-Workspace-ID"] == "ws-ambient"
+    assert sent["X-Trace-ID"] == "run-sync-01"
+    assert sent["X-Langfuse-Trace-ID"] == "lf-sync-01"
+
+    # Shared client default headers must never be mutated
+    assert "X-Request-ID" not in http.headers
+    assert "X-Workspace-ID" not in http.headers
+    assert "X-Trace-ID" not in http.headers
+    assert "X-Langfuse-Trace-ID" not in http.headers
+
+    # Subsequent call with unset/blank ContextVars sends no correlation headers
+    with CorrelationEnvelope(request_id="  ", workspace_id="", trace_id=None, langfuse_trace_id="").bind():
+        resp2 = api.get("/orders")
+        assert resp2.ok
+    sent2 = calls[1].headers
+    assert "X-Request-ID" not in sent2
+    assert "X-Workspace-ID" not in sent2
+    assert "X-Trace-ID" not in sent2
+    assert "X-Langfuse-Trace-ID" not in sent2
+
+    # Explicit client workspace_id overrides ambient workspace_id_var
+    api.workspace_id = "ws-explicit"
+    with CorrelationEnvelope(request_id="req-sync-02", workspace_id="ws-ambient").bind():
+        assert api.get("/orders").ok
+    assert calls[2].headers["X-Request-ID"] == "req-sync-02"
+    assert calls[2].headers["X-Workspace-ID"] == "ws-explicit"
+    assert "X-Trace-ID" not in calls[2].headers
+    assert "X-Langfuse-Trace-ID" not in calls[2].headers
+
+
+@pytest.mark.asyncio
+async def test_async_arequest_propagates_correlation_headers_without_mutating_defaults():
+    from core.logging import CorrelationEnvelope
+
+    calls: list[httpx.Request] = []
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"ok": True})
+
+    async_http = httpx.AsyncClient(
+        base_url="http://mock",
+        headers={"X-Api-Key": "biz-async-key-1"},  # pragma: allowlist secret
+        transport=httpx.MockTransport(handler),
+    )
+    api = BusinessApiClient(
+        "http://mock",
+        workspace_id="ws-async-explicit",
+        async_http_client=async_http,
+    )
+    try:
+        with CorrelationEnvelope(
+            request_id="req-async-01",
+            workspace_id="ws-ambient",
+            trace_id="run-async-01",
+            langfuse_trace_id="lf-async-01",
+        ).bind():
+            resp = await api.aget("/orders")
+            assert resp.ok
+
+        assert len(calls) == 1
+        sent = calls[0].headers
+        assert sent["X-Api-Key"] == "biz-async-key-1"  # pragma: allowlist secret
+        assert sent["X-Request-ID"] == "req-async-01"
+        assert sent["X-Workspace-ID"] == "ws-async-explicit"
+        assert sent["X-Trace-ID"] == "run-async-01"
+        assert sent["X-Langfuse-Trace-ID"] == "lf-async-01"
+
+        # Shared async client default headers must remain untouched
+        assert "X-Request-ID" not in async_http.headers
+        assert "X-Workspace-ID" not in async_http.headers
+        assert "X-Trace-ID" not in async_http.headers
+        assert "X-Langfuse-Trace-ID" not in async_http.headers
+
+        # Unset ContextVars omit request/trace headers while preserving explicit workspace_id
+        resp2 = await api.aget("/orders")
+        assert resp2.ok
+        sent2 = calls[1].headers
+        assert "X-Request-ID" not in sent2
+        assert sent2["X-Workspace-ID"] == "ws-async-explicit"
+        assert "X-Trace-ID" not in sent2
+        assert "X-Langfuse-Trace-ID" not in sent2
+    finally:
+        await api.aclose()

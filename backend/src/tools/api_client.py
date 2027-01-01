@@ -23,7 +23,7 @@ import httpcore
 import httpx
 
 from core.config import load_agent_config
-from core.logging import workspace_id_var
+from core.logging import build_correlation_headers, workspace_id_var
 from core.url_validation import (
     UnsafeUrlError,
     allow_private_business_api_urls,
@@ -330,6 +330,7 @@ class BusinessApiClient:
         clean_path = path.split("?", 1)[0]
         started = time.perf_counter()
         resolved_workspace_id = self.workspace_id or workspace_id_var.get()
+        request_headers = build_correlation_headers(workspace_id=self.workspace_id)
         target_host = getattr(getattr(self._http, "base_url", None), "host", None) or None
         obs_metadata: dict[str, Any] = {
             "idempotent": idempotent,
@@ -396,7 +397,13 @@ class BusinessApiClient:
                     attempt += 1
                     can_retry = attempt <= self.max_retries
                     try:
-                        resp = self._http.request(method, path, params=params, json=json)
+                        resp = self._http.request(
+                            method,
+                            path,
+                            params=params,
+                            json=json,
+                            headers=request_headers or None,
+                        )
                     except UnsafeUrlError as exc:
                         result, log_extra = _finalize_error(
                             "API_URL_BLOCKED",
@@ -578,6 +585,7 @@ class BusinessApiClient:
         clean_path = path.split("?", 1)[0]
         started = time.perf_counter()
         resolved_workspace_id = self.workspace_id or workspace_id_var.get()
+        request_headers = build_correlation_headers(workspace_id=self.workspace_id)
         target_host = getattr(getattr(async_http, "base_url", None), "host", None) or None
         obs_metadata: dict[str, Any] = {
             "idempotent": idempotent,
@@ -644,7 +652,13 @@ class BusinessApiClient:
                     attempt += 1
                     can_retry = attempt <= self.max_retries
                     try:
-                        resp = await async_http.request(method, path, params=params, json=json)
+                        resp = await async_http.request(
+                            method,
+                            path,
+                            params=params,
+                            json=json,
+                            headers=request_headers or None,
+                        )
                     except UnsafeUrlError as exc:
                         result, log_extra = _finalize_error(
                             "API_URL_BLOCKED",

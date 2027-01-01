@@ -20,6 +20,11 @@ workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=No
 trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
 langfuse_trace_id_var: ContextVar[str | None] = ContextVar("langfuse_trace_id", default=None)
 
+HEADER_REQUEST_ID = "X-Request-ID"
+HEADER_WORKSPACE_ID = "X-Workspace-ID"
+HEADER_TRACE_ID = "X-Trace-ID"
+HEADER_LANGFUSE_TRACE_ID = "X-Langfuse-Trace-ID"
+
 
 @dataclass(frozen=True, slots=True)
 class CorrelationEnvelope:
@@ -91,6 +96,40 @@ class CorrelationEnvelope:
             trace_id_var.reset(trace_token)
             workspace_id_var.reset(ws_token)
             request_id_var.reset(req_token)
+
+
+def build_correlation_headers(
+    *,
+    workspace_id: str | None = None,
+    include_trace_headers: bool = True,
+) -> dict[str, str]:
+    """Build outbound HTTP correlation headers from ambient ContextVars.
+
+    Maps non-empty ambient values to ``X-Request-ID``, ``X-Workspace-ID``, ``X-Trace-ID``,
+    and ``X-Langfuse-Trace-ID``. Accepts an explicit ``workspace_id`` override (falling back
+    to ``workspace_id_var`` when omitted or blank). Omitted or blank values produce no header.
+    """
+    headers: dict[str, str] = {}
+    resolved_request_id = CorrelationEnvelope._normalize(request_id_var.get())
+    if resolved_request_id:
+        headers[HEADER_REQUEST_ID] = resolved_request_id
+
+    resolved_workspace_id = CorrelationEnvelope._normalize(workspace_id) or CorrelationEnvelope._normalize(
+        workspace_id_var.get()
+    )
+    if resolved_workspace_id:
+        headers[HEADER_WORKSPACE_ID] = resolved_workspace_id
+
+    if include_trace_headers:
+        resolved_trace_id = CorrelationEnvelope._normalize(trace_id_var.get())
+        if resolved_trace_id:
+            headers[HEADER_TRACE_ID] = resolved_trace_id
+
+        resolved_langfuse_trace_id = CorrelationEnvelope._normalize(langfuse_trace_id_var.get())
+        if resolved_langfuse_trace_id:
+            headers[HEADER_LANGFUSE_TRACE_ID] = resolved_langfuse_trace_id
+
+    return headers
 
 
 def with_current_context[T](
