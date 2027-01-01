@@ -25,6 +25,7 @@ import logging
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -40,6 +41,8 @@ from core.config import (
     public_base_url,
 )
 from core.exceptions import BadRequestError, NotFoundError
+from core.logging import build_correlation_headers, workspace_id_var
+from observability.langfuse_client import langfuse_observation, update_langfuse_observation
 from schemas.portal_config import (
     ConnectionCheck,
     FanpageCheckResult,
@@ -597,8 +600,119 @@ def graph_error(resp: httpx.Response, token: str) -> str:
     return f"Meta trả lỗi {resp.status_code}: {message}"
 
 
-def _graph_get(client: httpx.Client, path: str, token: str, params: dict[str, str] | None = None) -> httpx.Response:
-    return client.get(path, params=params, headers={"Authorization": f"Bearer {token}"})
+def _graph_get(
+    client: httpx.Client,
+    path: str,
+    token: str,
+    params: dict[str, str] | None = None,
+    *,
+    workspace_id: str | None = None,
+) -> httpx.Response:
+    resolved_workspace_id = workspace_id or workspace_id_var.get()
+    clean_path = path.split("?", 1)[0]
+    started = time.perf_counter()
+    obs_metadata: dict[str, Any] = {
+        "http_method": "GET",
+        "http_path": clean_path,
+    }
+    if resolved_workspace_id:
+        obs_metadata["workspace_id"] = resolved_workspace_id
+
+    with langfuse_observation(
+        "meta_graph.GET",
+        as_type="span",
+        input={"method": "GET", "path": clean_path},
+        metadata=obs_metadata,
+    ) as obs:
+        try:
+            resp = client.get(path, params=params, headers={"Authorization": f"Bearer {token}"})
+        except httpx.HTTPError as exc:
+            latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            error_class = type(exc).__name__
+            update_langfuse_observation(
+                obs,
+                output={
+                    "ok": False,
+                    "status_code": None,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+                metadata={
+                    **obs_metadata,
+                    "status_code": None,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+                level="ERROR",
+                status_message=error_class,
+            )
+            logger.warning(
+                "Meta Graph API GET %s failed: error_class=%s latency_ms=%.1f",
+                clean_path,
+                error_class,
+                latency_ms,
+                extra={
+                    "workspace_id": resolved_workspace_id,
+                    "http_method": "GET",
+                    "http_path": clean_path,
+                    "status_code": None,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+            )
+            raise
+
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if resp.status_code == 200:
+            update_langfuse_observation(
+                obs,
+                output={
+                    "ok": True,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                },
+                metadata={
+                    **obs_metadata,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                },
+                level="DEFAULT",
+            )
+        else:
+            error_class = "HTTPStatusError"
+            update_langfuse_observation(
+                obs,
+                output={
+                    "ok": False,
+                    "status_code": resp.status_code,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+                metadata={
+                    **obs_metadata,
+                    "status_code": resp.status_code,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+                level="WARNING",
+                status_message=f"HTTP_{resp.status_code}",
+            )
+            logger.warning(
+                "Meta Graph API GET %s returned HTTP %d (error_class=%s, latency_ms=%.1f)",
+                clean_path,
+                resp.status_code,
+                error_class,
+                latency_ms,
+                extra={
+                    "workspace_id": resolved_workspace_id,
+                    "http_method": "GET",
+                    "http_path": clean_path,
+                    "status_code": resp.status_code,
+                    "error_class": error_class,
+                    "latency_ms": latency_ms,
+                },
+            )
+        return resp
 
 
 def check_connection(workspace_id: str, client: httpx.Client | None = None) -> FanpageCheckResult:
@@ -624,7 +738,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
     with borrow_graph_client(client) as http:
         if token:
             try:
-                resp = _graph_get(http, "/me", token, {"fields": "id,name"})
+                resp = _graph_get(http, "/me", token, {"fields": "id,name"}, workspace_id=workspace_id)
                 if resp.status_code == 200:
                     data = resp.json()
                     page_name = str(data.get("name") or "") or None
@@ -651,7 +765,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
                             detail=graph_error(resp, token),
                         )
                     )
-                resp = _graph_get(http, f"/{page_id}/subscribed_apps", token)
+                resp = _graph_get(http, f"/{page_id}/subscribed_apps", token, workspace_id=workspace_id)
                 if resp.status_code == 200:
                     apps = [a for a in resp.json().get("data") or [] if isinstance(a, dict)]
                     with_messages = [a for a in apps if "messages" in (a.get("subscribed_fields") or [])]
@@ -718,21 +832,117 @@ def subscribe_page(workspace_id: str, client: httpx.Client | None = None) -> Fan
     token = page_token(workspace_id)
     if row is None or token is None:
         raise BadRequestError(detail="Cần lưu Page ID và token trước khi đăng ký nhận tin nhắn.")
+    path = f"/{row['page_id']}/subscribed_apps"
+    started = time.perf_counter()
+    obs_metadata: dict[str, Any] = {
+        "http_method": "POST",
+        "http_path": path,
+        "workspace_id": workspace_id,
+    }
     with borrow_graph_client(client) as http:
-        try:
-            resp = http.post(
-                f"/{row['page_id']}/subscribed_apps",
-                params={"subscribed_fields": SUBSCRIBED_FIELDS},
-                headers={"Authorization": f"Bearer {token}"},
-            )
+        with langfuse_observation(
+            "meta_graph.POST",
+            as_type="span",
+            input={"method": "POST", "path": path},
+            metadata=obs_metadata,
+        ) as obs:
+            try:
+                resp = http.post(
+                    path,
+                    params={"subscribed_fields": SUBSCRIBED_FIELDS},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            except httpx.HTTPError as exc:
+                latency_ms = round((time.perf_counter() - started) * 1000, 1)
+                error_class = type(exc).__name__
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "ok": False,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    metadata={
+                        **obs_metadata,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    level="ERROR",
+                    status_message=error_class,
+                )
+                logger.warning(
+                    "Meta Graph API POST %s failed: error_class=%s latency_ms=%.1f",
+                    path,
+                    error_class,
+                    latency_ms,
+                    extra={
+                        "workspace_id": workspace_id,
+                        "http_method": "POST",
+                        "http_path": path,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                )
+                raise BadRequestError(detail=f"Không gọi được Meta Graph API: {error_class}") from exc
+
+            latency_ms = round((time.perf_counter() - started) * 1000, 1)
             if resp.status_code != 200:
+                error_class = "HTTPStatusError"
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "ok": False,
+                        "status_code": resp.status_code,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    metadata={
+                        **obs_metadata,
+                        "status_code": resp.status_code,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    level="WARNING",
+                    status_message=f"HTTP_{resp.status_code}",
+                )
+                logger.warning(
+                    "Meta Graph API POST %s returned HTTP %d (error_class=%s, latency_ms=%.1f)",
+                    path,
+                    resp.status_code,
+                    error_class,
+                    latency_ms,
+                    extra={
+                        "workspace_id": workspace_id,
+                        "http_method": "POST",
+                        "http_path": path,
+                        "status_code": resp.status_code,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                )
                 raise BadRequestError(detail=graph_error(resp, token))
-        except httpx.HTTPError as exc:
-            raise BadRequestError(detail=f"Không gọi được Meta Graph API: {type(exc).__name__}") from exc
+
+            update_langfuse_observation(
+                obs,
+                output={
+                    "ok": True,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                },
+                metadata={
+                    **obs_metadata,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                },
+                level="DEFAULT",
+            )
     return check_connection(workspace_id, client=client)
 
 
-def self_test_webhook(client: httpx.Client | None = None) -> ConnectionCheck:
+def self_test_webhook(client: httpx.Client | None = None, *, workspace_id: str | None = None) -> ConnectionCheck:
     """Replay Meta's handshake against the public callback URL: proves the tunnel reaches this backend.
 
     Does not count as Meta's verification (the challenge carries SELF_TEST_CHALLENGE_PREFIX).
@@ -755,21 +965,126 @@ def self_test_webhook(client: httpx.Client | None = None) -> ConnectionCheck:
             detail="Thiếu MESSENGER_VERIFY_TOKEN trong .env của backend.",
         )
     challenge = SELF_TEST_CHALLENGE_PREFIX + secrets.token_hex(6)
+    resolved_workspace_id = workspace_id or workspace_id_var.get()
+    loopback_headers = build_correlation_headers(
+        workspace_id=resolved_workspace_id,
+        include_trace_headers=False,
+    )
+    started = time.perf_counter()
+    obs_metadata: dict[str, Any] = {
+        "http_method": "GET",
+        "http_path": WEBHOOK_PATH,
+    }
+    if resolved_workspace_id:
+        obs_metadata["workspace_id"] = resolved_workspace_id
     own_client = client is None
     http = client or httpx.Client(timeout=graph_api_settings().timeout_seconds)
     try:
-        resp = http.get(
-            url,
-            params={
-                "hub.mode": "subscribe",
-                "hub.verify_token": verify_token,
-                "hub.challenge": challenge,
-            },
-        )
-        ok = resp.status_code == 200 and resp.text.strip() == challenge
-        detail = f"{url} trả đúng hub.challenge" if ok else f"{url} trả {resp.status_code}"
-    except httpx.HTTPError as exc:
-        ok, detail = False, f"Không tới được {url}: {type(exc).__name__}"
+        with langfuse_observation(
+            "fanpage.webhook_self_test",
+            as_type="span",
+            input={"method": "GET", "path": WEBHOOK_PATH},
+            metadata=obs_metadata,
+        ) as obs:
+            try:
+                resp = http.get(
+                    url,
+                    params={
+                        "hub.mode": "subscribe",
+                        "hub.verify_token": verify_token,
+                        "hub.challenge": challenge,
+                    },
+                    headers=loopback_headers or None,
+                )
+            except httpx.HTTPError as exc:
+                latency_ms = round((time.perf_counter() - started) * 1000, 1)
+                error_class = type(exc).__name__
+                ok, detail = False, f"Không tới được {url}: {error_class}"
+                update_langfuse_observation(
+                    obs,
+                    output={
+                        "ok": False,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    metadata={
+                        **obs_metadata,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                    level="ERROR",
+                    status_message=error_class,
+                )
+                logger.warning(
+                    "Webhook self-test GET %s failed: error_class=%s latency_ms=%.1f",
+                    WEBHOOK_PATH,
+                    error_class,
+                    latency_ms,
+                    extra={
+                        "workspace_id": resolved_workspace_id,
+                        "http_method": "GET",
+                        "http_path": WEBHOOK_PATH,
+                        "status_code": None,
+                        "error_class": error_class,
+                        "latency_ms": latency_ms,
+                    },
+                )
+            else:
+                latency_ms = round((time.perf_counter() - started) * 1000, 1)
+                ok = resp.status_code == 200 and resp.text.strip() == challenge
+                detail = f"{url} trả đúng hub.challenge" if ok else f"{url} trả {resp.status_code}"
+                if ok:
+                    update_langfuse_observation(
+                        obs,
+                        output={
+                            "ok": True,
+                            "status_code": resp.status_code,
+                            "latency_ms": latency_ms,
+                        },
+                        metadata={
+                            **obs_metadata,
+                            "status_code": resp.status_code,
+                            "latency_ms": latency_ms,
+                        },
+                        level="DEFAULT",
+                    )
+                else:
+                    error_class = "HTTPStatusError" if resp.status_code != 200 else "ChallengeMismatchError"
+                    status_msg = f"HTTP_{resp.status_code}" if resp.status_code != 200 else "CHALLENGE_MISMATCH"
+                    update_langfuse_observation(
+                        obs,
+                        output={
+                            "ok": False,
+                            "status_code": resp.status_code,
+                            "error_class": error_class,
+                            "latency_ms": latency_ms,
+                        },
+                        metadata={
+                            **obs_metadata,
+                            "status_code": resp.status_code,
+                            "error_class": error_class,
+                            "latency_ms": latency_ms,
+                        },
+                        level="WARNING",
+                        status_message=status_msg,
+                    )
+                    logger.warning(
+                        "Webhook self-test GET %s failed: status_code=%d error_class=%s latency_ms=%.1f",
+                        WEBHOOK_PATH,
+                        resp.status_code,
+                        error_class,
+                        latency_ms,
+                        extra={
+                            "workspace_id": resolved_workspace_id,
+                            "http_method": "GET",
+                            "http_path": WEBHOOK_PATH,
+                            "status_code": resp.status_code,
+                            "error_class": error_class,
+                            "latency_ms": latency_ms,
+                        },
+                    )
     finally:
         if own_client:
             http.close()

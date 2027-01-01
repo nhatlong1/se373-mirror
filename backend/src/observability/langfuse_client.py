@@ -784,6 +784,94 @@ def update_langfuse_trace(
         )
 
 
+def _prepare_observation_start_kwargs(
+    client: Any,
+    name: str,
+    *,
+    as_type: ObservationType,
+    input: Any,
+    metadata: dict[str, Any] | None,
+    model: str | None,
+    trace_callback: Any,
+    active_trace: bool | None = None,
+    fallback_ctx: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool, Any, Any]:
+    """Build masked ``start_*_observation`` kwargs and optional fallback ``trace_context``."""
+    sdk_masks = _client_has_central_mask_hook(client)
+    prepared_input = input if (input is None or sdk_masks) else _mask_payload(input)
+    prepared_metadata = metadata if (metadata is None or sdk_masks) else _mask_payload(metadata)
+
+    start_kwargs: dict[str, Any] = {
+        "name": name,
+        "as_type": as_type,
+    }
+    if input is not None:
+        start_kwargs["input"] = prepared_input
+    if metadata is not None:
+        start_kwargs["metadata"] = prepared_metadata
+    if model is not None:
+        start_kwargs["model"] = model
+
+    if active_trace is None:
+        if not has_active_langfuse_trace(client):
+            resolved_fallback = _extract_trace_context_from_callback(trace_callback)
+            if resolved_fallback is None:
+                ambient_trace_id = langfuse_trace_id_var.get()
+                if isinstance(ambient_trace_id, str) and ambient_trace_id.strip():
+                    resolved_fallback = {"trace_id": ambient_trace_id.strip()}
+            if resolved_fallback is not None:
+                start_kwargs["trace_context"] = resolved_fallback
+    elif not active_trace and fallback_ctx is not None:
+        start_kwargs["trace_context"] = fallback_ctx
+
+    return start_kwargs, sdk_masks, prepared_input, prepared_metadata
+
+
+def _apply_observation_trace_updates(
+    observation: Any | None,
+    *,
+    name: str,
+    sdk_masks: bool,
+    input: Any,
+    metadata: dict[str, Any] | None,
+    prepared_input: Any,
+    prepared_metadata: Any,
+    trace_name: str | None,
+    trace_tags: list[str] | None,
+    trace_user_id: str | None,
+    trace_session_id: str | None,
+    trace_metadata: dict[str, Any] | None,
+    trace_input: Any,
+) -> None:
+    """Apply optional trace-level updates fail-open after starting an observation."""
+    if observation is None or not any(
+        val is not None
+        for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata, trace_input)
+    ):
+        return
+    try:
+        reuse_masked_metadata = not sdk_masks and trace_metadata is not None and trace_metadata is metadata
+        reuse_masked_input = not sdk_masks and trace_input is not None and trace_input is input
+        update_langfuse_trace(
+            observation,
+            name=trace_name,
+            user_id=trace_user_id,
+            session_id=trace_session_id,
+            tags=trace_tags,
+            metadata=prepared_metadata if reuse_masked_metadata else trace_metadata,
+            input=prepared_input if reuse_masked_input else trace_input,
+            _input_already_masked=reuse_masked_input,
+            _metadata_already_masked=reuse_masked_metadata,
+        )
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+        record_langfuse_error(
+            "trace_update",
+            exc,
+            message=f"Failed to update Langfuse trace for observation '{name}'",
+        )
+
+
 @contextmanager
 def langfuse_observation(
     name: str,
@@ -862,23 +950,17 @@ def langfuse_observation(
     cm: Any | None = None
     observation: Any | None = None
     try:
-        sdk_masks = _client_has_central_mask_hook(client)
-        prepared_input = input if (input is None or sdk_masks) else _mask_payload(input)
-        prepared_metadata = metadata if (metadata is None or sdk_masks) else _mask_payload(metadata)
-
-        start_kwargs: dict[str, Any] = {
-            "name": name,
-            "as_type": as_type,
-        }
-        if input is not None:
-            start_kwargs["input"] = prepared_input
-        if metadata is not None:
-            start_kwargs["metadata"] = prepared_metadata
-        if model is not None:
-            start_kwargs["model"] = model
-        if fallback_ctx is not None:
-            start_kwargs["trace_context"] = fallback_ctx
-
+        start_kwargs, sdk_masks, prepared_input, prepared_metadata = _prepare_observation_start_kwargs(
+            client,
+            name,
+            as_type=as_type,
+            input=input,
+            metadata=metadata,
+            model=model,
+            trace_callback=trace_callback,
+            active_trace=active_trace,
+            fallback_ctx=fallback_ctx,
+        )
         cm = start_fn(**start_kwargs)
         observation = cm.__enter__()
     except Exception as exc:  # noqa: BLE001 - fail open on telemetry start errors
@@ -895,31 +977,21 @@ def langfuse_observation(
     tracker_token: contextvars.Token[tuple[tuple[int, list[bool]], ...]] | None = None
     exc_info: tuple[Any, Any, Any] = (None, None, None)
     try:
-        if observation is not None and any(
-            val is not None
-            for val in (trace_name, trace_tags, trace_user_id, trace_session_id, trace_metadata, trace_input)
-        ):
-            try:
-                reuse_masked_metadata = not sdk_masks and trace_metadata is not None and trace_metadata is metadata
-                reuse_masked_input = not sdk_masks and trace_input is not None and trace_input is input
-                update_langfuse_trace(
-                    observation,
-                    name=trace_name,
-                    user_id=trace_user_id,
-                    session_id=trace_session_id,
-                    tags=trace_tags,
-                    metadata=prepared_metadata if reuse_masked_metadata else trace_metadata,
-                    input=prepared_input if reuse_masked_input else trace_input,
-                    _input_already_masked=reuse_masked_input,
-                    _metadata_already_masked=reuse_masked_metadata,
-                )
-            except Exception as exc:  # noqa: BLE001 - fail open on telemetry trace update errors
-                # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
-                record_langfuse_error(
-                    "trace_update",
-                    exc,
-                    message=f"Failed to update Langfuse trace for observation '{name}'",
-                )
+        _apply_observation_trace_updates(
+            observation,
+            name=name,
+            sdk_masks=sdk_masks,
+            input=input,
+            metadata=metadata,
+            prepared_input=prepared_input,
+            prepared_metadata=prepared_metadata,
+            trace_name=trace_name,
+            trace_tags=trace_tags,
+            trace_user_id=trace_user_id,
+            trace_session_id=trace_session_id,
+            trace_metadata=trace_metadata,
+            trace_input=trace_input,
+        )
 
         if observation is not None:
             level_tracker = [False]
@@ -954,6 +1026,216 @@ def langfuse_observation(
                     exc,
                     message=f"Failed to close Langfuse observation '{name}'",
                 )
+
+
+class DeferredLangfuseObservation:
+    """Handle yielded by ``langfuse_deferred_observation`` for decoupled OTel activation and end-time recording."""
+
+    def __init__(
+        self,
+        observation: Any | None,
+        *,
+        name: str = "",
+        already_active: bool = False,
+    ) -> None:
+        self.observation: Any | None = observation
+        self._name = name
+        self._already_active = already_active
+        self.end_time_ns: int | None = None
+
+    def set_end_time(self, end_time_ns: int | None) -> None:
+        """Record an explicit span end timestamp in nanoseconds since epoch."""
+        self.end_time_ns = end_time_ns
+
+    @contextmanager
+    def activate(self) -> Generator[Any | None, None, None]:
+        """Temporarily bind this observation's OTel span as active without ending it on exit."""
+        if self.observation is None or self._already_active:
+            yield self.observation
+            return
+        otel_span = getattr(self.observation, "_otel_span", None)
+        if otel_span is None:
+            yield self.observation
+            return
+
+        span_cm: Any | None = None
+        try:
+            from opentelemetry import trace as otel_trace
+
+            span_cm = otel_trace.use_span(otel_span, end_on_exit=False)
+            span_cm.__enter__()
+        except Exception as exc:  # noqa: BLE001 - fail open on telemetry activation errors
+            # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+            record_langfuse_error(
+                "observation_activate",
+                exc,
+                message=f"Failed to activate Langfuse observation '{self._name}'",
+            )
+            span_cm = None
+
+        exc_info: tuple[Any, Any, Any] = (None, None, None)
+        try:
+            yield self.observation
+        except BaseException as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            if span_cm is not None:
+                try:
+                    span_cm.__exit__(*exc_info)
+                except Exception as exc:  # noqa: BLE001 - fail open on telemetry deactivation errors
+                    # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+                    record_langfuse_error(
+                        "observation_deactivate",
+                        exc,
+                        message=f"Failed to deactivate Langfuse observation '{self._name}'",
+                    )
+
+
+@contextmanager
+def langfuse_deferred_observation(
+    name: str,
+    *,
+    as_type: ObservationType = "span",
+    input: Any = None,
+    metadata: dict[str, Any] | None = None,
+    model: str | None = None,
+    trace_callback: Any = None,
+    trace_name: str | None = None,
+    trace_tags: list[str] | None = None,
+    trace_user_id: str | None = None,
+    trace_session_id: str | None = None,
+    trace_metadata: dict[str, Any] | None = None,
+    trace_input: Any = None,
+    only_if_no_active_trace: bool = False,
+    record_exception_as_error: bool = True,
+) -> Generator[DeferredLangfuseObservation, None, None]:
+    """Open a fail-open Langfuse observation with an explicit activation scope and custom end timestamp.
+
+    Uses ``client.start_observation(...)`` (Langfuse SDK v3) so callers can activate the span
+    only around I/O via ``handle.activate()`` (``opentelemetry.trace.use_span(..., end_on_exit=False)``),
+    continue updating metadata after I/O, and close the span on exit with ``observation.end(end_time=...)``.
+    Falls back to ``client.start_as_current_observation(...)`` when a client stub lacks ``start_observation``.
+    """
+    client = get_langfuse_client()
+    if client is None:
+        yield DeferredLangfuseObservation(None, name=name)
+        return
+
+    if only_if_no_active_trace and has_active_langfuse_trace(client):
+        yield DeferredLangfuseObservation(None, name=name)
+        return
+
+    start_obs_fn = getattr(client, "start_observation", None)
+    start_current_fn = getattr(client, "start_as_current_observation", None)
+    use_deferred = callable(start_obs_fn)
+    if not use_deferred and not callable(start_current_fn):
+        yield DeferredLangfuseObservation(None, name=name)
+        return
+
+    sdk_masks = False
+    prepared_input: Any = input
+    prepared_metadata: Any = metadata
+    cm: Any | None = None
+    observation: Any | None = None
+    try:
+        start_kwargs, sdk_masks, prepared_input, prepared_metadata = _prepare_observation_start_kwargs(
+            client,
+            name,
+            as_type=as_type,
+            input=input,
+            metadata=metadata,
+            model=model,
+            trace_callback=trace_callback,
+        )
+        if use_deferred and callable(start_obs_fn):
+            observation = start_obs_fn(**start_kwargs)
+        elif callable(start_current_fn):
+            cm = start_current_fn(**start_kwargs)
+            observation = cm.__enter__()
+    except Exception as exc:  # noqa: BLE001 - fail open on telemetry start errors
+        # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+        record_langfuse_error(
+            "observation_start",
+            exc,
+            message=f"Failed to start Langfuse observation '{name}'",
+        )
+        cm = None
+        observation = None
+
+    handle = DeferredLangfuseObservation(
+        observation,
+        name=name,
+        already_active=cm is not None,
+    )
+    level_tracker: list[bool] | None = None
+    tracker_token: contextvars.Token[tuple[tuple[int, list[bool]], ...]] | None = None
+    exc_info: tuple[Any, Any, Any] = (None, None, None)
+    try:
+        _apply_observation_trace_updates(
+            observation,
+            name=name,
+            sdk_masks=sdk_masks,
+            input=input,
+            metadata=metadata,
+            prepared_input=prepared_input,
+            prepared_metadata=prepared_metadata,
+            trace_name=trace_name,
+            trace_tags=trace_tags,
+            trace_user_id=trace_user_id,
+            trace_session_id=trace_session_id,
+            trace_metadata=trace_metadata,
+            trace_input=trace_input,
+        )
+
+        if observation is not None:
+            level_tracker = [False]
+            active_trackers = _active_obs_level_trackers_var.get()
+            tracker_token = _active_obs_level_trackers_var.set((*active_trackers, (id(observation), level_tracker)))
+
+        yield handle
+    except BaseException as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+        if (
+            isinstance(exc, Exception)
+            and record_exception_as_error
+            and observation is not None
+            and not (level_tracker is not None and level_tracker[0])
+        ):
+            update_langfuse_observation(
+                observation,
+                level="ERROR",
+                status_message=type(exc).__name__,
+            )
+        raise
+    finally:
+        if tracker_token is not None:
+            _active_obs_level_trackers_var.reset(tracker_token)
+        if cm is not None:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception as exc:  # noqa: BLE001 - fail open on telemetry exit errors
+                # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+                record_langfuse_error(
+                    "observation_exit",
+                    exc,
+                    message=f"Failed to close Langfuse observation '{name}'",
+                )
+        elif observation is not None:
+            end_fn = getattr(observation, "end", None)
+            if callable(end_fn):
+                try:
+                    if handle.end_time_ns is not None:
+                        end_fn(end_time=handle.end_time_ns)
+                    else:
+                        end_fn()
+                except Exception as exc:  # noqa: BLE001 - fail open on telemetry exit errors
+                    # logging-guardrail: ignore[broad-except]: delegated to record_langfuse_error
+                    record_langfuse_error(
+                        "observation_exit",
+                        exc,
+                        message=f"Failed to close Langfuse observation '{name}'",
+                    )
 
 
 def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:
